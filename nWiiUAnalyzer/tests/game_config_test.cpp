@@ -67,6 +67,18 @@ void test_verify_hash_false_drops_the_digest_without_deleting_it() {
                   "verify_hash = false clears the gate");
 }
 
+void test_whole_code_names_a_start_and_an_end() {
+    const GameConfig config = parse_game_config(
+        "project_name = \"x\"\n[whole_code]\n\"1000\" = \"1020\"\n");
+    test::require(config.whole_code.at(0x1000) == 0x1020, "code kept whole");
+    test::require_throws(
+        [] {
+            parse_game_config(
+                "project_name = \"x\"\n[whole_code]\n\"1000\" = \"1000\"\n");
+        },
+        "must end after its start", "code without instructions");
+}
+
 void test_comments_and_blank_lines_are_ignored() {
     const GameConfig config = parse_game_config(
         "# leading comment\n\n  project_name = \"x\"  # trailing\n\n"
@@ -211,6 +223,7 @@ int main() {
     test_profile_round_trips_every_field();
     test_absent_gates_leave_the_profile_permissive();
     test_verify_hash_false_drops_the_digest_without_deleting_it();
+    test_whole_code_names_a_start_and_an_end();
     test_comments_and_blank_lines_are_ignored();
     test_a_hash_inside_a_string_is_not_a_comment();
     test_target_prefix_is_a_usable_cmake_identifier();

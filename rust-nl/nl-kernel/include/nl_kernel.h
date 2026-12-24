@@ -236,6 +236,22 @@ bool nl_machine_block_until(struct NlMachine *machine, uint32_t object, uint64_t
 bool nl_machine_wake(struct NlMachine *machine, uint32_t address);
 
 /**
+ * No turn ends in the code from `start` up to `end`, nor in a function it calls directly.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_keep_whole(struct NlMachine *machine, uint32_t start, uint32_t end);
+
+/**
+ * Whether a turn may end at `pc` with the return address `lr`.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_may_end_turn(struct NlMachine *machine, uint32_t pc, uint32_t lr);
+
+/**
  * Ends the wait of every thread that waits for `object`.
  *
  * # Safety

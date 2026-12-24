@@ -39,6 +39,9 @@ int main(int argc, char** argv) {
         nwii::runtime::Machine machine(image, options.title_root,
                                        options.save_root, options.shared_font,
                                        config.hle_hooks);
+        for (const auto& [start, end] : config.whole_code) {
+            machine.keep_whole(start, end);
+        }
         machine.executor().set_trace_enabled(options.trace);
         const auto stop = machine.run(options.max_instructions,
                                       nwii::runtime::kSchedulerQuantum);

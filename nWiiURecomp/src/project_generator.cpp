@@ -398,7 +398,15 @@ std::string profile_source(const analyzer::GameConfig& config) {
                << "},\n";
     }
     output << "    };\n"
-              "}\n"
+              "}\n\n"
+              "void keep_code_whole(nwii::runtime::Machine& machine) {\n"
+              "    static_cast<void>(machine);\n";
+    for (const auto& [start, end] : config.whole_code) {
+        output << "    machine.keep_whole(0x" << std::uppercase << std::hex
+               << start << "u, 0x" << end << std::dec << std::nouppercase
+               << "u);\n";
+    }
+    output << "}\n"
               "} // namespace\n\n";
     return output.str();
 }
@@ -448,6 +456,7 @@ int main(int argc, char** argv) {
         nwii::runtime::Machine machine(image, options.title_root,
                                        options.save_root, options.shared_font,
                                        profile_hooks());
+        keep_code_whole(machine);
         register_recompiled_blocks(machine.executor());
         machine.executor().set_trace_enabled(options.trace);
 

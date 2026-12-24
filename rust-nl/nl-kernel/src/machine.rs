@@ -1,6 +1,7 @@
 //! The threads of a title and what each of them waits for.
 
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use crate::alarms::Alarms;
 use crate::round::{CORES, Round};
@@ -63,6 +64,8 @@ pub struct Machine {
     active: Option<(usize, NlCallback)>,
     lent: Option<Lent>,
     changes: VecDeque<NlChange>,
+    /// Code in which a turn may not end.
+    whole: Vec<Range<u32>>,
 }
 
 impl Machine {
@@ -222,6 +225,19 @@ impl Machine {
             self.round.woken = address;
         }
         true
+    }
+
+    pub fn keep_whole(&mut self, code: Range<u32>) {
+        self.whole.push(code);
+    }
+
+    /// Whether a turn may end at `pc`. A call made from code that is kept
+    /// whole is part of it, which the return address `lr` tells.
+    pub fn may_end_turn(&self, pc: u32, lr: u32) -> bool {
+        !self
+            .whole
+            .iter()
+            .any(|code| code.contains(&pc) || code.contains(&lr))
     }
 
     pub fn wake_waiters(&mut self, object: u32) {

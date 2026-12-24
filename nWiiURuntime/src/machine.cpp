@@ -325,6 +325,11 @@ ExecutionStop Machine::run(uint64_t global_instruction_budget,
                 ? std::numeric_limits<uint64_t>::max()
                 : before + allowance;
         auto slice = executor_.run_slice(cpu, endpoint, turn.thread);
+        while (slice.category == SliceCategory::quantum &&
+               !nl_machine_may_end_turn(machine_.get(), cpu.pc, cpu.lr)) {
+            slice = executor_.run_slice(cpu, cpu.instruction_count + 1,
+                                        turn.thread);
+        }
         const uint64_t delta = cpu.instruction_count - before;
         executed += delta;
         coreinit_.advance_ticks(delta);
@@ -412,6 +417,10 @@ void Machine::wake_thread(uint32_t thread_address) {
 void Machine::wake_waiters(uint32_t wait_object) {
     nl_machine_wake_waiters(machine_.get(), wait_object);
     apply_changes();
+}
+
+void Machine::keep_whole(uint32_t start, uint32_t end) {
+    nl_machine_keep_whole(machine_.get(), start, end);
 }
 
 void Machine::sleep_current(uint64_t delta_ticks) {

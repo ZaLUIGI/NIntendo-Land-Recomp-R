@@ -242,3 +242,19 @@ fn a_repeating_alarm_does_not_hide_a_callback_that_waits_for_ever() {
     machine.end_turn(true);
     assert_eq!(machine.start_turn(&mut now), None);
 }
+
+#[test]
+fn a_turn_may_not_end_in_whole_code_or_in_its_calls() {
+    let mut machine = machine(1);
+    assert!(machine.may_end_turn(0x100, 0));
+    machine.keep_whole(0x100..0x110);
+    for (pc, lr, may_end) in [
+        (0xFC, 0, true),
+        (0x100, 0, false),
+        (0x10C, 0, false),
+        (0x110, 0, true),
+        (0x900, 0x108, false),
+    ] {
+        assert_eq!(machine.may_end_turn(pc, lr), may_end, "{pc:#x} {lr:#x}");
+    }
+}

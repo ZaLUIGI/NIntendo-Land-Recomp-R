@@ -28,3 +28,10 @@ controllers = "gamepad-and-remotes"
 "02921CEC" = "nl_vpad_hook"
 # Where the game's only KPADReadEx call returns.
 "0292124C" = "nl_padscore_hook"
+
+[whole_code]
+# The sound command list of the main thread. The loading thread uses it too,
+# and neither takes a lock.
+"02AD144C" = "02AD19E4"
+# The calls that send and receive its messages.
+"02B4C5EC" = "02B4C690"

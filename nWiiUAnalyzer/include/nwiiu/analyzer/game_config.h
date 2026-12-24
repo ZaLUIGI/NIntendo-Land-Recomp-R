@@ -54,6 +54,9 @@ struct GameConfig {
     // Unknown names are a load-time error, not a silent no-op: a typo here
     // costs a 25-minute rebuild to discover otherwise.
     std::map<uint32_t, std::string> hle_hooks;
+    // Start -> end of code in which no thread's turn may end. For data that
+    // threads share without a lock, which the console's timing keeps apart.
+    std::map<uint32_t, uint32_t> whole_code;
     // Links the Rust core in rust-nl into the runtime; the nl_* hooks are
     // answered there.
     bool rust_core{false};

@@ -199,6 +199,7 @@ runtime does not yet implement.
 | `[port] gamepad_window` | `true` opens the GamePad screen in a second window from the start. Default `false` |
 | `[port] controllers` | `"pro"` makes every connected pad a Pro Controller (default). `"gamepad-and-remotes"` makes the first pad the GamePad and the others Wii Remotes held sideways |
 | `[hle_hooks]` | guest address → native routine. `nwiiu-run --list-hooks` lists the accepted names |
+| `[whole_code]` | start → end of code in which a thread's turn never ends, for data that threads share without a lock |
 
 An unknown hook name fails at startup rather than silently never firing.
 

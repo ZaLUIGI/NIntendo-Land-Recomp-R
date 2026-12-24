@@ -45,6 +45,9 @@ public:
     void add_suspended_thread(uint32_t address, CPUContext context,
                               int32_t priority, uint8_t affinity);
     bool has_thread(uint32_t address) const;
+    // No turn ends in the code from `start` up to `end`, nor in a function it
+    // calls directly, unless the thread has to wait.
+    void keep_whole(uint32_t start, uint32_t end);
     void set_thread_affinity(uint32_t thread_address, uint8_t affinity);
     void resume_thread(uint32_t thread_address);
     CPUContext& context(uint32_t thread_address);

@@ -269,6 +269,32 @@ pub unsafe extern "C" fn nl_machine_wake(machine: *mut NlMachine, address: u32) 
     machine.wake(address)
 }
 
+/// No turn ends in the code from `start` up to `end`, nor in a function it calls directly.
+///
+/// # Safety
+/// `machine` must come from `nl_machine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_machine_keep_whole(machine: *mut NlMachine, start: u32, end: u32) {
+    // SAFETY: the caller passes a machine that nothing else uses.
+    let machine = unsafe { &mut (*machine).0 };
+    machine.keep_whole(start..end);
+}
+
+/// Whether a turn may end at `pc` with the return address `lr`.
+///
+/// # Safety
+/// `machine` must come from `nl_machine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_machine_may_end_turn(
+    machine: *mut NlMachine,
+    pc: u32,
+    lr: u32,
+) -> bool {
+    // SAFETY: the caller passes a machine that nothing else uses.
+    let machine = unsafe { &mut (*machine).0 };
+    machine.may_end_turn(pc, lr)
+}
+
 /// Ends the wait of every thread that waits for `object`.
 ///
 /// # Safety

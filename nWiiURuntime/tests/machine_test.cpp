@@ -792,6 +792,25 @@ void test_machine_patches_wwhd_yaz0_decompressor() {
 
 // The decoder is portable; only the address it sits at is per-game. A profile
 // that names a different address must get the hook there and nowhere else.
+void test_a_turn_does_not_end_in_code_kept_whole() {
+    auto image = make_image();
+    Machine machine(image);
+    machine.keep_whole(kCodeA, kCodeA + 12);
+    machine.main_context().pc = kCodeA;
+    CPUContext other;
+    other.pc = kCodeB;
+    const uint32_t other_thread = machine.add_thread(other, 16);
+
+    machine.run(1, 1);
+    test::require(machine.main_context().pc == kCodeA + 12,
+                  "the turn goes on to the end of the code");
+    test::require(machine.context(other_thread).pc == kCodeB,
+                  "no other thread runs in between");
+    machine.run(1, 1);
+    test::require(machine.context(other_thread).pc == kCodeB + 4,
+                  "the other thread has its turn afterwards");
+}
+
 void test_hooks_land_at_the_address_the_profile_names() {
     auto image = make_image();
     constexpr uint32_t kDecoder = 0x02001000;
@@ -839,6 +858,7 @@ void test_an_unknown_hook_name_is_rejected_at_construction() {
 } // namespace
 
 int main() {
+    test_a_turn_does_not_end_in_code_kept_whole();
     test_quantum_global_budget_ticks_and_fifo();
     test_priority_selection();
     test_cross_core_affinity_scheduling();

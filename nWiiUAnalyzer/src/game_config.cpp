@@ -282,7 +282,8 @@ GameConfig parse_game_config(std::string_view text,
             }
             table = decode_key(trim(line.substr(1, line.size() - 2)), number);
             if (table != "target" && table != "hle_hooks" &&
-                table != "system" && table != "port") {
+                table != "whole_code" && table != "system" &&
+                table != "port") {
                 config_error(number, "unknown table '" + table + "'");
             }
             if (break_at == std::string_view::npos) {
@@ -313,6 +314,16 @@ GameConfig parse_game_config(std::string_view text,
             config.platform = decode_string(value, number);
         } else if (table == "port") {
             assign_port(config.port, key, value, number);
+        } else if (table == "whole_code") {
+            const uint32_t start = decode_address(key, number);
+            const uint32_t end =
+                decode_address(decode_string(value, number), number);
+            if (end <= start) {
+                config_error(number, "the code must end after its start");
+            }
+            if (!config.whole_code.emplace(start, end).second) {
+                config_error(number, "duplicate start address");
+            }
         } else {
             const uint32_t address = decode_address(key, number);
             if (!config.hle_hooks.emplace(address, decode_string(value, number))

@@ -261,6 +261,7 @@ void test_profile_names_and_gates_reach_the_generated_project() {
                      0x02000000,
                      "Some Other Game"};
     config.hle_hooks = {{0x02000000u, "Yaz0Decode"}};
+    config.whole_code = {{0x02000010u, 0x02000020u}};
 
     const auto root = std::filesystem::temp_directory_path() /
                       "nwiiu_project_generator_profile_test";
@@ -288,6 +289,8 @@ void test_profile_names_and_gates_reach_the_generated_project() {
                      "the runner pins the profile's entry point");
     require_contains(runner, "{0x2000000u, \"Yaz0Decode\"}",
                      "the runner carries the profile's hooks");
+    require_contains(runner, "machine.keep_whole(0x2000010u, 0x2000020u);",
+                     "the runner keeps the profile's code whole");
     test::require(runner.find("resolve_target") == std::string::npos,
                   "the runner no longer reaches for a built-in target");
 

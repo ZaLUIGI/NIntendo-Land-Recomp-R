@@ -88,7 +88,8 @@ of 3 ms, lets the title change each one, and keeps them for the host to play.
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
 thread, and the main thread never leaves core 1. It knows what each thread waits
-for, when alarms go off and which thread runs a callback. The runtime's `Machine`
+for, when alarms go off and which thread runs a callback. A turn does not end in
+code that the game profile lists under `[whole_code]`. The runtime's `Machine`
 keeps the processor state of each thread and calls it through
 `nl-kernel/include/nl_kernel.h`, so every build of the runtime links this
 workspace.
