@@ -13,7 +13,8 @@ mod test_guest;
 
 pub use guest::NlGuest;
 
-// The renderer's own functions are part of the same library.
+// The functions of these crates are part of the same library.
+use nl_kernel as _;
 use nl_render as _;
 
 /// Runs at the start of the game's end-of-frame routine.

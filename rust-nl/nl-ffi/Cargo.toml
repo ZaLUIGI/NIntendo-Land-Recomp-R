@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 nl-input = { path = "../nl-input" }
+nl-kernel = { path = "../nl-kernel" }
 nl-mii = { path = "../nl-mii" }
 nl-net = { path = "../nl-net" }
 nl-render = { path = "../nl-render" }

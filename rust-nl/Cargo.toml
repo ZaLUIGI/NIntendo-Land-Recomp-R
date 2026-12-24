@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["nl-ffi", "nl-input", "nl-mii", "nl-net", "nl-render"]
+members = ["nl-ffi", "nl-input", "nl-kernel", "nl-mii", "nl-net", "nl-render"]
 
 [workspace.package]
 edition = "2024"

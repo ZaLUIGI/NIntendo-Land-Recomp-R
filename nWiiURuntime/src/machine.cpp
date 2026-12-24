@@ -1,11 +1,14 @@
 #include "runtime/machine.h"
 
+#include "nl_kernel.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace nwii::runtime {
 namespace {
@@ -21,7 +24,7 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
     : image_(image), coreinit_(image, std::move(shared_font)),
       filesystem_(image, std::move(title_root), std::move(save_root)),
       locked_cache_(image), olv_(image), cafe_runtime_(image),
-      executor_(image) {
+      executor_(image), scheduler_(std::make_unique<NlScheduler>()) {
     coreinit_.attach_machine(*this);
     cafe_runtime_.attach_machine(*this);
     locked_cache_.attach_machine(*this);
@@ -53,10 +56,12 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
     CPUContext main;
     initialize_cpu(image_, main);
     threads_.push_back(
-        {main, coreinit_.main_thread_address(), 16, ThreadState::ready, 7, 0,
-         enqueue_sequence_++});
+        {main, coreinit_.main_thread_address(), 16, ThreadState::ready,
+         NL_MAIN_THREAD_AFFINITY, 0, enqueue_sequence_++});
     coreinit_.initialize_thread(coreinit_.main_thread_address(), 1, 16,
                                 image_.stack_top, image_.stack_base);
+    abi::write_u8(image_.memory, coreinit_.main_thread_address(),
+                  abi::kOsThreadAttrOffset, NL_MAIN_THREAD_AFFINITY, 0);
 }
 
 CPUContext& Machine::main_context() { return threads_.front().cpu; }
@@ -160,75 +165,19 @@ const CPUContext& Machine::context(uint32_t thread_address) const {
     return thread(thread_address).cpu;
 }
 
+Machine::~Machine() = default;
+
 Machine::Thread* Machine::select_ready(uint32_t excluded_thread) {
-    const auto schedule = [this](Thread& thread, uint32_t core) {
-        current_core_ = core;
-        scheduled_threads_[scheduler_slot_++] = thread.address;
-        if (scheduler_slot_ == scheduled_threads_.size()) {
-            scheduler_slot_ = 0;
-            scheduled_threads_.fill(0);
-        }
-        return &thread;
-    };
-
-    const auto core_available = [this](const Thread& thread, uint32_t core) {
-        return pinned_threads_[core] == 0 ||
-               pinned_threads_[core] == thread.address;
-    };
-    if (cross_core_wake_ != 0 && cross_core_wake_ != excluded_thread) {
-        auto& woken = thread(cross_core_wake_);
-        if (woken.state == ThreadState::ready && woken.affinity != 0) {
-            cross_core_wake_ = 0;
-            if (woken.pinned_core < 3 &&
-                core_available(woken, woken.pinned_core)) {
-                return schedule(woken, woken.pinned_core);
-            }
-            for (uint32_t core = 0; core < 3; ++core) {
-                if ((woken.affinity & (1u << core)) != 0 &&
-                    core != current_core_ && core_available(woken, core)) {
-                    return schedule(woken, core);
-                }
-            }
-            if (core_available(woken, current_core_)) {
-                return schedule(woken, current_core_);
-            }
-        }
-        cross_core_wake_ = 0;
+    std::vector<NlThread> choices;
+    choices.reserve(threads_.size());
+    for (const auto& item : threads_) {
+        choices.push_back({item.address, item.priority, item.enqueue_sequence,
+                            item.affinity, item.pinned_core,
+                            item.state == ThreadState::ready});
     }
-
-    constexpr std::array<uint32_t, 3> core_order{1, 0, 2};
-    for (uint32_t tried = 0; tried < 6; ++tried) {
-        const uint32_t core = core_order[scheduler_slot_];
-        Thread* selected = nullptr;
-        for (auto& candidate : threads_) {
-            if (candidate.state != ThreadState::ready ||
-                (candidate.affinity & (1u << core)) == 0 ||
-                (candidate.pinned_core < 3 &&
-                 candidate.pinned_core != core) ||
-                !core_available(candidate, core) ||
-                candidate.address == excluded_thread ||
-                std::find(scheduled_threads_.begin(),
-                          scheduled_threads_.end(),
-                          candidate.address) != scheduled_threads_.end()) {
-                continue;
-            }
-            if (selected == nullptr ||
-                candidate.priority < selected->priority ||
-                (candidate.priority == selected->priority &&
-                 candidate.enqueue_sequence < selected->enqueue_sequence)) {
-                selected = &candidate;
-            }
-        }
-        if (selected != nullptr) {
-            return schedule(*selected, core);
-        }
-        scheduled_threads_[scheduler_slot_++] = 0;
-        if (scheduler_slot_ == scheduled_threads_.size()) {
-            scheduler_slot_ = 0;
-            scheduled_threads_.fill(0);
-        }
-    }
-    return nullptr;
+    const int32_t index = nl_scheduler_next(scheduler_.get(), choices.data(),
+                                            choices.size(), excluded_thread);
+    return index < 0 ? nullptr : &threads_[index];
 }
 
 void Machine::enqueue(Thread& candidate) {
@@ -294,6 +243,15 @@ void Machine::begin_callback(Thread& candidate) {
     if (callback.alarm) {
         candidate.cpu.gpr[4] = candidate.address;
     }
+}
+
+void Machine::clear_active_callback() {
+    pending_callbacks_.clear();
+    nl_scheduler_start_round(scheduler_.get());
+    callback_saved_context_.reset();
+    active_callback_.reset();
+    callback_thread_address_ = 0;
+    borrowed_wait_.reset();
 }
 
 bool Machine::return_from_callback() {
@@ -444,29 +402,29 @@ uint32_t Machine::current_core_id() const {
     if (current_ == nullptr) {
         throw std::logic_error("no current Cafe thread");
     }
-    return current_core_;
+    return scheduler_->core;
 }
 
 void Machine::pin_current_core() {
     if (current_ == nullptr) {
         throw std::logic_error("no current Cafe thread");
     }
-    if ((current_->pinned_core < 3 &&
-         current_->pinned_core != current_core_) ||
-        (pinned_threads_[current_core_] != 0 &&
-         pinned_threads_[current_core_] != current_->address)) {
+    const uint32_t core = scheduler_->core;
+    const bool taken = std::any_of(
+        threads_.begin(), threads_.end(), [this, core](const Thread& other) {
+            return other.pinned_core == core && &other != current_;
+        });
+    if (taken ||
+        (current_->pinned_core < 3 && current_->pinned_core != core)) {
         throw std::logic_error("Cafe core already pinned");
     }
-    current_->pinned_core = static_cast<uint8_t>(current_core_);
-    pinned_threads_[current_core_] = current_->address;
+    current_->pinned_core = static_cast<uint8_t>(core);
 }
 
 void Machine::unpin_current_core() {
-    if (current_ == nullptr || current_->pinned_core != current_core_ ||
-        pinned_threads_[current_core_] != current_->address) {
+    if (current_ == nullptr || current_->pinned_core != scheduler_->core) {
         throw std::logic_error("Cafe thread is not pinned to this core");
     }
-    pinned_threads_[current_core_] = 0;
     current_->pinned_core = 0xFF;
 }
 
@@ -528,8 +486,8 @@ void Machine::wake_thread(uint32_t thread_address) {
         (woken.affinity &
          static_cast<uint8_t>(7u & ~(1u << current_core_id()))) != 0;
     enqueue(woken);
-    if (can_run_on_another_core && cross_core_wake_ == 0) {
-        cross_core_wake_ = thread_address;
+    if (can_run_on_another_core && scheduler_->woken == 0) {
+        scheduler_->woken = thread_address;
     }
 }
 
@@ -658,9 +616,9 @@ Machine::Thread* Machine::borrow_waiting_thread() {
     borrowed_wait_ = BorrowedWait{found->address, found->state,
                                   found->wait_object, found->sleeping,
                                   found->wake_tick, false};
-    current_core_ = 0;
-    while ((found->affinity & (1u << current_core_)) == 0) {
-        ++current_core_;
+    scheduler_->core = 0;
+    while ((found->affinity & (1u << scheduler_->core)) == 0) {
+        ++scheduler_->core;
     }
     return &*found;
 }

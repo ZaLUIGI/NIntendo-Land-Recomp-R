@@ -2099,7 +2099,7 @@ void test_os_create_thread_abi_and_atomic_validation() {
                 abi::kOsThreadTag &&
             image.memory.read8(thread + abi::kOsThreadStateOffset, 0) ==
                 abi::kThreadReady &&
-            image.memory.read8(thread + abi::kOsThreadAttrOffset, 0) == 7 &&
+            image.memory.read8(thread + abi::kOsThreadAttrOffset, 0) == 2 &&
             image.memory.read16(thread + abi::kOsThreadIdOffset, 0) == 2 &&
             image.memory.read32(thread + 0x328, 0) == 1 &&
             image.memory.read32(thread + abi::kOsThreadPriorityOffset, 0) ==

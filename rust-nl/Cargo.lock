@@ -123,6 +123,7 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-input",
+ "nl-kernel",
  "nl-mii",
  "nl-net",
  "nl-render",
@@ -131,6 +132,13 @@ dependencies = [
 [[package]]
 name = "nl-input"
 version = "0.1.0"
+
+[[package]]
+name = "nl-kernel"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+]
 
 [[package]]
 name = "nl-mii"

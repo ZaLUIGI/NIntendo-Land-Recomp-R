@@ -69,6 +69,12 @@ a generator for new Miis from a seed, import from Mii Studio codes, loading and
 saving Mii files in a folder, and `build_database`, which lays Miis out in the
 3000 slots of the `FFL_ODB.dat` file the game reads its Miis from.
 
+`nl-kernel` shares one host thread between the console's three cores. It picks
+the thread that runs next: each core gives its turn to its most important ready
+thread, and the main thread never leaves core 1. The runtime's `Machine` keeps
+the threads and calls it through `nl-kernel/include/nl_kernel.h`, so every
+build of the runtime links this workspace.
+
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the
 windows' events, and plays the TV's sound, resampled to 48 kHz stereo. The
@@ -79,10 +85,10 @@ anything that draws needs an `SDL3.dll` built with Vulkan (vcpkg's `sdl3[vulkan]
 
 ## Building
 
-The runtime's CMake runs `cargo build --release --package nl-ffi` when
-`NWIIU_NL_CORE` is on, and links `target/release/nl_core`. It needs `cargo` on
-the PATH. `tools/build-port.ps1` turns on `NWIIU_NL_CORE` for a profile with
-`rust_core = true`.
+The runtime's CMake runs `cargo build --release --package nl-ffi` and links
+`target/release/nl_core`. It needs `cargo` on the PATH. `NWIIU_NL_CORE` adds the
+game's hooks and the renderer; `tools/build-port.ps1` turns it on for a profile
+with `rust_core = true`.
 
 To run the unit tests by hand:
 

@@ -19,15 +19,17 @@
 #include "runtime/executor.h"
 #include "runtime/native_hooks.h"
 
-#include <array>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <set>
 #include <string>
+
+struct NlScheduler;
 
 namespace nwii::runtime {
 inline constexpr uint64_t kSchedulerQuantum = 10000;
@@ -44,6 +46,7 @@ public:
         std::optional<std::filesystem::path> shared_font = std::nullopt,
         const std::map<uint32_t, std::string>& hle_hooks =
             default_hle_hooks());
+    ~Machine();
     Machine(const Machine&) = delete;
     Machine& operator=(const Machine&) = delete;
     Machine(Machine&&) = delete;
@@ -80,15 +83,7 @@ public:
     // Runs `function(alarm, thread)` on whichever thread is available.
     void queue_alarm_callback(uint32_t function, uint32_t alarm);
     bool return_from_callback();
-    void clear_active_callback() {
-        pending_callbacks_.clear();
-        scheduled_threads_.fill(0);
-        scheduler_slot_ = 0;
-        callback_saved_context_.reset();
-        active_callback_.reset();
-        callback_thread_address_ = 0;
-        borrowed_wait_.reset();
-    }
+    void clear_active_callback();
     void block_current(uint32_t wait_object);
     void exit_current(int32_t value);
     void block_thread(uint32_t thread_address, uint32_t wait_object);
@@ -183,11 +178,7 @@ private:
     Thread* current_{};
     uint64_t slice_start_instruction_count_{};
     uint32_t last_active_thread_{};
-    uint32_t cross_core_wake_{};
-    std::array<uint32_t, 3> scheduled_threads_{};
-    std::array<uint32_t, 3> pinned_threads_{};
-    uint8_t scheduler_slot_{};
-    uint32_t current_core_{};
+    std::unique_ptr<NlScheduler> scheduler_;
     uint64_t enqueue_sequence_{};
     std::deque<PendingCallback> pending_callbacks_;
     std::optional<CPUContext> callback_saved_context_;

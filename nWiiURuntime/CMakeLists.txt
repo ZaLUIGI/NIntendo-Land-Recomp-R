@@ -38,35 +38,37 @@ target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer OpenSSL::Crypto
 target_compile_options(nwiiu_runtime PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
+find_program(CARGO cargo REQUIRED)
+set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
+set(nl_core_library
+    "${nl_workspace}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}nl_core${CMAKE_STATIC_LIBRARY_SUFFIX}")
+# Cargo decides what is stale, so this runs on every build.
+add_custom_target(nl_core_build
+    COMMAND "${CARGO}" build --release --package nl-ffi
+    WORKING_DIRECTORY "${nl_workspace}"
+    BYPRODUCTS "${nl_core_library}"
+    COMMENT "Building the Nintendo Land core")
+add_dependencies(nwiiu_runtime nl_core_build)
+target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-kernel/include")
+target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
+# What Rust's standard library needs from the system.
+if(WIN32)
+    target_link_libraries(nwiiu_runtime PUBLIC
+        kernel32 ntdll userenv ws2_32 dbghelp synchronization)
+else()
+    find_package(SDL3 3.2 REQUIRED CONFIG)
+    target_link_libraries(nwiiu_runtime PUBLIC $<LINK_ONLY:SDL3::SDL3>
+        ${CMAKE_DL_LIBS} pthread m)
+endif()
+
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
-    find_program(CARGO cargo REQUIRED)
-    set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
-    set(nl_core_library
-        "${nl_workspace}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}nl_core${CMAKE_STATIC_LIBRARY_SUFFIX}")
-    # Cargo decides what is stale, so this runs on every build.
-    add_custom_target(nl_core_build
-        COMMAND "${CARGO}" build --release --package nl-ffi
-        WORKING_DIRECTORY "${nl_workspace}"
-        BYPRODUCTS "${nl_core_library}"
-        COMMENT "Building the Nintendo Land core")
-    add_dependencies(nwiiu_runtime nl_core_build)
     target_sources(nwiiu_runtime PRIVATE src/nl_hooks.cpp
         src/gx2_render_bridge.cpp src/gx2_render_draw.cpp
         src/gx2_render_textures.cpp)
     target_compile_definitions(nwiiu_runtime PRIVATE NWIIU_NL_CORE)
     target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-ffi/include"
         "${nl_workspace}/nl-render/include")
-    target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
-    # What Rust's standard library needs from the system.
-    if(WIN32)
-        target_link_libraries(nwiiu_runtime PUBLIC
-            kernel32 ntdll userenv ws2_32 dbghelp synchronization)
-    else()
-        find_package(SDL3 3.2 REQUIRED CONFIG)
-        target_link_libraries(nwiiu_runtime PUBLIC $<LINK_ONLY:SDL3::SDL3>
-            ${CMAKE_DL_LIBS} pthread m)
-    endif()
     # The renderer test compares the Rust declarations with SDL's headers.
     find_package(SDL3 3.2 REQUIRED CONFIG)
     add_executable(gx2_render_test tests/gx2_render_test.cpp)
