@@ -57,4 +57,16 @@ if(DEFINED NWIIU_GENERATED_PROGRAM
         target_compile_definitions(${NWIIU_GENERATED_PREFIX}-native
             PRIVATE NWIIU_NL_CORE)
     endif()
+    # An icon beside the game's profile goes into the Windows program, and SDL
+    # shows it on the windows too.
+    set(NWIIU_ICON
+        "${CMAKE_CURRENT_SOURCE_DIR}/configs/${NWIIU_GENERATED_PREFIX}.ico")
+    if(WIN32 AND EXISTS "${NWIIU_ICON}")
+        enable_language(RC)
+        file(CONFIGURE OUTPUT icon.rc CONTENT "1 ICON \"${NWIIU_ICON}\"\n")
+        target_sources(${NWIIU_GENERATED_PREFIX}-native
+            PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/icon.rc")
+        set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/icon.rc"
+            PROPERTIES OBJECT_DEPENDS "${NWIIU_ICON}")
+    endif()
 endif()
