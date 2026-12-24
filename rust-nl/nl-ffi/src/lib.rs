@@ -14,6 +14,7 @@ mod test_guest;
 pub use guest::NlGuest;
 
 // The functions of these crates are part of the same library.
+use nl_files as _;
 use nl_kernel as _;
 use nl_render as _;
 

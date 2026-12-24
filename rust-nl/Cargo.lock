@@ -122,11 +122,19 @@ name = "nl-ffi"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+ "nl-files",
  "nl-input",
  "nl-kernel",
  "nl-mii",
  "nl-net",
  "nl-render",
+]
+
+[[package]]
+name = "nl-files"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
 ]
 
 [[package]]

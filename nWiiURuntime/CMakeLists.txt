@@ -49,7 +49,9 @@ add_custom_target(nl_core_build
     BYPRODUCTS "${nl_core_library}"
     COMMENT "Building the Nintendo Land core")
 add_dependencies(nwiiu_runtime nl_core_build)
-target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-kernel/include")
+target_include_directories(nwiiu_runtime PRIVATE
+    "${nl_workspace}/nl-files/include"
+    "${nl_workspace}/nl-kernel/include")
 target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
 # What Rust's standard library needs from the system.
 if(WIN32)

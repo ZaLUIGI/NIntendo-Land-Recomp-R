@@ -69,6 +69,11 @@ a generator for new Miis from a seed, import from Mii Studio codes, loading and
 saving Mii files in a folder, and `build_database`, which lays Miis out in the
 3000 slots of the `FFL_ODB.dat` file the game reads its Miis from.
 
+`nl-files` answers the console's file and save calls on folders of the host. A
+title reads its own content, and writes only its saves and the storage beside
+them. It also holds the list of calls, which the runtime's `CafeFilesystem`
+binds through `nl-files/include/nl_files.h`.
+
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
 thread, and the main thread never leaves core 1. The runtime's `Machine` keeps

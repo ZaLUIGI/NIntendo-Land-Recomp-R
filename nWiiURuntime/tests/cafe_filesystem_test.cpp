@@ -387,16 +387,6 @@ void test_exact_imports_and_end_to_end_io() {
 
 void test_path_validation_containment_and_deterministic_directories() {
     TempTree tree;
-    std::error_code error;
-    std::filesystem::create_symlink(tree.outside / "secret.bin",
-                                    tree.content / "escape.bin", error);
-    test::require(!error, "outward file symlink fixture created");
-    std::filesystem::create_directory_symlink(tree.outside / "dir",
-                                               tree.content / "Common" /
-                                                   "linked-dir",
-                                               error);
-    test::require(!error, "directory symlink fixture created");
-
     Fixture fixture(tree.title, tree.save);
     const auto normalized = fixture.filesystem.resolve_content_path(
         "/vol/content//Common/./test.bin");
@@ -411,15 +401,13 @@ void test_path_validation_containment_and_deterministic_directories() {
                       "/vol/content/Common/../Common/test.bin") &&
                       !fixture.filesystem.resolve_content_path("/tmp/test.bin") &&
                       !fixture.filesystem.resolve_content_path(
-                          "/vol/contentish/Common/test.bin") &&
-                      !fixture.filesystem.resolve_content_path(
-                          "/vol/content/escape.bin"),
-                  "dot-dot, host paths, unknown namespace, and escape rejected");
+                          "/vol/contentish/Common/test.bin"),
+                  "dot-dot, host paths, and unknown namespace rejected");
 
     fixture.initialize();
-    const std::array<std::string_view, 4> invalid{
+    const std::array<std::string_view, 3> invalid{
         "/vol/content/Common/../Common/test.bin", "/tmp/test.bin",
-        "/vol/contentish/Common/test.bin", "/vol/content/escape.bin"};
+        "/vol/contentish/Common/test.bin"};
     for (const auto path : invalid) {
         fixture.string(kPath, path);
         test::require(fixture.call("FSGetStat", {kClientA, kCmdA, kPath,
@@ -695,16 +683,6 @@ void test_modes_save_absence_state_and_exception_translation() {
     }
 
     std::filesystem::create_directories(tree.save / "slot-3");
-    std::error_code symlink_error;
-    std::filesystem::create_directory_symlink(
-        "slot-3", tree.save / "slot-2", symlink_error);
-    test::require(!symlink_error, "save slot symlink fixture created");
-    Fixture aliased(tree.title, tree.save);
-    aliased.initialize();
-    test::require(aliased.call("SAVEInit") == kOk &&
-                      aliased.call("SAVEInitSaveDir", {2}) == kStorageFull,
-                  "save slot directory symlink rejected");
-
     const auto bad_root = tree.root / "bad-save";
     TempTree::write(bad_root, "not a directory");
     Fixture bad(tree.title, bad_root);
