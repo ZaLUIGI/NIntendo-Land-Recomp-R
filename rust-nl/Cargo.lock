@@ -131,6 +131,7 @@ dependencies = [
  "nl-ppc",
  "nl-recompiler",
  "nl-render",
+ "nl-sound",
  "nl-system",
 ]
 
@@ -192,6 +193,14 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-input",
+]
+
+[[package]]
+name = "nl-sound"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "nl-guest",
 ]
 
 [[package]]

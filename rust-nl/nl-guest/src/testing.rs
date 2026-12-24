@@ -51,6 +51,8 @@ pub struct Clock {
     pub alarms: Vec<(u32, u64, u64, u32)>,
     /// The objects whose waiters were woken.
     pub woken: Vec<u32>,
+    /// The function, the argument and whether the caller runs it.
+    pub callbacks: Vec<(u32, u32, bool)>,
 }
 
 impl Console for Clock {
@@ -75,6 +77,18 @@ impl Console for Clock {
 
     fn wake_waiters(&mut self, object: u32) {
         self.woken.push(object);
+    }
+
+    fn queue_callback(
+        &mut self,
+        function: u32,
+        argument: u32,
+        on_caller: bool,
+    ) -> Result<(), Fault> {
+        if function != 0 {
+            self.callbacks.push((function, argument, on_caller));
+        }
+        Ok(())
     }
 }
 

@@ -25,6 +25,18 @@ pub struct Call<S> {
     pub run: fn(&mut S, &mut Guest) -> Result<(), Fault>,
 }
 
+impl<S> Call<S> {
+    pub const fn ignored(symbol: &'static str) -> Self {
+        let run = |_: &mut S, _: &mut Guest| Ok(());
+        Self { symbol, run }
+    }
+
+    pub const fn answers_zero(symbol: &'static str) -> Self {
+        let run = |_: &mut S, guest: &mut Guest| guest.answer(0);
+        Self { symbol, run }
+    }
+}
+
 /// The calls of one console module.
 pub struct Module<S: 'static> {
     name: &'static str,

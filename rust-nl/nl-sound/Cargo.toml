@@ -1,0 +1,16 @@
+[package]
+name = "nl-sound"
+description = "The console's sound library"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+cbindgen = { version = "0.29", default-features = false }
+
+[dependencies]
+nl-guest = { path = "../nl-guest" }
+
+[dev-dependencies]
+nl-guest = { path = "../nl-guest", features = ["testing"] }

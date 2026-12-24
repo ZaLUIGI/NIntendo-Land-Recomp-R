@@ -28,6 +28,14 @@ pub trait Console {
     fn disarm_alarm(&mut self, alarm: u32) -> bool;
     /// Wakes the threads that wait on the object at this address.
     fn wake_waiters(&mut self, object: u32);
+    /// Has the title run `function` with `argument` soon, unless `function` is
+    /// zero. `on_caller` asks for the calling thread instead of any.
+    fn queue_callback(
+        &mut self,
+        function: u32,
+        argument: u32,
+        on_caller: bool,
+    ) -> Result<(), Fault>;
 }
 
 /// The thread that made a call.

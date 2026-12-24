@@ -1,14 +1,25 @@
+use std::cell::Cell;
+use std::ffi::c_void;
+
 use nl_guest::testing::{BASE, Game};
 use nl_guest::{Fault, Guest, Library};
 use zlib_rs::{DeflateConfig, adler32::adler32, compress_slice, crc32::crc32};
 
 use crate::format::Field;
 use crate::{
-    TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, olv, pads, process,
-    registers, report, zlib,
+    NlGamepad, TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, olv, pads,
+    process, registers, report, zlib,
 };
 
 const OUTSIDE: u32 = 4;
+const NO_GAMEPAD: NlGamepad = NlGamepad {
+    context: std::ptr::null_mut(),
+    read: nothing_read,
+};
+
+unsafe extern "C" fn nothing_read(_: *mut c_void, _: *mut u8) -> bool {
+    false
+}
 
 unsafe extern "C" fn some_mii(mii: *mut u8) -> bool {
     // SAFETY: the library passes 96 writable bytes.
@@ -19,7 +30,7 @@ unsafe extern "C" fn some_mii(mii: *mut u8) -> bool {
 #[test]
 fn no_call_is_listed_twice() {
     let mut names = std::collections::HashSet::new();
-    for library in libraries(None) {
+    for library in libraries(None, NO_GAMEPAD) {
         for index in 0..library.len() {
             let name = library.name(index);
             assert!(names.insert((name.module, name.symbol)), "{}", name.symbol);
@@ -175,7 +186,7 @@ fn buffers_for_remotes_must_be_in_memory() {
 #[test]
 fn drift_modes_are_kept_for_each_channel() {
     let mut game = Game::default();
-    let (mut remotes, mut gamepad) = (pads::remotes(), pads::gamepad());
+    let (mut remotes, mut gamepad) = (pads::remotes(), pads::gamepad(NO_GAMEPAD));
     let parts: [(&mut dyn Library, _, _, _); 2] = [
         (
             &mut remotes,
@@ -628,5 +639,46 @@ fn unknown_registers_stop_the_title() {
     for (symbol, arguments) in refused {
         let result = game.call(&mut registers, symbol, arguments);
         assert_eq!(result, Err(Fault), "{symbol} {arguments:?}");
+    }
+}
+
+unsafe extern "C" fn buttons(held: *mut c_void, status: *mut u8) -> bool {
+    // SAFETY: the test passes a cell that outlives the library, and the
+    // library passes a whole status.
+    unsafe {
+        let held = &*held.cast::<Cell<u32>>();
+        status.cast::<[u8; 4]>().write(held.get().to_be_bytes());
+    }
+    true
+}
+
+#[test]
+fn a_reading_tells_what_was_pressed_and_released() {
+    let held = Cell::new(0x8000);
+    let mut gamepad = pads::gamepad(NlGamepad {
+        context: (&raw const held).cast_mut().cast(),
+        read: buttons,
+    });
+    let mut game = Game::default();
+    let error = BASE + 0x100;
+    let mut read = |now| {
+        held.set(now);
+        let samples = game.call(&mut gamepad, "VPADRead", &[0, BASE, 1, error]);
+        assert_eq!((samples, game.word(error)), (Ok(1), 0));
+        [0, 4, 8].map(|offset| game.word(BASE + offset))
+    };
+    assert_eq!(read(0x8000), [0x8000, 0x8000, 0]);
+    assert_eq!(read(0x8001), [0x8001, 1, 0]);
+    assert_eq!(read(1), [1, 0, 0x8000]);
+}
+
+#[test]
+fn a_missing_gamepad_reads_as_empty() {
+    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_GAMEPAD));
+    let error = BASE + 0x100;
+    for (index, room, code) in [(0, 1, -2_i32), (1, 1, -2), (2, 1, -2), (0, 0, -1)] {
+        let read = game.call(&mut gamepad, "VPADRead", &[index, BASE, room, error]);
+        assert_eq!(read, Ok(0));
+        assert_eq!(game.word(error), code as u32);
     }
 }

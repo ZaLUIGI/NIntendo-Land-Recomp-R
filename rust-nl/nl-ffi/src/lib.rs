@@ -20,6 +20,7 @@ use nl_kernel as _;
 use nl_ppc as _;
 use nl_recompiler as _;
 use nl_render as _;
+use nl_sound as _;
 use nl_system as _;
 
 /// Runs at the start of the game's end-of-frame routine.

@@ -108,7 +108,39 @@ void wake_waiters(void* context, uint32_t object) {
         machine->wake_waiters(object);
     }
 }
+
+bool queue_callback(void* context, uint32_t function, uint32_t argument,
+                    bool on_caller) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine != nullptr) {
+            call.machine->queue_callback(function, argument, !on_caller);
+        }
+    });
+}
+
+NlConsole console_for(CallContext& call) {
+    return {.context = &call,
+            .read = read_memory,
+            .write = write_memory,
+            .check = check_memory,
+            .refuse = refuse,
+            .core = current_core,
+            .ticks = current_ticks,
+            .arm_alarm = arm_alarm,
+            .disarm_alarm = disarm_alarm,
+            .wake_waiters = wake_waiters,
+            .queue_callback = queue_callback};
+}
 } // namespace
+
+void call_with_console(GuestMemory& memory, Machine* machine,
+                       const std::function<bool(const NlConsole&)>& function) {
+    CallContext call{memory, machine, 0, nullptr};
+    if (!function(console_for(call))) {
+        std::rethrow_exception(call.fault);
+    }
+}
 
 void RustLibrary::Free::operator()(NlLibrary* library) const {
     nl_library_free(library);
@@ -128,16 +160,7 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                     .gpr = cpu.gpr.data(),
                     .fpr = cpu.fpr.front().data(),
                     .lr = cpu.lr,
-                    .context = &call,
-                    .read = read_memory,
-                    .write = write_memory,
-                    .check = check_memory,
-                    .refuse = refuse,
-                    .core = current_core,
-                    .ticks = current_ticks,
-                    .arm_alarm = arm_alarm,
-                    .disarm_alarm = disarm_alarm,
-                    .wake_waiters = wake_waiters};
+                    .console = console_for(call)};
                 if (!nl_library_call(library, index, &caller)) {
                     std::rethrow_exception(call.fault);
                 }

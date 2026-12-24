@@ -1,8 +1,9 @@
-//! `padscore` and `vpad` calls that do not read a controller. No Wii Remote
-//! is ever connected, so of the tuning a title sets only what it can ask back
-//! is kept.
+//! `padscore` and `vpad`. No Wii Remote is ever connected, so of the tuning a
+//! title sets only what it can ask back is kept.
 
 use nl_guest::{Call, Fault, Guest, Module, NlAccess};
+
+use crate::NlGamepad;
 
 const NO_CONTROLLER: u32 = -1_i32 as u32;
 const DEVICE_NOT_FOUND: u32 = 253;
@@ -10,6 +11,14 @@ const READ_NO_CONTROLLER: u32 = -2_i32 as u32;
 const SPEAKER_VOLUME: u32 = 64;
 const UNIFIED_STATUS_SIZE: u32 = 0x44;
 const MOTION_WORK_SIZE: u32 = 0x5FE0;
+
+const GAMEPADS: usize = 2;
+const GAMEPAD_STATUS_SIZE: usize = 0xAC;
+const NO_SAMPLES: u32 = -1_i32 as u32;
+const NO_GAMEPAD: u32 = -2_i32 as u32;
+const TOUCH_RANGE: f32 = 4096.0;
+const TOUCH_WIDTH: f32 = 1280.0;
+const TOUCH_HEIGHT: f32 = 720.0;
 
 const DRIFT_STANDARD: u32 = 1;
 const DRIFT_NONE: u32 = 3;
@@ -32,8 +41,12 @@ impl Remotes {
     }
 }
 
-/// The zero drift mode of each GamePad's gyro.
-pub struct Gamepads([u32; 2]);
+pub struct Gamepads {
+    source: NlGamepad,
+    held: u32,
+    /// The zero drift mode of each gyro.
+    drift_modes: [u32; GAMEPADS],
+}
 
 pub fn remotes() -> Module<Remotes> {
     let remote = Remote {
@@ -43,8 +56,13 @@ pub fn remotes() -> Module<Remotes> {
     Module::with_state("padscore", REMOTE_CALLS, Remotes([remote; 4]))
 }
 
-pub fn gamepad() -> Module<Gamepads> {
-    Module::with_state("vpad", GAMEPAD_CALLS, Gamepads([DRIFT_STANDARD; 2]))
+pub fn gamepad(source: NlGamepad) -> Module<Gamepads> {
+    let gamepads = Gamepads {
+        source,
+        held: 0,
+        drift_modes: [DRIFT_STANDARD; GAMEPADS],
+    };
+    Module::with_state("vpad", GAMEPAD_CALLS, gamepads)
 }
 
 pub fn gamepad_base() -> Module<()> {
@@ -187,6 +205,14 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
 
 static GAMEPAD_CALLS: &[Call<Gamepads>] = &[
     Call {
+        symbol: "VPADRead",
+        run: read_gamepad,
+    },
+    Call {
+        symbol: "VPADGetTPCalibratedPoint",
+        run: |_, guest| calibrate_touch(guest),
+    },
+    Call {
         symbol: "VPADControlMotor",
         run: |_, guest| guest.answer(0),
     },
@@ -286,8 +312,59 @@ fn remote_drift(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
     guest.write_word(guest.gpr[4], mode)
 }
 
+impl Gamepads {
+    /// Fills in one reading, with the buttons pressed and released since the
+    /// last one. Returns false if there is no GamePad.
+    fn read(&mut self, status: &mut [u8; GAMEPAD_STATUS_SIZE]) -> bool {
+        // SAFETY: the caller of `nl_system_new` vouches for the source, and
+        // the status has the size it asks for.
+        if !unsafe { (self.source.read)(self.source.context, status.as_mut_ptr()) } {
+            return false;
+        }
+        let held = u32::from_be_bytes([status[0], status[1], status[2], status[3]]);
+        status[4..8].copy_from_slice(&(held & !self.held).to_be_bytes());
+        status[8..12].copy_from_slice(&(self.held & !held).to_be_bytes());
+        self.held = held;
+        true
+    }
+}
+
+fn read_gamepad(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
+    let [index, output, room, error_output] = [3, 4, 5, 6].map(|index| guest.gpr[index]);
+    let error = if room == 0 {
+        NO_SAMPLES
+    } else if index as usize >= GAMEPADS {
+        NO_GAMEPAD
+    } else {
+        let size = GAMEPAD_STATUS_SIZE as u32;
+        guest.memory.check(output, size, NlAccess::Write)?;
+        let mut status = [0; GAMEPAD_STATUS_SIZE];
+        let has_read = index == 0 && gamepads.read(&mut status);
+        guest.memory.write(output, &status)?;
+        if has_read { 0 } else { NO_GAMEPAD }
+    };
+    if error_output != 0 {
+        guest.write_word(error_output, error)?;
+    }
+    guest.answer(u32::from(error == 0))
+}
+
+/// Turns a raw touch, which counts up from the bottom, into a point on the
+/// screen.
+fn calibrate_touch(guest: &mut Guest) -> Result<(), Fault> {
+    let (output, input) = (guest.gpr[4], guest.gpr[5]);
+    let mut touch = [0; 8];
+    guest.memory.read(input, &mut touch)?;
+    let raw = |at: usize| f32::from(u16::from_be_bytes([touch[at], touch[at + 1]]));
+    let x = raw(0) * (TOUCH_WIDTH / TOUCH_RANGE);
+    let y = (TOUCH_RANGE - raw(2)) * (TOUCH_HEIGHT / TOUCH_RANGE);
+    touch[..2].copy_from_slice(&(x as u16).to_be_bytes());
+    touch[2..4].copy_from_slice(&(y as u16).to_be_bytes());
+    guest.memory.write(output, &touch)
+}
+
 fn set_gamepad_drift(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
-    let asked = gamepads.0.get_mut(guest.gpr[3] as usize);
+    let asked = gamepads.drift_modes.get_mut(guest.gpr[3] as usize);
     if let (Some(mode), 0..=DRIFT_NONE) = (asked, guest.gpr[4]) {
         *mode = guest.gpr[4];
     }
@@ -296,7 +373,7 @@ fn set_gamepad_drift(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), F
 
 fn gamepad_drift(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
     let mode = gamepads
-        .0
+        .drift_modes
         .get(guest.gpr[3] as usize)
         .copied()
         .unwrap_or(DRIFT_NONE);

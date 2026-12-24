@@ -27,13 +27,10 @@ typedef struct NlText {
 } NlText;
 
 /**
- * The thread that makes a call. `context` goes to every callback. Those that
+ * The memory and the machine. `context` goes to every callback. Those that
  * return false keep the reason, and the call then returns false too.
  */
-typedef struct NlCaller {
-  uint32_t *gpr;
-  uint64_t *fpr;
-  uint32_t lr;
+typedef struct NlConsole {
   void *context;
   bool (*read)(void*, uint32_t, uint8_t*, uint32_t);
   bool (*write)(void*, uint32_t, const uint8_t*, uint32_t);
@@ -44,6 +41,17 @@ typedef struct NlCaller {
   void (*arm_alarm)(void*, uint32_t, uint64_t, uint64_t, uint32_t);
   bool (*disarm_alarm)(void*, uint32_t);
   void (*wake_waiters)(void*, uint32_t);
+  bool (*queue_callback)(void*, uint32_t, uint32_t, bool);
+} NlConsole;
+
+/**
+ * The thread that makes a call.
+ */
+typedef struct NlCaller {
+  uint32_t *gpr;
+  uint64_t *fpr;
+  uint32_t lr;
+  struct NlConsole console;
 } NlCaller;
 
 #ifdef __cplusplus
@@ -74,7 +82,7 @@ bool nl_library_name(const struct NlLibrary *library,
  * # Safety
  * `library` must come from this workspace and `index` have a name in it.
  * `caller` must hold 32 general registers, 32 pairs of floating-point
- * registers, and callbacks that accept its `context`.
+ * registers, and callbacks that accept the console's `context`.
  */
 bool nl_library_call(struct NlLibrary *library, uintptr_t index, const struct NlCaller *caller);
 

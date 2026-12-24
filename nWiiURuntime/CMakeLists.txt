@@ -46,6 +46,7 @@ target_include_directories(nwiiu_runtime PRIVATE
     "${nl_workspace}/nl-files/include"
     "${nl_workspace}/nl-guest/include"
     "${nl_workspace}/nl-kernel/include"
+    "${nl_workspace}/nl-sound/include"
     "${nl_workspace}/nl-system/include")
 target_include_directories(nwiiu_runtime PUBLIC "${nl_workspace}/nl-ppc/include")
 target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")

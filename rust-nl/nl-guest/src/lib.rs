@@ -75,14 +75,11 @@ pub enum NlAccess {
     Execute,
 }
 
-/// The thread that makes a call. `context` goes to every callback. Those that
+/// The memory and the machine. `context` goes to every callback. Those that
 /// return false keep the reason, and the call then returns false too.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct NlCaller {
-    pub gpr: *mut u32,
-    pub fpr: *mut u64,
-    pub lr: u32,
+pub struct NlConsole {
     pub context: *mut c_void,
     pub read: unsafe extern "C" fn(*mut c_void, u32, *mut u8, u32) -> bool,
     pub write: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32) -> bool,
@@ -93,16 +90,27 @@ pub struct NlCaller {
     pub arm_alarm: unsafe extern "C" fn(*mut c_void, u32, u64, u64, u32),
     pub disarm_alarm: unsafe extern "C" fn(*mut c_void, u32) -> bool,
     pub wake_waiters: unsafe extern "C" fn(*mut c_void, u32),
+    pub queue_callback: unsafe extern "C" fn(*mut c_void, u32, u32, bool) -> bool,
+}
+
+/// The thread that makes a call.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NlCaller {
+    pub gpr: *mut u32,
+    pub fpr: *mut u64,
+    pub lr: u32,
+    pub console: NlConsole,
 }
 
 fn allowed(allowed: bool) -> Result<(), Fault> {
     if allowed { Ok(()) } else { Err(Fault) }
 }
 
-impl Memory for NlCaller {
+impl Memory for NlConsole {
     fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
         // SAFETY: the callback fills exactly the bytes it is given, and the
-        // caller of `nl_library_call` vouches for `context`.
+        // Rust caller got the console from one who vouches for `context`.
         allowed(unsafe {
             (self.read)(
                 self.context,
@@ -130,9 +138,9 @@ impl Memory for NlCaller {
     }
 }
 
-// SAFETY of each call below: the caller of `nl_library_call` vouches for
+// SAFETY of each call below: whoever passed the console vouches for
 // `context`, and nothing else is passed by pointer.
-impl Console for NlCaller {
+impl Console for NlConsole {
     fn core(&self) -> u32 {
         unsafe { (self.core)(self.context) }
     }
@@ -151,6 +159,15 @@ impl Console for NlCaller {
 
     fn wake_waiters(&mut self, object: u32) {
         unsafe { (self.wake_waiters)(self.context, object) }
+    }
+
+    fn queue_callback(
+        &mut self,
+        function: u32,
+        argument: u32,
+        on_caller: bool,
+    ) -> Result<(), Fault> {
+        allowed(unsafe { (self.queue_callback)(self.context, function, argument, on_caller) })
     }
 }
 
@@ -193,7 +210,7 @@ pub unsafe extern "C" fn nl_library_name(
 /// # Safety
 /// `library` must come from this workspace and `index` have a name in it.
 /// `caller` must hold 32 general registers, 32 pairs of floating-point
-/// registers, and callbacks that accept its `context`.
+/// registers, and callbacks that accept the console's `context`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_library_call(
     library: *mut NlLibrary,
@@ -213,7 +230,7 @@ pub unsafe extern "C" fn nl_library_call(
     let Some((part, index)) = library.locate(index) else {
         return false;
     };
-    let (mut memory, mut console) = (caller, caller);
+    let (mut memory, mut console) = (caller.console, caller.console);
     let mut guest = Guest {
         gpr,
         fpr,

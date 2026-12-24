@@ -20,6 +20,7 @@ nl-net = { path = "../nl-net" }
 nl-ppc = { path = "../nl-ppc" }
 nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }
+nl-sound = { path = "../nl-sound" }
 nl-system = { path = "../nl-system" }
 
 [build-dependencies]

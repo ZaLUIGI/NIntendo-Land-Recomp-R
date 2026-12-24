@@ -7,8 +7,11 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
+
+struct NlSound;
 
 namespace nwii::runtime {
 class Machine;
@@ -50,52 +53,21 @@ public:
     const Gx2Runtime& gx2() const { return gx2_; }
 
 private:
-    struct AxVoice {
-        bool acquired{};
-        bool playing{};
-        bool looping{};
-        bool streaming{};
-        uint16_t format{};
-        uint16_t volume{0x8000};
-        int16_t volume_delta{};
-        uint32_t data{};
-        uint32_t loop_offset{};
-        uint32_t end_offset{};
-        uint32_t current_offset{};
-        uint32_t loop_count{};
-        uint32_t ratio{0x10000};
-        uint32_t fraction{};
-        uint16_t pred_scale{};
-        std::array<int16_t, 16> coefficients{};
-        std::array<int16_t, 2> previous{};
-        uint16_t loop_pred_scale{};
-        std::array<int16_t, 2> loop_previous{};
-        std::array<uint16_t, 2> mix{};
-        std::array<int16_t, 2> mix_delta{};
+    struct FreeSound {
+        void operator()(NlSound* sound) const;
     };
-    AxVoice& ax_voice(uint32_t address);
-    int16_t decode_audio_sample(AxVoice& voice);
-    bool advance_audio_voice(AxVoice& voice);
-    int16_t resample_audio_sample(AxVoice& voice);
-    bool read_vpad_status(std::span<uint8_t, kVpadStatusSize> status);
-    void mix_audio_frame();
+
+    static bool read_gamepad(void* context, uint8_t* bytes);
+
     ExecutionImage& image_;
     Machine* machine_{};
-    std::array<uint32_t, 2> final_mix_callbacks_{};
-    uint32_t app_frame_callback_{};
-    int32_t audio_protect_depth_{};
     uint32_t audio_phase_{};
-    std::array<AxVoice, 96> ax_voices_{};
-    // Room for every callback that can finish between two drains.
-    std::array<std::array<int16_t, kAudioFrameSamples>, 64> audio_frames_{};
-    size_t audio_read_{};
-    size_t audio_write_{};
-    size_t audio_count_{};
     bool vpad_connected_{};
     uint32_t vpad_buttons_{};
-    uint32_t vpad_last_buttons_{};
     VpadSource vpad_source_;
     RustLibrary system_;
+    std::unique_ptr<NlSound, FreeSound> sound_;
+    RustLibrary sound_calls_;
     Gx2Runtime gx2_;
     std::map<std::string, std::map<std::string, HleHandler>> handlers_;
 };

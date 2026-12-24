@@ -1,13 +1,17 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 
+struct NlConsole;
 struct NlLibrary;
 
 namespace nwii::runtime {
 class CafeRuntime;
+class GuestMemory;
+class Machine;
 
 // Console libraries written in Rust, in the workspace rust-nl.
 class RustLibrary {
@@ -23,6 +27,11 @@ private:
 
     std::unique_ptr<NlLibrary, Free> library_;
 };
+
+// Lets Rust use the memory and the machine outside a call of the title. A
+// false result throws the fault that caused it.
+void call_with_console(GuestMemory& memory, Machine* machine,
+                       const std::function<bool(const NlConsole&)>& function);
 
 // The title's files and saves.
 RustLibrary open_files(const std::filesystem::path& title_root,
