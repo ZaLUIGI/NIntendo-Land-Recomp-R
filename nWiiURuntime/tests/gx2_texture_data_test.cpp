@@ -338,6 +338,13 @@ void test_mip_chains_use_each_levels_own_layout() {
                   "the small levels of a 2D chain are 1D tiled");
     check_picture(decode_ok(macro, chain),
                   "a mixed tiled chain decodes level by level");
+
+    // Or the swizzle field names the first level without swizzle in its third
+    // byte, and the mip pointer is plain.
+    macro.swizzle = 0x20300;
+    macro.mip_swizzle = 0;
+    check_picture(decode_ok(macro, chain),
+                  "the swizzle field reaches the levels that stay 2D");
 }
 
 void test_cube_volume_array_and_line_surfaces_keep_their_slices() {

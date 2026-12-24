@@ -44,6 +44,7 @@ constexpr uint32_t kHwFormatBc5 = 0x35;
 
 constexpr uint32_t kBlockSide = 4;
 constexpr uint32_t kMipSwizzleMask = 0x700;
+constexpr uint32_t kSwizzleEndLevelShift = 16;
 constexpr uint32_t kPipeSwizzleShift = 8;
 constexpr uint32_t kBankSwizzleShift = 9;
 constexpr uint64_t kMaxHostTextureBytes = 512ull * 1024 * 1024;
@@ -387,6 +388,14 @@ uint32_t level_extent(uint32_t size, uint32_t level) {
 bool is_one_dimensional(uint32_t dim) {
     return dim == kDimTexture1D || dim == kDimTexture1DArray;
 }
+
+// GX2 adds the swizzle to the mip pointer if it reaches past the first level.
+uint32_t mip_swizzle(const GuestSurface& surface) {
+    const uint32_t field = surface.description.swizzle;
+    const uint32_t end_level = (field >> kSwizzleEndLevelShift) & 0xFF;
+    return (surface.mip_address ^ (end_level > 1 ? field : 0)) &
+           kMipSwizzleMask;
+}
 }  // namespace
 
 uint32_t host_texel_bytes(HostTextureFormat format) {
@@ -551,7 +560,7 @@ bool decode_surface(const GuestSurface& surface,
         source.bytes = data.subspan(level.offset, level.size);
         uint32_t swizzle = d.swizzle;
         if (!from_image) {
-            swizzle = macro_mips ? surface.mip_address & kMipSwizzleMask : 0;
+            swizzle = macro_mips ? mip_swizzle(surface) : 0;
         }
         source.addressing = {level.tile_mode, element_bits, level.pitch,
                              level.height, depth_use,
