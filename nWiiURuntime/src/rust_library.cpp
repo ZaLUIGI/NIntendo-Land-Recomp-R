@@ -3,6 +3,7 @@
 #include "nl_files.h"
 #include "nl_guest.h"
 #include "runtime/cafe_runtime.h"
+#include "runtime/machine.h"
 
 #include <exception>
 #include <span>
@@ -11,8 +12,9 @@
 namespace nwii::runtime {
 namespace {
 // A fault waits here until the Rust call has returned.
-struct CallMemory {
+struct CallContext {
     GuestMemory& memory;
+    Machine* machine;
     uint32_t pc;
     std::exception_ptr fault;
 
@@ -48,7 +50,7 @@ std::string as_string(NlText text) {
 
 bool read_memory(void* context, uint32_t address, uint8_t* bytes,
                  uint32_t count) {
-    auto& call = *static_cast<CallMemory*>(context);
+    auto& call = *static_cast<CallContext*>(context);
     return call.attempt([&] {
         call.memory.read_bytes(address, std::span{bytes, count}, call.pc);
     });
@@ -56,7 +58,7 @@ bool read_memory(void* context, uint32_t address, uint8_t* bytes,
 
 bool write_memory(void* context, uint32_t address, const uint8_t* bytes,
                   uint32_t count) {
-    auto& call = *static_cast<CallMemory*>(context);
+    auto& call = *static_cast<CallContext*>(context);
     return call.attempt([&] {
         call.memory.write_bytes(address, std::span{bytes, count}, call.pc);
     });
@@ -64,7 +66,7 @@ bool write_memory(void* context, uint32_t address, const uint8_t* bytes,
 
 bool check_memory(void* context, uint32_t address, uint32_t length,
                   NlAccess access) {
-    auto& call = *static_cast<CallMemory*>(context);
+    auto& call = *static_cast<CallContext*>(context);
     return call.attempt([&] {
         call.memory.validate_range(address, length, call.pc,
                                    as_access(access));
@@ -72,11 +74,34 @@ bool check_memory(void* context, uint32_t address, uint32_t length,
 }
 
 void refuse(void* context, NlText reason, uint32_t address, NlAccess access) {
-    auto& call = *static_cast<CallMemory*>(context);
+    auto& call = *static_cast<CallContext*>(context);
     call.attempt([&] {
         throw GuestFault(as_string(reason), address, 4, call.pc,
                          as_access(access));
     });
+}
+
+uint32_t current_core(void* context) {
+    const auto* machine = static_cast<CallContext*>(context)->machine;
+    return machine ? machine->current_core_id() : 0;
+}
+
+uint64_t current_ticks(void* context) {
+    const auto* machine = static_cast<CallContext*>(context)->machine;
+    return machine ? machine->current_time_ticks() : 0;
+}
+
+void arm_alarm(void* context, uint32_t alarm, uint64_t tick,
+               uint32_t handler) {
+    if (auto* machine = static_cast<CallContext*>(context)->machine) {
+        machine->arm_alarm(alarm, tick, 0, handler);
+    }
+}
+
+void disarm_alarm(void* context, uint32_t alarm) {
+    if (auto* machine = static_cast<CallContext*>(context)->machine) {
+        machine->disarm_alarm(alarm);
+    }
 }
 } // namespace
 
@@ -91,13 +116,21 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
          nl_library_name(library_.get(), index, &module, &symbol); ++index) {
         runtime.register_handler(
             as_string(module), as_string(symbol),
-            [library = library_.get(), index](CPUContext& cpu,
-                                              GuestMemory& memory) {
-                CallMemory call{memory, cpu.pc, nullptr};
-                NlCaller caller{cpu.gpr.data(), cpu.fpr.front().data(),
-                                &call,          read_memory,
-                                write_memory,   check_memory,
-                                refuse};
+            [&runtime, library = library_.get(), index](CPUContext& cpu,
+                                                        GuestMemory& memory) {
+                CallContext call{memory, runtime.machine(), cpu.pc, nullptr};
+                const NlCaller caller{
+                    .gpr = cpu.gpr.data(),
+                    .fpr = cpu.fpr.front().data(),
+                    .context = &call,
+                    .read = read_memory,
+                    .write = write_memory,
+                    .check = check_memory,
+                    .refuse = refuse,
+                    .core = current_core,
+                    .ticks = current_ticks,
+                    .arm_alarm = arm_alarm,
+                    .disarm_alarm = disarm_alarm};
                 if (!nl_library_call(library, index, &caller)) {
                     std::rethrow_exception(call.fault);
                 }

@@ -8,7 +8,7 @@ pub mod testing;
 
 use std::ffi::c_void;
 
-pub use guest::{Fault, Guest, Memory};
+pub use guest::{Console, Fault, Guest, Memory};
 pub use library::{Call, Library, Module, Name};
 
 /// Console libraries behind one list of calls.
@@ -75,17 +75,22 @@ pub enum NlAccess {
     Execute,
 }
 
-/// The thread that makes a call. The callbacks reach the game's memory; those
-/// that return false keep the reason, and the call then returns false too.
+/// The thread that makes a call. `context` goes to every callback. Those that
+/// return false keep the reason, and the call then returns false too.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct NlCaller {
     pub gpr: *mut u32,
     pub fpr: *mut u64,
-    pub memory: *mut c_void,
+    pub context: *mut c_void,
     pub read: unsafe extern "C" fn(*mut c_void, u32, *mut u8, u32) -> bool,
     pub write: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32) -> bool,
     pub check: unsafe extern "C" fn(*mut c_void, u32, u32, NlAccess) -> bool,
     pub refuse: unsafe extern "C" fn(*mut c_void, NlText, u32, NlAccess),
+    pub core: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub ticks: unsafe extern "C" fn(*mut c_void) -> u64,
+    pub arm_alarm: unsafe extern "C" fn(*mut c_void, u32, u64, u32),
+    pub disarm_alarm: unsafe extern "C" fn(*mut c_void, u32),
 }
 
 fn allowed(allowed: bool) -> Result<(), Fault> {
@@ -95,26 +100,51 @@ fn allowed(allowed: bool) -> Result<(), Fault> {
 impl Memory for NlCaller {
     fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
         // SAFETY: the callback fills exactly the bytes it is given, and the
-        // caller of `nl_library_call` vouches for `memory`.
+        // caller of `nl_library_call` vouches for `context`.
         allowed(unsafe {
-            (self.read)(self.memory, address, bytes.as_mut_ptr(), bytes.len() as u32)
+            (self.read)(
+                self.context,
+                address,
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+            )
         })
     }
 
     fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Fault> {
         // SAFETY: as for `read`; the callback only reads the bytes.
-        allowed(unsafe { (self.write)(self.memory, address, bytes.as_ptr(), bytes.len() as u32) })
+        allowed(unsafe { (self.write)(self.context, address, bytes.as_ptr(), bytes.len() as u32) })
     }
 
     fn check(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
-        // SAFETY: as for `read`; no pointer but `memory` is passed.
-        allowed(unsafe { (self.check)(self.memory, address, length, access) })
+        // SAFETY: as for `read`; no pointer but `context` is passed.
+        allowed(unsafe { (self.check)(self.context, address, length, access) })
     }
 
     fn refuse(&mut self, reason: &str, address: u32, access: NlAccess) -> Fault {
         // SAFETY: as for `read`; the callback copies the text.
-        unsafe { (self.refuse)(self.memory, reason.into(), address, access) };
+        unsafe { (self.refuse)(self.context, reason.into(), address, access) };
         Fault
+    }
+}
+
+// SAFETY of each call below: the caller of `nl_library_call` vouches for
+// `context`, and nothing else is passed by pointer.
+impl Console for NlCaller {
+    fn core(&self) -> u32 {
+        unsafe { (self.core)(self.context) }
+    }
+
+    fn ticks(&self) -> u64 {
+        unsafe { (self.ticks)(self.context) }
+    }
+
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32) {
+        unsafe { (self.arm_alarm)(self.context, alarm, tick, handler) }
+    }
+
+    fn disarm_alarm(&mut self, alarm: u32) {
+        unsafe { (self.disarm_alarm)(self.context, alarm) }
     }
 }
 
@@ -157,16 +187,16 @@ pub unsafe extern "C" fn nl_library_name(
 /// # Safety
 /// `library` must come from this workspace and `index` have a name in it.
 /// `caller` must hold 32 general registers, 32 pairs of floating-point
-/// registers, and callbacks that accept its `memory`.
+/// registers, and callbacks that accept its `context`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_library_call(
     library: *mut NlLibrary,
     index: usize,
-    caller: *mut NlCaller,
+    caller: *const NlCaller,
 ) -> bool {
     // SAFETY: the caller vouches for both, and nothing else uses them during
     // the call.
-    let (library, caller) = unsafe { (&mut *library, &mut *caller) };
+    let (library, caller) = unsafe { (&mut *library, *caller) };
     // SAFETY: the registers are separate arrays of these sizes.
     let (gpr, fpr) = unsafe {
         (
@@ -177,14 +207,12 @@ pub unsafe extern "C" fn nl_library_call(
     let Some((part, index)) = library.locate(index) else {
         return false;
     };
-    library.0[part]
-        .call(
-            index,
-            &mut Guest {
-                gpr,
-                fpr,
-                memory: caller,
-            },
-        )
-        .is_ok()
+    let (mut memory, mut console) = (caller, caller);
+    let mut guest = Guest {
+        gpr,
+        fpr,
+        memory: &mut memory,
+        console: &mut console,
+    };
+    library.0[part].call(index, &mut guest).is_ok()
 }

@@ -1,7 +1,9 @@
 use nl_guest::testing::{BASE, Game};
 use nl_guest::{Fault, Library};
 
-use crate::{act, boss, libraries, olv, pads, process};
+use crate::{
+    TICKS_PER_SECOND, act, boss, cache, camera, libraries, microphone, olv, pads, process,
+};
 
 const OUTSIDE: u32 = 4;
 
@@ -249,4 +251,105 @@ fn system_titles_are_the_american_ones() {
     assert_eq!(game.gpr[4], 0x1004_A100);
     assert_eq!(game.call(&mut applications, symbol, &[12]), Ok(0));
     assert_eq!(game.gpr[4], 0);
+}
+
+#[test]
+fn camera_frames_come_back_black_one_after_the_other() {
+    let (mut game, mut camera) = (Game::default(), camera::library());
+    let (info, target, work, surface) = (BASE, BASE + 0x40, BASE + 0x100, BASE + 0x1000);
+    for (offset, value) in [(0x0C, 0x2C0), (0x10, work), (0x14, 0x0200_0000)] {
+        game.set_word(info + offset, value);
+    }
+    game.set_word(target, 0x300);
+    game.set_word(target + 4, surface);
+    let submit = "CAMSubmitTargetSurface";
+    assert_eq!(
+        game.call(&mut camera, submit, &[1, target]),
+        Ok(-8_i32 as u32)
+    );
+    assert_eq!(game.call(&mut camera, "CAMInit", &[0, info, 0]), Ok(1));
+    for _ in 0..8 {
+        assert_eq!(game.call(&mut camera, submit, &[1, target]), Ok(0));
+    }
+    assert_eq!(
+        game.call(&mut camera, submit, &[1, target]),
+        Ok(-5_i32 as u32)
+    );
+    assert!(game.clock.alarms.is_empty());
+
+    assert_eq!(game.call(&mut camera, "CAMOpen", &[1]), Ok(0));
+    let frame = TICKS_PER_SECOND / 30;
+    let due: Vec<_> = game.clock.alarms.iter().map(|alarm| alarm.1).collect();
+    assert_eq!(due, (1..=8).map(|count| count * frame).collect::<Vec<_>>());
+    assert_eq!(game.word(surface), 0x1010_1010);
+    assert_eq!(game.word(surface + 0x200), 0x8080_8080);
+    assert_eq!((game.word(work + 4), game.word(work + 8)), (surface, 0x300));
+
+    assert_eq!(
+        game.call(&mut camera, submit, &[1, target]),
+        Ok(-5_i32 as u32)
+    );
+    game.clock.ticks = frame;
+    assert_eq!(game.call(&mut camera, submit, &[1, target]), Ok(0));
+    assert_eq!(game.call(&mut camera, "CAMClose", &[1]), Ok(0));
+    assert!(game.clock.alarms.is_empty());
+}
+
+#[test]
+fn the_microphone_wraps_and_drops_the_oldest_samples() {
+    let (mut game, mut microphone) = (Game::default(), microphone::library());
+    let (ring, status, samples) = (BASE, BASE + 0x40, BASE + 0x100);
+    game.set_word(ring, 100);
+    game.set_word(ring + 4, samples);
+    game.bytes(samples, 202).fill(0xFF);
+    assert_eq!(
+        game.call(&mut microphone, "MICOpen", &[0]),
+        Ok(-7_i32 as u32)
+    );
+    assert_eq!(
+        game.call(&mut microphone, "MICInit", &[0, 0, ring, 0]),
+        Ok(0)
+    );
+    assert_eq!(game.call(&mut microphone, "MICOpen", &[0]), Ok(0));
+    let mut after = |ticks, consumed| {
+        game.clock.ticks = ticks;
+        game.call(&mut microphone, "MICSetDataConsumed", &[0, consumed])
+            .unwrap();
+        game.call(&mut microphone, "MICGetStatus", &[0, status])
+            .unwrap();
+        (
+            game.word(status),
+            game.word(status + 4),
+            game.word(status + 8),
+        )
+    };
+    assert_eq!(after(TICKS_PER_SECOND.div_ceil(500), 60), (7, 4, 60));
+    assert_eq!(after(TICKS_PER_SECOND.div_ceil(250), 0), (7, 68, 60));
+    assert_eq!(after(TICKS_PER_SECOND, 0), (7, 99, 1));
+    assert!(game.bytes(samples, 200).iter().all(|&byte| byte == 0));
+    assert_eq!(game.bytes(samples + 200, 2), [0xFF, 0xFF]);
+}
+
+#[test]
+fn each_core_hands_out_its_own_cache() {
+    let (mut game, mut caches) = (Game::default(), cache::library());
+    let base = 0xFFC0_0000;
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[0x201]), Ok(base));
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[1]), Ok(base + 0x400));
+    game.clock.core = 2;
+    assert_eq!(
+        game.call(&mut caches, "LCAlloc", &[0x4000]),
+        Ok(base + 0x8_0000)
+    );
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[1]), Ok(0));
+    game.clock.core = 0;
+    for inside in [base + 0x200, base + 4, base + 0x8_0000, 0] {
+        game.call(&mut caches, "LCDealloc", &[inside]).unwrap();
+    }
+    assert_eq!(
+        game.call(&mut caches, "LCGetUnallocated", &[]),
+        Ok(0x4000 - 0x600)
+    );
+    game.call(&mut caches, "LCDealloc", &[base]).unwrap();
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[0x400]), Ok(base));
 }

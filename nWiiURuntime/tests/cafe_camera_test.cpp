@@ -1,12 +1,10 @@
 #include "cafe_call.h"
 #include "runtime/cafe_abi.h"
-#include "runtime/cafe_camera.h"
 
 namespace {
 using cafe_test::Guest;
 using cafe_test::kCode;
 using cafe_test::kData;
-using nwii::runtime::CafeCamera;
 constexpr uint32_t kInfo = kData;
 constexpr uint32_t kError = kData + 0x40;
 constexpr uint32_t kTarget = kData + 0x80;
@@ -14,16 +12,17 @@ constexpr uint32_t kWork = kData + 0x100;
 constexpr uint32_t kSurface = kData + 0x1000;
 constexpr uint32_t kHandler = kCode + 0x80;
 constexpr uint32_t kSurfaceSize = 0x300;
+constexpr uint32_t kWorkSize = 0x2C0;
 
 void test_frame_is_black_and_arrives_later() {
     Guest guest({{"camera", "CAMInit"},
                  {"camera", "CAMOpen"},
                  {"camera", "CAMSubmitTargetSurface"}});
-    guest.write(kInfo + 0x0C, CafeCamera::kWorkMemorySize);
+    guest.write(kInfo + 0x0C, kWorkSize);
     guest.write(kInfo + 0x10, kWork);
     guest.write(kInfo + 0x14, kHandler);
     const uint32_t handle = guest.call("CAMInit", {0, kInfo, kError});
-    test::require(handle == CafeCamera::kHandle && guest.read(kError) == 0,
+    test::require(handle == 1 && guest.read(kError) == 0,
                   "CAMInit opens a handle");
     guest.call("CAMOpen", {handle});
     guest.write(kTarget, kSurfaceSize);

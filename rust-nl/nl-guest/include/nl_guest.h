@@ -7,8 +7,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-#define BASE 268435456
-
 typedef enum NlAccess {
   NL_ACCESS_READ,
   NL_ACCESS_WRITE,
@@ -29,17 +27,21 @@ typedef struct NlText {
 } NlText;
 
 /**
- * The thread that makes a call. The callbacks reach the game's memory; those
- * that return false keep the reason, and the call then returns false too.
+ * The thread that makes a call. `context` goes to every callback. Those that
+ * return false keep the reason, and the call then returns false too.
  */
 typedef struct NlCaller {
   uint32_t *gpr;
   uint64_t *fpr;
-  void *memory;
+  void *context;
   bool (*read)(void*, uint32_t, uint8_t*, uint32_t);
   bool (*write)(void*, uint32_t, const uint8_t*, uint32_t);
   bool (*check)(void*, uint32_t, uint32_t, enum NlAccess);
   void (*refuse)(void*, struct NlText, uint32_t, enum NlAccess);
+  uint32_t (*core)(void*);
+  uint64_t (*ticks)(void*);
+  void (*arm_alarm)(void*, uint32_t, uint64_t, uint32_t);
+  void (*disarm_alarm)(void*, uint32_t);
 } NlCaller;
 
 #ifdef __cplusplus
@@ -70,9 +72,9 @@ bool nl_library_name(const struct NlLibrary *library,
  * # Safety
  * `library` must come from this workspace and `index` have a name in it.
  * `caller` must hold 32 general registers, 32 pairs of floating-point
- * registers, and callbacks that accept its `memory`.
+ * registers, and callbacks that accept its `context`.
  */
-bool nl_library_call(struct NlLibrary *library, uintptr_t index, struct NlCaller *caller);
+bool nl_library_call(struct NlLibrary *library, uintptr_t index, const struct NlCaller *caller);
 
 #ifdef __cplusplus
 }  // extern "C"

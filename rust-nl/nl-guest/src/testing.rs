@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::{Fault, Guest, Library, Memory, NlAccess};
+use crate::{Console, Fault, Guest, Library, Memory, NlAccess};
 
 pub const BASE: u32 = 0x1000_0000;
 
@@ -42,8 +42,37 @@ impl Memory for Ram {
     }
 }
 
+/// A clock that stands still until the test moves it.
+#[derive(Default)]
+pub struct Clock {
+    pub core: u32,
+    pub ticks: u64,
+    /// The address, the tick and the handler of each armed alarm.
+    pub alarms: Vec<(u32, u64, u32)>,
+}
+
+impl Console for Clock {
+    fn core(&self) -> u32 {
+        self.core
+    }
+
+    fn ticks(&self) -> u64 {
+        self.ticks
+    }
+
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32) {
+        self.disarm_alarm(alarm);
+        self.alarms.push((alarm, tick, handler));
+    }
+
+    fn disarm_alarm(&mut self, alarm: u32) {
+        self.alarms.retain(|armed| armed.0 != alarm);
+    }
+}
+
 pub struct Game {
     pub ram: Ram,
+    pub clock: Clock,
     pub gpr: [u32; 32],
     pub fpr: [[u64; 2]; 32],
 }
@@ -52,6 +81,7 @@ impl Default for Game {
     fn default() -> Self {
         Self {
             ram: Ram(vec![0; 0x10000]),
+            clock: Clock::default(),
             gpr: [0; 32],
             fpr: [[0; 2]; 32],
         }
@@ -74,6 +104,7 @@ impl Game {
             gpr: &mut self.gpr,
             fpr: &mut self.fpr,
             memory: &mut self.ram,
+            console: &mut self.clock,
         };
         library.call(index, &mut guest)?;
         Ok(self.gpr[3])
@@ -82,6 +113,10 @@ impl Game {
     pub fn text(&mut self, address: u32, text: &str) {
         self.bytes(address, text.len() + 1)
             .copy_from_slice(format!("{text}\0").as_bytes());
+    }
+
+    pub fn set_word(&mut self, address: u32, value: u32) {
+        self.bytes(address, 4).copy_from_slice(&value.to_be_bytes());
     }
 
     pub fn word(&mut self, address: u32) -> u32 {

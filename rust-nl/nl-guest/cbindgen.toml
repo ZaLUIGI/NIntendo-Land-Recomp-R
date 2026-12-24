@@ -6,3 +6,6 @@ header = "/* Written by cbindgen from nl-guest/src; change the Rust and rebuild.
 [enum]
 prefix_with_name = true
 rename_variants = "ScreamingSnakeCase"
+
+[export]
+exclude = ["BASE"]

@@ -19,6 +19,8 @@ public:
         machine_ = &machine;
         gx2_.attach_machine(machine);
     }
+    // None for a runtime that only answers calls.
+    Machine* machine() const { return machine_; }
     void register_handler(std::string module, std::string symbol,
                           HleHandler handler);
     void register_imports(Executor& executor) const;

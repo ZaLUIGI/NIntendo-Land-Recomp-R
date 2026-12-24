@@ -21,9 +21,8 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/gx2_draw_bindings.cpp
                                   src/cafe_coreinit.cpp src/cafe_alarm.cpp
                                   src/rust_library.cpp
-                                  src/cafe_locked_cache.cpp src/cafe_serial_interface.cpp
+                                  src/cafe_serial_interface.cpp
                                   src/cafe_video_interface.cpp src/cafe_register_bus.cpp
-                                  src/cafe_camera.cpp src/cafe_mic.cpp
                                   src/cafe_process.cpp
                                   src/cafe_report.cpp
                                   src/cafe_zlib.cpp

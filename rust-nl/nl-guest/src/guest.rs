@@ -16,11 +16,22 @@ pub trait Memory {
     fn refuse(&mut self, reason: &str, address: u32, access: NlAccess) -> Fault;
 }
 
+/// The clock, the alarms and the cores.
+pub trait Console {
+    /// The core the calling thread runs on.
+    fn core(&self) -> u32;
+    fn ticks(&self) -> u64;
+    /// Calls `handler` once at `tick` with the address of the alarm.
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32);
+    fn disarm_alarm(&mut self, alarm: u32);
+}
+
 /// The thread that made a call.
 pub struct Guest<'a> {
     pub gpr: &'a mut [u32; 32],
     pub fpr: &'a mut [[u64; 2]; 32],
     pub memory: &'a mut dyn Memory,
+    pub console: &'a mut dyn Console,
 }
 
 impl Guest<'_> {

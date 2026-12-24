@@ -1,9 +1,6 @@
 #pragma once
 
-#include "runtime/cafe_camera.h"
 #include "runtime/cafe_coreinit.h"
-#include "runtime/cafe_locked_cache.h"
-#include "runtime/cafe_mic.h"
 #include "runtime/cafe_register_bus.h"
 #include "runtime/cafe_serial_interface.h"
 #include "runtime/cafe_zlib.h"
@@ -153,10 +150,7 @@ private:
     ExecutionImage& image_;
     CafeCoreinit coreinit_;
     RustLibrary files_;
-    CafeLockedCache locked_cache_;
     CafeSerialInterface serial_interface_;
-    CafeCamera camera_;
-    CafeMic mic_;
     CafeZlib zlib_;
     CafeVideoInterface video_interface_;
     CafeRegisterBus register_bus_{serial_interface_, video_interface_};

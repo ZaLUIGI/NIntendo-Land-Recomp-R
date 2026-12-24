@@ -1,17 +1,16 @@
 #include "cafe_call.h"
 #include "runtime/cafe_abi.h"
-#include "runtime/cafe_mic.h"
 
 namespace {
 using cafe_test::Guest;
 using cafe_test::kCode;
 using cafe_test::kData;
-using nwii::runtime::CafeMic;
 constexpr uint32_t kRing = kData;
 constexpr uint32_t kError = kData + 0x40;
 constexpr uint32_t kStatus = kData + 0x80;
 constexpr uint32_t kSamples = kData + 0x1000;
 constexpr uint32_t kCapacity = 1000;
+constexpr int32_t kNotOpen = -6;
 constexpr uint64_t kTimerSpeed = nwii::runtime::abi::kBusClockSpeed / 4;
 
 void test_open_microphone_fills_the_ring_with_silence() {
@@ -43,7 +42,7 @@ void test_open_microphone_fills_the_ring_with_silence() {
                   "an overrun keeps the ring full");
     guest.call("MICClose", {0});
     test::require(static_cast<int32_t>(guest.call("MICClose", {0})) ==
-                      CafeMic::kNotOpen,
+                      kNotOpen,
                   "a closed microphone cannot close again");
 }
 } // namespace
