@@ -21,15 +21,21 @@ pub trait Console {
     /// The core the calling thread runs on.
     fn core(&self) -> u32;
     fn ticks(&self) -> u64;
-    /// Calls `handler` once at `tick` with the address of the alarm.
-    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32);
-    fn disarm_alarm(&mut self, alarm: u32);
+    /// Calls `handler` at `tick` with the address of the alarm, and then every
+    /// `period` ticks unless that is zero.
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, period: u64, handler: u32);
+    /// Returns whether the alarm was armed.
+    fn disarm_alarm(&mut self, alarm: u32) -> bool;
+    /// Wakes the threads that wait on the object at this address.
+    fn wake_waiters(&mut self, object: u32);
 }
 
 /// The thread that made a call.
 pub struct Guest<'a> {
     pub gpr: &'a mut [u32; 32],
     pub fpr: &'a mut [[u64; 2]; 32],
+    /// Where the call returns to.
+    pub lr: u32,
     pub memory: &'a mut dyn Memory,
     pub console: &'a mut dyn Console,
 }

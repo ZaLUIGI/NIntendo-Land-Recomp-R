@@ -1,10 +1,6 @@
 #pragma once
 
 #include "runtime/cafe_coreinit.h"
-#include "runtime/cafe_register_bus.h"
-#include "runtime/cafe_serial_interface.h"
-#include "runtime/cafe_zlib.h"
-#include "runtime/cafe_video_interface.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/executor.h"
 #include "runtime/rust_library.h"
@@ -150,10 +146,6 @@ private:
     ExecutionImage& image_;
     CafeCoreinit coreinit_;
     RustLibrary files_;
-    CafeSerialInterface serial_interface_;
-    CafeZlib zlib_;
-    CafeVideoInterface video_interface_;
-    CafeRegisterBus register_bus_{serial_interface_, video_interface_};
     CafeRuntime cafe_runtime_;
     Executor executor_;
     std::deque<Thread> threads_;

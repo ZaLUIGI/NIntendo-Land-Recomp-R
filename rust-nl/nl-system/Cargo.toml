@@ -11,6 +11,7 @@ cbindgen = { version = "0.29", default-features = false }
 
 [dependencies]
 nl-guest = { path = "../nl-guest" }
+zlib-rs = "0.6"
 
 [dev-dependencies]
 nl-guest = { path = "../nl-guest", features = ["testing"] }

@@ -1805,8 +1805,10 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             }
             return HleAction::reschedule;
         });
-    register_alarm_handlers(runtime);
-    register_process_handlers(runtime);
+    runtime.register_handler("coreinit", "_Exit",
+                             [](CPUContext&, GuestMemory&) {
+                                 return HleAction::exit;
+                             });
     runtime.register_handler(
         "coreinit", "OSYieldThread",
         [this](CPUContext& cpu, GuestMemory&) {

@@ -2,15 +2,20 @@
 //! console that is offline, in the foreground and without Wii Remotes.
 
 mod act;
+mod alarm;
 mod boss;
 mod cache;
 mod camera;
+mod format;
 mod microphone;
 mod olv;
 mod pads;
 mod process;
+mod registers;
+mod report;
 #[cfg(test)]
 mod tests;
+mod zlib;
 
 use nl_guest::{Library, NlLibrary};
 
@@ -33,6 +38,7 @@ pub unsafe extern "C" fn nl_system_new(mii: NlMiiSource) -> *mut NlLibrary {
 fn libraries(mii: NlMiiSource) -> Vec<Box<dyn Library>> {
     vec![
         Box::new(act::library(mii)),
+        Box::new(alarm::library()),
         Box::new(boss::library()),
         Box::new(cache::library()),
         Box::new(camera::library()),
@@ -44,5 +50,9 @@ fn libraries(mii: NlMiiSource) -> Vec<Box<dyn Library>> {
         Box::new(process::foreground()),
         Box::new(process::hardware()),
         Box::new(process::applications()),
+        Box::new(process::title()),
+        Box::new(registers::library()),
+        Box::new(report::library()),
+        Box::new(zlib::library()),
     ]
 }

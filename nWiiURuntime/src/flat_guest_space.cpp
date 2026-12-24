@@ -1,13 +1,13 @@
 #include "runtime/flat_guest_space.h"
 
-#include "runtime/cafe_report.h"
-
 #include "runtime/cpu_context.h"
+#include "runtime/memory.h"
 
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -26,6 +26,7 @@ constexpr uint64_t kGuestBytes = uint64_t{1} << 32;
 // An access that starts at the last guest address must still land inside.
 constexpr uint64_t kReservedBytes = kGuestBytes + 0x10000;
 constexpr int kFaultExitCode = 3;
+constexpr uint32_t kMaxCallers = 12;
 
 std::atomic<uint8_t*> faulting_base{};
 thread_local const CPUContext* fault_context{};
@@ -35,6 +36,28 @@ bool in_guest_space(const void* address) {
     const auto* base = faulting_base.load();
     const auto* byte = static_cast<const uint8_t*>(address);
     return base != nullptr && byte >= base && byte < base + kReservedBytes;
+}
+
+// The return addresses on the stack, from the innermost call out.
+std::string guest_call_chain(const CPUContext& cpu, const GuestMemory& memory) {
+    std::string chain;
+    uint32_t frame = cpu.gpr[1];
+    try {
+        for (uint32_t depth = 0; depth < kMaxCallers; ++depth) {
+            memory.validate(frame, 4, cpu.pc, MemoryAccess::read);
+            frame = memory.read32(frame, cpu.pc);
+            if (frame == 0) {
+                break;
+            }
+            memory.validate(frame + 4, 4, cpu.pc, MemoryAccess::read);
+            char address[16];
+            std::snprintf(address, sizeof address, " %08X",
+                          memory.read32(frame + 4, cpu.pc));
+            chain += address;
+        }
+    } catch (const GuestFault&) {
+    }
+    return chain;
 }
 
 [[noreturn]] void report_fault(const void* address, const char* access) {

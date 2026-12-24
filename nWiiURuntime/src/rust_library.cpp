@@ -92,15 +92,20 @@ uint64_t current_ticks(void* context) {
 }
 
 void arm_alarm(void* context, uint32_t alarm, uint64_t tick,
-               uint32_t handler) {
+               uint64_t period, uint32_t handler) {
     if (auto* machine = static_cast<CallContext*>(context)->machine) {
-        machine->arm_alarm(alarm, tick, 0, handler);
+        machine->arm_alarm(alarm, tick, period, handler);
     }
 }
 
-void disarm_alarm(void* context, uint32_t alarm) {
+bool disarm_alarm(void* context, uint32_t alarm) {
+    auto* machine = static_cast<CallContext*>(context)->machine;
+    return machine && machine->disarm_alarm(alarm);
+}
+
+void wake_waiters(void* context, uint32_t object) {
     if (auto* machine = static_cast<CallContext*>(context)->machine) {
-        machine->disarm_alarm(alarm);
+        machine->wake_waiters(object);
     }
 }
 } // namespace
@@ -122,6 +127,7 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                 const NlCaller caller{
                     .gpr = cpu.gpr.data(),
                     .fpr = cpu.fpr.front().data(),
+                    .lr = cpu.lr,
                     .context = &call,
                     .read = read_memory,
                     .write = write_memory,
@@ -130,7 +136,8 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                     .core = current_core,
                     .ticks = current_ticks,
                     .arm_alarm = arm_alarm,
-                    .disarm_alarm = disarm_alarm};
+                    .disarm_alarm = disarm_alarm,
+                    .wake_waiters = wake_waiters};
                 if (!nl_library_call(library, index, &caller)) {
                     std::rethrow_exception(call.fault);
                 }

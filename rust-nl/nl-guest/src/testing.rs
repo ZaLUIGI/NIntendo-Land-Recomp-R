@@ -47,8 +47,10 @@ impl Memory for Ram {
 pub struct Clock {
     pub core: u32,
     pub ticks: u64,
-    /// The address, the tick and the handler of each armed alarm.
-    pub alarms: Vec<(u32, u64, u32)>,
+    /// The address, the tick, the period and the handler of each armed alarm.
+    pub alarms: Vec<(u32, u64, u64, u32)>,
+    /// The objects whose waiters were woken.
+    pub woken: Vec<u32>,
 }
 
 impl Console for Clock {
@@ -60,13 +62,19 @@ impl Console for Clock {
         self.ticks
     }
 
-    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32) {
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, period: u64, handler: u32) {
         self.disarm_alarm(alarm);
-        self.alarms.push((alarm, tick, handler));
+        self.alarms.push((alarm, tick, period, handler));
     }
 
-    fn disarm_alarm(&mut self, alarm: u32) {
+    fn disarm_alarm(&mut self, alarm: u32) -> bool {
+        let armed = self.alarms.len();
         self.alarms.retain(|armed| armed.0 != alarm);
+        self.alarms.len() < armed
+    }
+
+    fn wake_waiters(&mut self, object: u32) {
+        self.woken.push(object);
     }
 }
 
@@ -75,6 +83,7 @@ pub struct Game {
     pub clock: Clock,
     pub gpr: [u32; 32],
     pub fpr: [[u64; 2]; 32],
+    pub lr: u32,
 }
 
 impl Default for Game {
@@ -84,6 +93,7 @@ impl Default for Game {
             clock: Clock::default(),
             gpr: [0; 32],
             fpr: [[0; 2]; 32],
+            lr: 0,
         }
     }
 }
@@ -103,6 +113,7 @@ impl Game {
         let mut guest = Guest {
             gpr: &mut self.gpr,
             fpr: &mut self.fpr,
+            lr: self.lr,
             memory: &mut self.ram,
             console: &mut self.clock,
         };

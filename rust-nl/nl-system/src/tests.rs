@@ -1,8 +1,11 @@
 use nl_guest::testing::{BASE, Game};
-use nl_guest::{Fault, Library};
+use nl_guest::{Fault, Guest, Library};
+use zlib_rs::{DeflateConfig, adler32::adler32, compress_slice, crc32::crc32};
 
+use crate::format::Field;
 use crate::{
-    TICKS_PER_SECOND, act, boss, cache, camera, libraries, microphone, olv, pads, process,
+    TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, olv, pads, process,
+    registers, report, zlib,
 };
 
 const OUTSIDE: u32 = 4;
@@ -352,4 +355,278 @@ fn each_core_hands_out_its_own_cache() {
     );
     game.call(&mut caches, "LCDealloc", &[base]).unwrap();
     assert_eq!(game.call(&mut caches, "LCAlloc", &[0x400]), Ok(base));
+}
+
+#[test]
+fn numbers_print_as_in_c() {
+    let real = |field: &str, kind, value| {
+        let mut parsed = Field::default();
+        assert!(field.bytes().all(|character| parsed.accept(character)));
+        String::from_utf8(parsed.real(kind, value)).unwrap()
+    };
+    assert_eq!(real("", b'f', -1.5), "-1.500000");
+    assert_eq!(real("08.2", b'f', -1.5), "-0001.50");
+    assert_eq!(real("+.0", b'f', 2.0), "+2");
+    assert_eq!(real(".3", b'e', 12345.0), "1.234e+04");
+    assert_eq!(real("", b'E', 0.0), "0.000000E+00");
+    assert_eq!(real("", b'g', 0.0001), "0.0001");
+    assert_eq!(real("", b'g', 1e6), "1e+06");
+    assert_eq!(real("", b'g', 100_000.0), "100000");
+    assert_eq!(real(".3", b'g', 9.996), "10");
+    assert_eq!(real("#.3", b'g', 1.0), "1.00");
+    assert_eq!(real("06", b'f', f64::INFINITY), "   inf");
+
+    let integer = |field: &str, kind, value| {
+        let mut parsed = Field::default();
+        assert!(field.bytes().all(|character| parsed.accept(character)));
+        String::from_utf8(parsed.unsigned(kind, value)).unwrap()
+    };
+    assert_eq!(integer("#010", b'x', 0xAB), "0x000000ab");
+    assert_eq!(integer("-6", b'u', 42), "42    ");
+    assert_eq!(integer("8.4", b'X', 0xAB), "    00AB");
+    assert_eq!(integer("#", b'o', 8), "010");
+    assert_eq!(integer(".0", b'u', 0), "");
+}
+
+#[test]
+fn a_message_takes_its_arguments_from_where_the_abi_puts_them() {
+    let mut game = Game::default();
+    let (format, name, stack) = (BASE, BASE + 0x100, BASE + 0x200);
+    game.text(name, "Mii");
+    game.text(format, "%s %d %04X %.2f %llu %c%% %u %u");
+    game.gpr[1] = stack;
+    game.gpr[3..11].copy_from_slice(&[format, name, -5_i32 as u32, 0xAB, 1, 2, 0x7A, 7]);
+    game.set_word(stack + 8, 9);
+    game.fpr[1][0] = 1.5_f64.to_bits();
+    assert_eq!(
+        message(&mut game).unwrap(),
+        "Mii -5 00AB 1.50 4294967298 z% 7 9"
+    );
+
+    game.text(format, "[%*d|%-*s|%.*s]%");
+    game.gpr[4..10].copy_from_slice(&[4, 7, 5, name, 2, name]);
+    assert_eq!(message(&mut game).unwrap(), "[   7|Mii  |Mi]%");
+
+    game.text(format, "%s");
+    game.gpr[4] = OUTSIDE;
+    assert_eq!(message(&mut game).unwrap(), "");
+}
+
+fn message(game: &mut Game) -> Result<String, Fault> {
+    let guest = Guest {
+        gpr: &mut game.gpr,
+        fpr: &mut game.fpr,
+        lr: game.lr,
+        memory: &mut game.ram,
+        console: &mut game.clock,
+    };
+    report::formatted(&guest, 0).map(|text| String::from_utf8(text).unwrap())
+}
+
+#[test]
+fn a_panic_stops_the_title() {
+    let mut game = Game::default();
+    game.text(BASE, "file.cpp");
+    game.gpr[1] = BASE + 0x100;
+    let stopped = game.call(&mut report::library(), "OSPanic", &[BASE, 1, BASE]);
+    assert_eq!(stopped, Err(Fault));
+}
+
+#[test]
+fn an_unset_variable_is_empty_and_the_capture_permission_is_kept() {
+    let (mut game, mut title) = (Game::default(), process::title());
+    game.set_word(BASE, 0x4141_4141);
+    game.call(&mut title, "ENVGetEnvironmentVariable", &[OUTSIDE, BASE, 4])
+        .unwrap();
+    assert_eq!(game.word(BASE), 0x0041_4141);
+    let mut allow = |allowed| game.call(&mut title, "OSSetScreenCapturePermission", &[allowed]);
+    assert_eq!(allow(0), Ok(1));
+    assert_eq!(allow(1), Ok(0));
+}
+
+#[test]
+fn alarms_are_armed_and_cancelled() {
+    let (mut game, mut alarms) = (Game::default(), alarm::library());
+    let handler = 0x0200_0000;
+    let refused = game.call(&mut alarms, "OSSetAlarm", &[BASE, 0, 0, 100, handler]);
+    assert_eq!(refused, Err(Fault));
+
+    game.clock.ticks = 1000;
+    game.call(&mut alarms, "OSCreateAlarm", &[BASE]).unwrap();
+    game.call(&mut alarms, "OSSetAlarm", &[BASE, 0, 0, 100, handler])
+        .unwrap();
+    assert_eq!(game.clock.alarms, [(BASE, 1100, 0, handler)]);
+    assert_eq!((game.word(BASE + 0x1C), game.word(BASE + 0x3C)), (1100, 1));
+
+    let periodic = [BASE, 0, 0, 0, 1, 2, handler];
+    game.call(&mut alarms, "OSSetPeriodicAlarm", &periodic)
+        .unwrap();
+    let period = (1 << 32) + 2;
+    assert_eq!(game.clock.alarms, [(BASE, 1000 + period, period, handler)]);
+
+    assert_eq!(game.call(&mut alarms, "OSCancelAlarm", &[BASE]), Ok(1));
+    assert_eq!(game.call(&mut alarms, "OSCancelAlarm", &[BASE]), Ok(0));
+    assert_eq!(game.word(BASE + 0x3C), 0);
+    assert_eq!(game.clock.woken, [BASE, BASE]);
+}
+
+const STREAM: u32 = BASE;
+const VERSION: u32 = BASE + 0x100;
+const PACKED: u32 = BASE + 0x200;
+const UNPACKED: u32 = BASE + 0x1000;
+
+/// Packs `text` with `packed_bits` and opens a stream for it with `bits`.
+fn open_stream(library: &mut dyn Library, text: &[u8], packed_bits: i32, bits: i32) -> Game {
+    let mut game = Game::default();
+    let mut buffer = [0; 256];
+    let config = DeflateConfig {
+        window_bits: packed_bits,
+        ..DeflateConfig::default()
+    };
+    let (packed, _) = compress_slice(&mut buffer, text, config);
+    game.bytes(PACKED, packed.len()).copy_from_slice(packed);
+    game.text(VERSION, "1.2.5");
+    let opened = game.call(
+        library,
+        "inflateInit2_",
+        &[STREAM, bits as u32, VERSION, 0x38],
+    );
+    assert_eq!(opened, Ok(0));
+    game.set_word(STREAM, PACKED);
+    game.set_word(STREAM + 0x04, packed.len() as u32);
+    game.set_word(STREAM + 0x0C, UNPACKED);
+    game.set_word(STREAM + 0x10, 8);
+    game
+}
+
+#[test]
+fn a_stream_unpacks_in_pieces() {
+    let text = b"black black black black black black";
+    let checksums = [
+        (15, 15, adler32(1, text)),
+        (31, 47, crc32(0, text)),
+        (-15, -15, 0),
+    ];
+    for (packed_bits, bits, checksum) in checksums {
+        let mut library = zlib::library();
+        let mut game = open_stream(&mut library, text, packed_bits, bits);
+        assert_eq!(game.call(&mut library, "inflate", &[STREAM, 0]), Ok(0));
+        assert_eq!(game.word(STREAM + 0x14), 8);
+        assert_eq!(game.word(STREAM + 0x0C), UNPACKED + 8);
+
+        game.set_word(STREAM + 0x10, 0x100);
+        assert_eq!(game.call(&mut library, "inflate", &[STREAM, 4]), Ok(1));
+        assert_eq!(game.word(STREAM + 0x04), 0);
+        assert_eq!(game.word(STREAM + 0x14), text.len() as u32);
+        assert_eq!(game.word(STREAM + 0x30), checksum);
+        assert_eq!(game.bytes(UNPACKED, text.len()), text);
+
+        assert_eq!(game.call(&mut library, "inflateEnd", &[STREAM]), Ok(0));
+        let closed_twice = game.call(&mut library, "inflateEnd", &[STREAM]);
+        assert_eq!(closed_twice, Ok(-2_i32 as u32));
+    }
+}
+
+#[test]
+fn bad_streams_are_refused() {
+    let mut library = zlib::library();
+    let mut game = open_stream(&mut library, b"text", 15, 15);
+    game.set_word(PACKED, 0xFFFF_FFFF);
+    let damaged = game.call(&mut library, "inflate", &[STREAM, 0]);
+    assert_eq!(damaged, Ok(-3_i32 as u32));
+    for (bits, size, result) in [(48, 0x38, -2_i32), (7, 0x38, -2), (15, 0x34, -6)] {
+        let refused = game.call(
+            &mut library,
+            "inflateInit2_",
+            &[STREAM, bits, VERSION, size],
+        );
+        assert_eq!(refused, Ok(result as u32));
+    }
+}
+
+const READ: &str = "__OSReadRegister32Ex";
+const WRITE: &str = "__OSWriteRegister32Ex";
+const SERIAL: u32 = 6;
+const VIDEO: u32 = 3;
+
+#[test]
+fn polled_channels_report_no_response() {
+    let (mut game, mut registers) = (Game::default(), registers::library());
+    let (poll, status) = (12, 14);
+    let mut write = |game: &mut Game, register, value| {
+        game.call(&mut registers, WRITE, &[SERIAL, register, value])
+            .unwrap();
+        game.call(&mut registers, READ, &[SERIAL, status]).unwrap()
+    };
+    assert_eq!(write(&mut game, poll, 0b1010_0000), 0x0800_0800);
+    assert_eq!(write(&mut game, status, 0x0800_0000), 0x0000_0800);
+    assert_eq!(write(&mut game, status, 0x0008_0800), 0);
+    game.clock.ticks = 248_625_000 / 60;
+    assert_eq!(write(&mut game, status, 0), 0x0800_0800);
+    assert_eq!(write(&mut game, poll, 0), 0x0800_0800);
+    assert_eq!(write(&mut game, status, 0x0800_0800), 0);
+    game.clock.ticks *= 2;
+    assert_eq!(write(&mut game, status, 0), 0);
+}
+
+#[test]
+fn serial_registers_keep_only_their_own_bits() {
+    let kept = [
+        (0, 0xFF12_3456, 0x0012_3456),
+        (3, 0x00AB_CDEF, 0x00AB_CDEF),
+        (1, 1, 0),
+        (12, 0x80, 0x80),
+        (13, 0xC000_0000, 0x4000_0000),
+    ];
+    let (mut game, mut registers) = (Game::default(), registers::library());
+    for (register, written, read) in kept {
+        game.call(&mut registers, WRITE, &[SERIAL, register, written])
+            .unwrap();
+        let value = game.call(&mut registers, READ, &[SERIAL, register]);
+        assert_eq!(value, Ok(read), "register {register}");
+    }
+}
+
+#[test]
+fn the_video_window_and_direct_access_see_the_same_register() {
+    let (mut game, mut registers) = (Game::default(), registers::library());
+    let (data, index, control) = (0, 2, 3);
+    for (register, value) in [(control, 1), (index, 5), (data, 0xABCD_1234)] {
+        game.call(&mut registers, WRITE, &[VIDEO, register, value])
+            .unwrap();
+    }
+    let direct = game.call(&mut registers, "OSReadRegister16", &[0, 10]);
+    assert_eq!(direct, Ok(0x1234));
+    let neighbour = game.call(&mut registers, "OSReadRegister16", &[0, 12]);
+    assert_eq!(neighbour, Ok(0));
+    game.call(&mut registers, "OSWriteRegister16", &[0x1_4321, 0, 10])
+        .unwrap();
+    for (register, value) in [(data, 0x4321), (index, 5), (control, 1)] {
+        let read = game.call(&mut registers, READ, &[VIDEO, register]);
+        assert_eq!(read, Ok(value));
+    }
+    game.call(&mut registers, WRITE, &[VIDEO, index, 64])
+        .unwrap();
+    let outside = game.call(&mut registers, READ, &[VIDEO, data]);
+    assert_eq!(outside, Err(Fault));
+}
+
+#[test]
+fn unknown_registers_stop_the_title() {
+    let refused: [(&str, &[u32]); 9] = [
+        (READ, &[9, 0]),
+        (WRITE, &[9, 0, 0]),
+        (READ, &[SERIAL, 15]),
+        (WRITE, &[SERIAL, 13, 1]),
+        (READ, &[VIDEO, 0]),
+        (READ, &[VIDEO, 1]),
+        ("OSReadRegister16", &[0, 3]),
+        ("OSReadRegister16", &[1, 0]),
+        ("OSWriteRegister16", &[1, 0, 0x80]),
+    ];
+    let (mut game, mut registers) = (Game::default(), registers::library());
+    for (symbol, arguments) in refused {
+        let result = game.call(&mut registers, symbol, arguments);
+        assert_eq!(result, Err(Fault), "{symbol} {arguments:?}");
+    }
 }

@@ -33,6 +33,7 @@ typedef struct NlText {
 typedef struct NlCaller {
   uint32_t *gpr;
   uint64_t *fpr;
+  uint32_t lr;
   void *context;
   bool (*read)(void*, uint32_t, uint8_t*, uint32_t);
   bool (*write)(void*, uint32_t, const uint8_t*, uint32_t);
@@ -40,8 +41,9 @@ typedef struct NlCaller {
   void (*refuse)(void*, struct NlText, uint32_t, enum NlAccess);
   uint32_t (*core)(void*);
   uint64_t (*ticks)(void*);
-  void (*arm_alarm)(void*, uint32_t, uint64_t, uint32_t);
-  void (*disarm_alarm)(void*, uint32_t);
+  void (*arm_alarm)(void*, uint32_t, uint64_t, uint64_t, uint32_t);
+  bool (*disarm_alarm)(void*, uint32_t);
+  void (*wake_waiters)(void*, uint32_t);
 } NlCaller;
 
 #ifdef __cplusplus

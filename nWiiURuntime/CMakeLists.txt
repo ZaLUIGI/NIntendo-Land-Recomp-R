@@ -19,19 +19,14 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/gx2_display_lists.cpp
                                   src/gx2_surface_copy.cpp
                                   src/gx2_draw_bindings.cpp
-                                  src/cafe_coreinit.cpp src/cafe_alarm.cpp
+                                  src/cafe_coreinit.cpp
                                   src/rust_library.cpp
-                                  src/cafe_serial_interface.cpp
-                                  src/cafe_video_interface.cpp src/cafe_register_bus.cpp
-                                  src/cafe_process.cpp
-                                  src/cafe_report.cpp
-                                  src/cafe_zlib.cpp
                                   src/machine.cpp src/native_hooks.cpp
                                   src/rust_blocks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
 target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer OpenSSL::Crypto
-                      PkgConfig::SHADERC ZLIB::ZLIB)
+                      PkgConfig::SHADERC)
 target_compile_options(nwiiu_runtime PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
@@ -194,16 +189,6 @@ target_link_libraries(cafe_locked_cache_test PRIVATE nwiiu_runtime)
 target_include_directories(cafe_locked_cache_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME cafe_locked_cache_test COMMAND cafe_locked_cache_test)
 
-add_executable(cafe_serial_interface_test tests/cafe_serial_interface_test.cpp)
-target_link_libraries(cafe_serial_interface_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_serial_interface_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_serial_interface_test COMMAND cafe_serial_interface_test)
-
-add_executable(cafe_video_interface_test tests/cafe_video_interface_test.cpp)
-target_link_libraries(cafe_video_interface_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_video_interface_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_video_interface_test COMMAND cafe_video_interface_test)
-
 add_executable(cafe_heap_test tests/cafe_heap_test.cpp)
 target_link_libraries(cafe_heap_test PRIVATE nwiiu_runtime)
 target_include_directories(cafe_heap_test PRIVATE ../nWiiUAnalyzer/tests)
@@ -248,16 +233,6 @@ add_executable(gx2_surface_copy_test tests/gx2_surface_copy_test.cpp)
 target_link_libraries(gx2_surface_copy_test PRIVATE nwiiu_runtime)
 target_include_directories(gx2_surface_copy_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME gx2_surface_copy_test COMMAND gx2_surface_copy_test)
-
-add_executable(cafe_report_test tests/cafe_report_test.cpp)
-target_link_libraries(cafe_report_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_report_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_report_test COMMAND cafe_report_test)
-
-add_executable(cafe_zlib_test tests/cafe_zlib_test.cpp)
-target_link_libraries(cafe_zlib_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_zlib_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_zlib_test COMMAND cafe_zlib_test)
 
 add_executable(cafe_nn_save_test tests/cafe_nn_save_test.cpp)
 target_link_libraries(cafe_nn_save_test PRIVATE nwiiu_runtime)

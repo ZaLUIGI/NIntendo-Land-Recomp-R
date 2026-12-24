@@ -79,7 +79,8 @@ by.
 
 `nl-system` holds the small system libraries, which answer for a console that
 is offline, in the foreground and without Wii Remotes. Its GamePad camera sees
-black and its microphone hears silence.
+black and its microphone hears silence. The alarms, the messages a title prints,
+zlib and the serial and video registers are here too.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready

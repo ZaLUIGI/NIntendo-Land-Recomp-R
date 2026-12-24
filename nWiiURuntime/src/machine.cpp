@@ -32,11 +32,8 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
     }
     coreinit_.attach_machine(*this);
     cafe_runtime_.attach_machine(*this);
-    serial_interface_.attach_machine(*this);
     coreinit_.register_handlers(cafe_runtime_);
     files_.register_handlers(cafe_runtime_);
-    register_bus_.register_handlers(cafe_runtime_);
-    zlib_.register_handlers(cafe_runtime_);
     cafe_runtime_.register_imports(executor_);
     for (const auto& [address, name] : hle_hooks) {
         const NativeThunk thunk = find_native_hook(name);

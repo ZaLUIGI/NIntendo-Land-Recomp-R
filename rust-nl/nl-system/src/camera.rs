@@ -191,7 +191,9 @@ impl Session {
         {
             guest.write_word(event + index as u32 * 4, word)?;
         }
-        guest.console.arm_alarm(event, self.last_due, self.handler);
+        guest
+            .console
+            .arm_alarm(event, self.last_due, 0, self.handler);
         Ok(())
     }
 }

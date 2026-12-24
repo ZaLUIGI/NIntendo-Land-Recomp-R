@@ -151,11 +151,6 @@ private:
     EventState& event(uint32_t address, uint32_t pc);
     HleAction wait_event(CPUContext& cpu, bool timed);
     HleAction join_thread(CPUContext& cpu);
-    void register_alarm_handlers(CafeRuntime& runtime);
-    void register_process_handlers(CafeRuntime& runtime);
-    void arm_alarm(uint32_t alarm, uint64_t fire_tick, uint64_t period,
-                   uint32_t callback, uint32_t pc);
-    void check_alarm(uint32_t alarm, uint32_t pc, MemoryAccess access) const;
     HleAction signal_event(CPUContext& cpu, bool all);
     static bool waiter_before(const MutexWaiter& left,
                               const MutexWaiter& right);
@@ -178,7 +173,6 @@ private:
     uint64_t wait_sequence_{};
     bool home_button_menu_enabled_{true};
     bool dim_enabled_{true};
-    bool screen_capture_allowed_{true};
     // ponytail: models the mask only; dispatch pending IRQs when devices emit
     // guest interrupts.
     std::array<bool, 3> interrupts_enabled_{true, true, true};

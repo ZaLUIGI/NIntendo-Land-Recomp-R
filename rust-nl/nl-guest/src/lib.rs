@@ -82,6 +82,7 @@ pub enum NlAccess {
 pub struct NlCaller {
     pub gpr: *mut u32,
     pub fpr: *mut u64,
+    pub lr: u32,
     pub context: *mut c_void,
     pub read: unsafe extern "C" fn(*mut c_void, u32, *mut u8, u32) -> bool,
     pub write: unsafe extern "C" fn(*mut c_void, u32, *const u8, u32) -> bool,
@@ -89,8 +90,9 @@ pub struct NlCaller {
     pub refuse: unsafe extern "C" fn(*mut c_void, NlText, u32, NlAccess),
     pub core: unsafe extern "C" fn(*mut c_void) -> u32,
     pub ticks: unsafe extern "C" fn(*mut c_void) -> u64,
-    pub arm_alarm: unsafe extern "C" fn(*mut c_void, u32, u64, u32),
-    pub disarm_alarm: unsafe extern "C" fn(*mut c_void, u32),
+    pub arm_alarm: unsafe extern "C" fn(*mut c_void, u32, u64, u64, u32),
+    pub disarm_alarm: unsafe extern "C" fn(*mut c_void, u32) -> bool,
+    pub wake_waiters: unsafe extern "C" fn(*mut c_void, u32),
 }
 
 fn allowed(allowed: bool) -> Result<(), Fault> {
@@ -139,12 +141,16 @@ impl Console for NlCaller {
         unsafe { (self.ticks)(self.context) }
     }
 
-    fn arm_alarm(&mut self, alarm: u32, tick: u64, handler: u32) {
-        unsafe { (self.arm_alarm)(self.context, alarm, tick, handler) }
+    fn arm_alarm(&mut self, alarm: u32, tick: u64, period: u64, handler: u32) {
+        unsafe { (self.arm_alarm)(self.context, alarm, tick, period, handler) }
     }
 
-    fn disarm_alarm(&mut self, alarm: u32) {
+    fn disarm_alarm(&mut self, alarm: u32) -> bool {
         unsafe { (self.disarm_alarm)(self.context, alarm) }
+    }
+
+    fn wake_waiters(&mut self, object: u32) {
+        unsafe { (self.wake_waiters)(self.context, object) }
     }
 }
 
@@ -211,6 +217,7 @@ pub unsafe extern "C" fn nl_library_call(
     let mut guest = Guest {
         gpr,
         fpr,
+        lr: caller.lr,
         memory: &mut memory,
         console: &mut console,
     };

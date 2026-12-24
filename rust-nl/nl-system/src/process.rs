@@ -37,6 +37,11 @@ pub fn hardware() -> Module<Drivers> {
     Module::new("coreinit", HARDWARE_CALLS)
 }
 
+/// The state is whether pictures of the screen may be taken.
+pub fn title() -> Module<bool> {
+    Module::with_state("coreinit", TITLE_CALLS, true)
+}
+
 pub fn applications() -> Module<()> {
     let calls = &[Call::<()> {
         symbol: "_SYSGetSystemApplicationTitleId",
@@ -82,6 +87,37 @@ static HARDWARE_CALLS: &[Call<Drivers>] = &[
         run: register_driver,
     },
 ];
+
+static TITLE_CALLS: &[Call<bool>] = &[
+    Call {
+        symbol: "OSBlockThreadsOnExit",
+        run: |_, _| Ok(()),
+    },
+    Call {
+        symbol: "OSSavesDone_ReadyToRelease",
+        run: |_, _| Ok(()),
+    },
+    Call {
+        symbol: "ENVGetEnvironmentVariable",
+        run: environment_variable,
+    },
+    Call {
+        symbol: "OSSetScreenCapturePermission",
+        run: |allowed, guest| {
+            let before = std::mem::replace(allowed, guest.gpr[3] != 0);
+            guest.answer(u32::from(before))
+        },
+    },
+];
+
+/// No variable is set, so every value reads as empty.
+fn environment_variable(_: &mut bool, guest: &mut Guest) -> Result<(), Fault> {
+    let (value, size) = (guest.gpr[4], guest.gpr[5]);
+    if value != 0 && size != 0 {
+        guest.memory.write(value, &[0])?;
+    }
+    guest.answer(0)
+}
 
 /// The callbacks belong to leaving the foreground, so none is ever run.
 fn check_callback(guest: &mut Guest, callback: u32) -> Result<(), Fault> {
