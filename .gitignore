@@ -1,5 +1,6 @@
 # Build directories
-build/
+build*/
+target/
 export/
 test_export/
 out/
@@ -34,6 +35,29 @@ NO_GitHub/
 *.tik
 *.tmd
 *.key
+*.7z
+*.rar
+
+# An extracted dump is three folders, and a title key file is plain text.
+code/
+content/
+meta/
+keys.txt
+otp.bin
+seeprom.bin
+
+# Saves and Mii data hold console and account details.
+mlc01/
+save/
+saves/
+miis/
+*.ffsd
+*.cfsd
+FFL_ODB.dat
+FFLRes*.dat
+
+# Frames dumped by NWIIU_AUTOSHOT.
+*.ppm
 
 # Third-party tooling downloaded next to the tree (Ghidra loaders, JWUDTool).
 *.zip
@@ -62,7 +86,8 @@ log.txt
 # profiles under configs/ are the source of truth for what each target is —
 # they have to be committed.
 *.toml
-!configs/
+!configs/*.toml
+!rust-nl/**/*.toml
 *.csv
 *.ini
 *.log
