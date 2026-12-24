@@ -137,6 +137,35 @@ name          = "NFS Most Wanted U"
     test::require(config.hle_hooks.at(0x02345678) == "Yaz0Decode", "hook name");
 }
 
+void test_port_settings_default_to_a_tv_game() {
+    const GameConfig plain = parse_game_config("project_name = \"x\"\n");
+    test::require(!plain.rust_core, "no Rust core unless asked for");
+    test::require(
+        parse_game_config("project_name = \"x\"\nrust_core = true\n").rust_core,
+        "the Rust core is a root key");
+    test::require(plain.port.fullscreen, "fullscreen unless told otherwise");
+    test::require(!plain.port.gamepad_window, "no GamePad window by default");
+    test::require(plain.port.controllers == "pro", "Pro Controllers");
+
+    const GameConfig asymmetric = parse_game_config(
+        "project_name = \"x\"\n[port]\nfullscreen = false\n"
+        "gamepad_window = true\ncontrollers = \"gamepad-and-remotes\"\n");
+    test::require(!asymmetric.port.fullscreen, "windowed");
+    test::require(asymmetric.port.gamepad_window, "GamePad window");
+    test::require(asymmetric.port.controllers == "gamepad-and-remotes",
+                  "controller layout");
+
+    test::require_throws(
+        [] {
+            parse_game_config(
+                "project_name = \"x\"\n[port]\ncontrollers = \"wheel\"\n");
+        },
+        "controllers must be", "an unknown layout is rejected");
+    test::require_throws(
+        [] { parse_game_config("project_name = \"x\"\n[port]\nvsync = true\n"); },
+        "unknown [port] key", "unknown port keys are rejected");
+}
+
 void test_malformed_input_names_the_line() {
     test::require_throws([] { parse_game_config("project_name\n"); },
                          "line 1", "missing '=' reports its line");
@@ -186,6 +215,7 @@ int main() {
     test_a_hash_inside_a_string_is_not_a_comment();
     test_target_prefix_is_a_usable_cmake_identifier();
     test_a_ghidra_exported_profile_loads();
+    test_port_settings_default_to_a_tv_game();
     test_malformed_input_names_the_line();
     test_load_reads_a_file_and_records_its_path();
 }

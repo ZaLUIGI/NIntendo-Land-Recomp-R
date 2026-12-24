@@ -21,6 +21,8 @@ struct RunnerOptions {
     uint64_t max_instructions{};
     bool trace{};
     bool window{};
+    // Translated shaders, for a runner that draws with them.
+    std::optional<std::filesystem::path> shader_pack;
 };
 
 RunnerOptions parse_runner_options(std::span<const std::string_view> args);

@@ -51,13 +51,15 @@ RunnerOptions parse_runner_options(std::span<const std::string_view> args) {
         throw std::invalid_argument(
             "usage: nwiiu-run <input.rpx> --max-instructions <positive> "
             "[--config <profile.toml>] [--save-root <dir>] "
-            "[--shared-font <ttf>] [--trace] [--window]");
+            "[--shared-font <ttf>] [--shader-pack <file>] [--trace] "
+            "[--window]");
     }
 
     std::optional<uint64_t> max_instructions;
     std::optional<std::filesystem::path> save_root;
     std::optional<std::filesystem::path> shared_font;
     std::optional<std::filesystem::path> config;
+    std::optional<std::filesystem::path> shader_pack;
     bool trace = false;
     bool window = false;
     for (size_t index = 1; index < args.size(); ++index) {
@@ -77,7 +79,8 @@ RunnerOptions parse_runner_options(std::span<const std::string_view> args) {
             continue;
         }
         if (flag != "--max-instructions" && flag != "--save-root" &&
-            flag != "--shared-font" && flag != "--config") {
+            flag != "--shared-font" && flag != "--config" &&
+            flag != "--shader-pack") {
             throw std::invalid_argument("unknown runner option");
         }
         if (++index >= args.size()) {
@@ -110,6 +113,12 @@ RunnerOptions parse_runner_options(std::span<const std::string_view> args) {
                     "--config must be specified once with a nonempty path");
             }
             config = std::filesystem::path{std::string{value}};
+        } else if (flag == "--shader-pack") {
+            if (shader_pack || value.empty()) {
+                throw std::invalid_argument(
+                    "--shader-pack must be specified once with a nonempty path");
+            }
+            shader_pack = std::filesystem::path{std::string{value}};
         } else {
             if (shared_font || value.empty()) {
                 throw std::invalid_argument(
@@ -130,7 +139,8 @@ RunnerOptions parse_runner_options(std::span<const std::string_view> args) {
             std::move(config),
             *max_instructions,
             trace,
-            window};
+            window,
+            std::move(shader_pack)};
 }
 
 std::string format_stop(const nwii::runtime::ExecutionStop& stop) {

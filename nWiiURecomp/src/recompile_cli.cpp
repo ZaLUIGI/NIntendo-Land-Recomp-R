@@ -6,8 +6,11 @@
 #include "nwiiu/recomp/shader_container.h"
 #include "nwiiu/recomp/shader_corpus.h"
 #include "nwiiu/recomp/shader_identity.h"
+#include "nwiiu/recomp/shader_pack_build.h"
+#include "nwiiu/recomp/shader_translate.h"
 
 #include <exception>
+#include <fstream>
 #include <locale>
 #include <ostream>
 #include <sstream>
@@ -99,6 +102,57 @@ int run_shader_inspect(std::span<const std::string_view> arguments,
     return 0;
 }
 
+int run_shader_translate(std::span<const std::string_view> arguments,
+                         std::ostream& output, std::ostream& error) {
+    const std::string in_path = shader_option(arguments, "--corpus");
+    const std::string report_path = shader_option(arguments, "--report");
+    if (in_path.empty() || report_path.empty()) {
+        error << "usage: nwiiu-recompile shader-translate --corpus "
+                 "<file.raw> --report <file.txt>\n";
+        return 2;
+    }
+    std::vector<RawShader> shaders;
+    if (!load_corpus(in_path, shaders)) {
+        error << "error: cannot read " << in_path << '\n';
+        return 1;
+    }
+    const TranslateCoverage coverage = translate_corpus(shaders);
+    output << coverage_summary(coverage);
+    std::ofstream report(report_path, std::ios::binary);
+    report << coverage_report(coverage);
+    if (!report) {
+        error << "error: cannot write " << report_path << '\n';
+        return 1;
+    }
+    return 0;
+}
+
+int run_shader_build(std::span<const std::string_view> arguments,
+                     std::ostream& output, std::ostream& error) {
+    const std::string in_path = shader_option(arguments, "--corpus");
+    const std::string out_path = shader_option(arguments, "--out");
+    if (in_path.empty() || out_path.empty()) {
+        error << "usage: nwiiu-recompile shader-build --corpus <file.raw> "
+                 "--out <file.pack>\n";
+        return 2;
+    }
+    std::vector<RawShader> shaders;
+    if (!load_corpus(in_path, shaders)) {
+        error << "error: cannot read " << in_path << '\n';
+        return 1;
+    }
+    const ShaderPackBuild build = build_shader_pack(shaders);
+    std::ofstream pack(out_path, std::ios::binary);
+    pack.write(reinterpret_cast<const char*>(build.bytes.data()),
+               static_cast<std::streamsize>(build.bytes.size()));
+    if (!pack) {
+        error << "error: cannot write " << out_path << '\n';
+        return 1;
+    }
+    output << shader_pack_summary(build);
+    return 0;
+}
+
 }  // namespace
 
 const analyzer::GameConfig& builtin_profile() {
@@ -126,6 +180,12 @@ int run_recompile_cli(std::span<const std::string_view> arguments,
     if (!arguments.empty() && arguments.front() == "shader-inspect") {
         return run_shader_inspect(arguments, output, error);
     }
+    if (!arguments.empty() && arguments.front() == "shader-translate") {
+        return run_shader_translate(arguments, output, error);
+    }
+    if (!arguments.empty() && arguments.front() == "shader-build") {
+        return run_shader_build(arguments, output, error);
+    }
 
     std::vector<std::string_view> positional;
     std::string_view config_path;
@@ -147,7 +207,11 @@ int run_recompile_cli(std::span<const std::string_view> arguments,
               << "       nwiiu-recompile shader-extract --content <dir> "
                  "--out <file.raw>\n"
               << "       nwiiu-recompile shader-inspect --in <file.raw> "
-                 "[--id <hex>]\n";
+                 "[--id <hex>]\n"
+              << "       nwiiu-recompile shader-translate --corpus "
+                 "<file.raw> --report <file.txt>\n"
+              << "       nwiiu-recompile shader-build --corpus <file.raw> "
+                 "--out <file.pack>\n";
         return 2;
     }
 

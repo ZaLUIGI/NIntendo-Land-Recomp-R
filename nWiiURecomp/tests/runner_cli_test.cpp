@@ -64,6 +64,19 @@ void test_parse_runner_options() {
     test::require(parse_runner_options(with_window).window,
                   "window flag enabled");
 
+    constexpr std::array<std::string_view, 5> with_pack{
+        "title/code/cking.rpx", "--shader-pack", "shaders.pack",
+        "--max-instructions", "2000"};
+    test::require(parse_runner_options(with_pack).shader_pack ==
+                      std::filesystem::path{"shaders.pack"},
+                  "explicit shader pack");
+    require_rejected({"title/code/cking.rpx", "--max-instructions", "1",
+                      "--shader-pack"},
+                     "missing shader pack rejected");
+    require_rejected({"title/code/cking.rpx", "--max-instructions", "1",
+                      "--shader-pack", "a", "--shader-pack", "b"},
+                     "duplicate shader pack rejected");
+
     require_rejected({}, "missing arguments rejected");
     require_rejected({"/path/cking.rpx"}, "missing flag and budget rejected");
     require_rejected({"/path/cking.rpx", "--max-instructions"},

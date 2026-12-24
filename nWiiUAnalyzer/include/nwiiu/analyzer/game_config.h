@@ -25,6 +25,18 @@ namespace nwiiu::analyzer {
 //
 // Only `project_name` is required. Anything absent keeps the default below,
 // which is the loosest profile that still parses an RPX.
+
+// How the windowed port presents the game, from the `[port]` table. The
+// defaults suit a game played on the TV with Pro Controllers.
+struct PortSettings {
+    bool fullscreen{true};
+    // Shows the GamePad screen in a second window from the start.
+    bool gamepad_window{false};
+    // "pro": every pad is a Pro Controller. "gamepad-and-remotes": the first
+    // pad is the GamePad and the others are Wii Remotes held sideways.
+    std::string controllers{"pro"};
+};
+
 struct GameConfig {
     std::string project_name;
     std::string platform{"WiiU"};
@@ -42,6 +54,10 @@ struct GameConfig {
     // Unknown names are a load-time error, not a silent no-op: a typo here
     // costs a 25-minute rebuild to discover otherwise.
     std::map<uint32_t, std::string> hle_hooks;
+    // Links the Rust core in rust-nl into the runtime; the nl_* hooks are
+    // answered there.
+    bool rust_core{false};
+    PortSettings port;
     // 0 keeps the generator's own default rather than pinning it here.
     uint32_t blocks_per_shard{};
     // Set `target_prefix` in the profile to name the generated CMake targets

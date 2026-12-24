@@ -18,7 +18,11 @@ constexpr std::string_view kUsage =
     "usage: nwiiu-recompile [--config <profile.toml>] "
     "<game.rpx> <output-directory>\n"
     "       nwiiu-recompile shader-extract --content <dir> --out <file.raw>\n"
-    "       nwiiu-recompile shader-inspect --in <file.raw> [--id <hex>]\n";
+    "       nwiiu-recompile shader-inspect --in <file.raw> [--id <hex>]\n"
+    "       nwiiu-recompile shader-translate --corpus <file.raw> "
+    "--report <file.txt>\n"
+    "       nwiiu-recompile shader-build --corpus <file.raw> "
+    "--out <file.pack>\n";
 
 std::string read_text(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
@@ -41,6 +45,10 @@ int configure(const std::filesystem::path& build,
                    quote(std::filesystem::path(generated_program));
     }
     command += " >" + quote(log) + " 2>&1";
+#ifdef _WIN32
+    // cmd.exe drops the first and last quote of a command that starts with one.
+    command = '"' + command + '"';
+#endif
     return std::system(command.c_str());
 }
 

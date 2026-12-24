@@ -65,7 +65,15 @@ typedef struct nwiiu_static_module {
     nwiiu_static_run run;
 } nwiiu_static_module;
 
-const nwiiu_static_module* nwiiu_static_module_v1(void);
+/* A Windows DLL exports nothing unless told to. The module defines
+   NWIIU_STATIC_MODULE_BUILD before including this header; hosts do not. */
+#if defined(_WIN32) && defined(NWIIU_STATIC_MODULE_BUILD)
+#define NWIIU_STATIC_MODULE_API __declspec(dllexport)
+#else
+#define NWIIU_STATIC_MODULE_API
+#endif
+
+NWIIU_STATIC_MODULE_API const nwiiu_static_module* nwiiu_static_module_v1(void);
 
 #ifdef __cplusplus
 }

@@ -112,7 +112,8 @@ void validate_instruction(const PpcInstruction& instruction) {
             instruction.xo5() == 31) {
             return;
         }
-        if ((instruction.xo5() == 20 || instruction.xo5() == 21) &&
+        if ((instruction.xo5() == 18 || instruction.xo5() == 20 ||
+             instruction.xo5() == 21) &&
             instruction.frc() == 0) {
             return;
         }
@@ -122,7 +123,7 @@ void validate_instruction(const PpcInstruction& instruction) {
         if (xo == 32 && (instruction.rt() & 3) == 0) {
             return;
         }
-        if (xo == 40 && instruction.ra() == 0) {
+        if ((xo == 40 || xo == 72) && instruction.ra() == 0) {
             return;
         }
         break;
@@ -375,7 +376,7 @@ void validate_instruction(const PpcInstruction& instruction) {
         if (instruction.rc()) {
             break;
         }
-        if ((instruction.xo5() == 20 ||
+        if ((instruction.xo5() == 18 || instruction.xo5() == 20 ||
              instruction.xo5() == 21) &&
             instruction.frc() == 0) {
             return;
@@ -472,8 +473,9 @@ void emit_instruction(std::ostringstream& output,
             output << "    nwii::runtime::ppc::" << name << "(cpu, "
                    << instruction.rt() << ", " << instruction.ra() << ", "
                    << instruction.rb() << ");\n";
-        } else if (xo == 40) {
-            output << "    nwii::runtime::ppc::ps_neg(cpu, "
+        } else if (xo == 40 || xo == 72) {
+            output << "    nwii::runtime::ppc::"
+                   << (xo == 40 ? "ps_neg" : "ps_mr") << "(cpu, "
                    << instruction.rt() << ", " << instruction.rb() << ");\n";
         } else if (xo == 32) {
             output << "    nwii::runtime::ppc::ps_cmpo0(cpu, "
@@ -492,10 +494,13 @@ void emit_instruction(std::ostringstream& output,
             output << "    nwii::runtime::ppc::" << name << "(cpu, "
                    << instruction.rt() << ", " << instruction.ra() << ", "
                    << instruction.frc() << ");\n";
-        } else if (instruction.xo5() == 20 ||
+        } else if (instruction.xo5() == 18 ||
+                   instruction.xo5() == 20 ||
                    instruction.xo5() == 21) {
-            output << "    nwii::runtime::ppc::"
-                   << (instruction.xo5() == 20 ? "ps_sub" : "ps_add")
+            const char* name = instruction.xo5() == 18   ? "ps_div"
+                               : instruction.xo5() == 20 ? "ps_sub"
+                                                        : "ps_add";
+            output << "    nwii::runtime::ppc::" << name
                    << "(cpu, " << instruction.rt() << ", "
                    << instruction.ra() << ", " << instruction.rb()
                    << ");\n";

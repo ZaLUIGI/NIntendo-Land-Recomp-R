@@ -838,11 +838,12 @@ void test_reached_fnmsubs_native_parity() {
     auto native_image = make_image(kFnmsubsProgram);
     auto interpreted_cpu = make_cpu();
     // fnmsubs f18,f13,f23,f18 = round_single(-(fA*fC - fB)). Seed operands so
-    // the fused product-difference is exactly 2^-54, which a non-fused double
-    // multiply would flush to zero.
-    interpreted_cpu.fpr[13][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-27);
-    interpreted_cpu.fpr[23][0] = std::bit_cast<uint64_t>(1.0 - 0x1p-27);
-    interpreted_cpu.fpr[18][0] = std::bit_cast<uint64_t>(1.0);
+    // the fused product-difference is exactly -2^-76, which a non-fused double
+    // multiply would round away, with an fC that fits the 25 bits kept of it.
+    interpreted_cpu.fpr[13][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-52);
+    interpreted_cpu.fpr[23][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-24);
+    interpreted_cpu.fpr[18][0] =
+        std::bit_cast<uint64_t>(1.0 + 0x1p-24 + 0x1p-52);
     auto native_cpu = interpreted_cpu;
 
     Executor executor(interpreted_image);
@@ -851,7 +852,7 @@ void test_reached_fnmsubs_native_parity() {
     }
     native_fnmsubs_fixture(native_cpu, native_image.memory);
 
-    test::require(std::bit_cast<double>(interpreted_cpu.fpr[18][0]) == 0x1p-54,
+    test::require(std::bit_cast<double>(interpreted_cpu.fpr[18][0]) == -0x1p-76,
                   "exact reached fnmsubs fuses before single rounding");
     require_same_cpu(interpreted_cpu, native_cpu);
     require_same_memory(interpreted_image, native_image,
@@ -862,11 +863,13 @@ void test_reached_fmsubs_native_parity() {
     auto native_image = make_image(kFmsubsProgram);
     auto interpreted_cpu = make_cpu();
     // fmsubs f0,f9,f1,f10 = round_single(fA*fC - fB). Seed operands so the
-    // fused product-difference is exactly -2^-54, which a non-fused double
-    // multiply flushes to zero and a naive fsubs (fA - fB) turns into 2^-27.
-    interpreted_cpu.fpr[9][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-27);
-    interpreted_cpu.fpr[1][0] = std::bit_cast<uint64_t>(1.0 - 0x1p-27);
-    interpreted_cpu.fpr[10][0] = std::bit_cast<uint64_t>(1.0);
+    // fused product-difference is exactly 2^-76, which a non-fused double
+    // multiply rounds away and a naive fsubs (fA - fB) turns into -2^-24.
+    // fC fits in the 25 bits a single-precision multiply keeps of it.
+    interpreted_cpu.fpr[9][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-52);
+    interpreted_cpu.fpr[1][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-24);
+    interpreted_cpu.fpr[10][0] =
+        std::bit_cast<uint64_t>(1.0 + 0x1p-24 + 0x1p-52);
     auto native_cpu = interpreted_cpu;
 
     Executor executor(interpreted_image);
@@ -875,7 +878,7 @@ void test_reached_fmsubs_native_parity() {
     }
     native_fmsubs_fixture(native_cpu, native_image.memory);
 
-    test::require(std::bit_cast<double>(interpreted_cpu.fpr[0][0]) == -0x1p-54,
+    test::require(std::bit_cast<double>(interpreted_cpu.fpr[0][0]) == 0x1p-76,
                   "exact reached fmsubs fuses fC before single rounding");
     require_same_cpu(interpreted_cpu, native_cpu);
     require_same_memory(interpreted_image, native_image,
@@ -886,12 +889,14 @@ void test_reached_paired_native_parity() {
     auto native_image = make_image(kPairedProgram);
     auto interpreted_cpu = make_cpu();
     // ps_msub f22,f23,f25,f24 fuses fA*fC-fB. Seed lane0 so the fused
-    // product-difference is exactly -2^-54, which an unfused double multiply
-    // flushes to zero -- the exactly-representable defaults could not tell fma
-    // apart from a plain multiply-then-subtract.
-    interpreted_cpu.fpr[23][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-27);
-    interpreted_cpu.fpr[25][0] = std::bit_cast<uint64_t>(1.0 - 0x1p-27);
-    interpreted_cpu.fpr[24][0] = std::bit_cast<uint64_t>(1.0);
+    // product-difference is exactly 2^-76, which an unfused double multiply
+    // rounds away -- the exactly-representable defaults could not tell fma
+    // apart from a plain multiply-then-subtract. fC fits in the 25 bits a
+    // single-precision multiply keeps of it.
+    interpreted_cpu.fpr[23][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-52);
+    interpreted_cpu.fpr[25][0] = std::bit_cast<uint64_t>(1.0 + 0x1p-24);
+    interpreted_cpu.fpr[24][0] =
+        std::bit_cast<uint64_t>(1.0 + 0x1p-24 + 0x1p-52);
     auto native_cpu = interpreted_cpu;
 
     Executor executor(interpreted_image);
@@ -921,11 +926,11 @@ void test_reached_paired_native_parity() {
             std::bit_cast<double>(interpreted_cpu.fpr[19][1]) == -1.0,
         "exact reached ps_sub subtracts paired-single lanes independently");
     // ps_msub f22,f23,f25,f24 fuses A*C-B per lane: fA=f23, fC=f25, fB=f24.
-    // Lane0 was seeded so the fused result is exactly -2^-54; an unfused
-    // multiply-then-subtract flushes to zero, and a swapped fC/fB emit order
+    // Lane0 was seeded so the fused result is exactly 2^-76; an unfused
+    // multiply-then-subtract gives zero, and a swapped fC/fB emit order
     // diverges from this value too.
     test::require(
-        std::bit_cast<double>(interpreted_cpu.fpr[22][0]) == -0x1p-54,
+        std::bit_cast<double>(interpreted_cpu.fpr[22][0]) == 0x1p-76,
         "reached ps_msub fuses lane0 before single rounding");
     // ps_merge11 f26,f27,f28 copies the raw high lanes: f26[0]=f27[1],
     // f26[1]=f28[1]. From make_cpu f27={27.25,27.75}, f28={28.25,28.75}.
@@ -1233,6 +1238,7 @@ void test_startup_surface_generation() {
         Case{x_form(4, 26, 27, 28, 624), "::ps_merge11(", false},
         Case{x_form(4, 30, 29, 31, 560), "::ps_merge01(", false},
         Case{x_form(4, 1, 0, 2, 40), "::ps_neg(", false},
+        Case{x_form(4, 11, 0, 12, 72), "::ps_mr(", false},
         Case{d_form(7, 3, 4, 0xFFFE), "::mulli(", false},
         Case{d_form(8, 3, 4, 1), "::subfic(", false},
         Case{d_form(10, 4, 3, 1), "::cmpli(", false},
@@ -1318,6 +1324,7 @@ void test_startup_surface_generation() {
         Case{a_form(4, 15, 16, 18, 17, 10), "::ps_sum0(", false},
         Case{uint32_t{0x1007482A}, "::ps_add(", false},
         Case{a_form(4, 19, 20, 21, 0, 20), "::ps_sub(", false},
+        Case{uint32_t{0x11AC6824}, "::ps_div(", false},
         Case{a_form(4, 22, 23, 24, 25, 28), "::ps_msub(", false},
         Case{uint32_t{0xFDA06B3A}, "::fmadd(", false},
         Case{uint32_t{0xFD496A3C}, "::fnmsub(", false},

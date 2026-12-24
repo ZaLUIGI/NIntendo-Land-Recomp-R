@@ -18,6 +18,20 @@ bool magic_is(std::span<const uint8_t> d, const char (&tag)[5]) {
     return true;
 }
 
+bool is_shader_container(std::span<const uint8_t> data) {
+    return magic_is(data, "Gfx2") || magic_is(data, "BAHS");
+}
+
+// Model (FRES) and particle (SPBD) files carry whole shader containers, the
+// particle ones at any byte offset.
+std::vector<size_t> embedded_containers(std::span<const uint8_t> data) {
+    std::vector<size_t> offsets;
+    for (size_t at = 4; at + 4 <= data.size(); ++at) {
+        if (is_shader_container(data.subspan(at))) offsets.push_back(at);
+    }
+    return offsets;
+}
+
 void dispatch(std::span<const uint8_t> data, const std::string& origin,
               int depth, WalkStats& stats,
               const std::function<void(RawShader&&)>& sink) {
@@ -41,6 +55,18 @@ void dispatch(std::span<const uint8_t> data, const std::string& origin,
         for (const auto& entry : entries) {
             dispatch(data.subspan(entry.offset, entry.size),
                      origin + "/" + entry.name, depth + 1, stats, sink);
+        }
+        return;
+    }
+    if (magic_is(data, "FRES") || magic_is(data, "SPBD")) {
+        const auto offsets = embedded_containers(data);
+        if (offsets.empty()) ++stats.skipped;
+        for (size_t i = 0; i < offsets.size(); ++i) {
+            const size_t end =
+                i + 1 < offsets.size() ? offsets[i + 1] : data.size();
+            dispatch(data.subspan(offsets[i], end - offsets[i]),
+                     origin + "@" + std::to_string(offsets[i]), depth + 1,
+                     stats, sink);
         }
         return;
     }

@@ -28,6 +28,16 @@ std::vector<uint8_t> build_minimal_gfd() {
     return d;
 }
 
+std::vector<uint8_t> build_file_with_embedded_shaders(const char* magic) {
+    const auto gfd = build_minimal_gfd();
+    std::vector<uint8_t> d(0x2C, 0);
+    std::memcpy(d.data(), magic, 4);
+    d.insert(d.end(), gfd.begin(), gfd.end());
+    d.insert(d.end(), 0x13, 0xFF);
+    d.insert(d.end(), gfd.begin(), gfd.end());
+    return d;
+}
+
 void write_file(const std::filesystem::path& path,
                 const std::vector<uint8_t>& bytes) {
     std::ofstream out(path, std::ios::binary);
@@ -56,6 +66,20 @@ int main() {
     test::require(stats.skipped == 1, "the junk file is skipped, not an error");
     test::require(found.size() == 2, "two shaders recovered");
     test::require(!found[0].origin.empty(), "origin recorded");
+
+    for (const char* magic : {"FRES", "SPBD"}) {
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root);
+        write_file(root / "holder", build_file_with_embedded_shaders(magic));
+        found.clear();
+        const WalkStats embedded = walk_content(root, [&](RawShader&& shader) {
+            found.push_back(std::move(shader));
+        });
+        test::require(embedded.containers == 2 && found.size() == 2,
+                      "shader containers inside another file found");
+        test::require(found[0].origin != found[1].origin,
+                      "embedded shaders have their own origins");
+    }
 
     std::filesystem::remove_all(root);
     return 0;

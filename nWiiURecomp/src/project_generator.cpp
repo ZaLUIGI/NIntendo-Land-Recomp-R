@@ -3,6 +3,7 @@
 #include "nwiiu/analyzer/analysis.h"
 #include "nwiiu/recomp/native_generator.h"
 #include "runtime/execution_image.h"
+#include "runtime/native_hooks.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -86,6 +87,13 @@ std::string hex32(uint32_t value) {
     std::ostringstream output;
     output << "0x" << std::uppercase << std::hex << std::setw(8)
            << std::setfill('0') << value;
+    return output.str();
+}
+
+std::string hook_name(uint32_t address) {
+    std::ostringstream output;
+    output << "hook_at_" << std::uppercase << std::hex << std::setw(8)
+           << std::setfill('0') << address;
     return output.str();
 }
 
@@ -182,12 +190,47 @@ std::map<uint32_t, uint32_t> block_overrides(
     return result;
 }
 
+// A hook is called on the way into a block, so it must sit on the first
+// instruction of one. An address outside the code is left alone: the built-in
+// profile carries its hooks to whatever image it is given.
+std::map<uint32_t, std::string> hooks_on_block_starts(
+    const std::map<uint32_t, std::string>& hooks,
+    std::span<const TranslatedBlock> blocks) {
+    std::map<uint32_t, std::string> bound;
+    for (const auto& [address, name] : hooks) {
+        if (nwii::runtime::find_native_hook(name) == nullptr) {
+            throw std::runtime_error("unknown HLE hook '" + name + "'");
+        }
+        const auto after = std::upper_bound(
+            blocks.begin(), blocks.end(), address,
+            [](uint32_t value, const TranslatedBlock& block) {
+                return value < block.block.start;
+            });
+        if (after == blocks.begin()) {
+            continue;
+        }
+        const auto& block = std::prev(after)->block;
+        if (block.start == address) {
+            bound.emplace(address, name);
+        } else if (address < block.end) {
+            throw std::runtime_error("HLE hook address " + hex32(address) +
+                                     " is inside the block at " +
+                                     hex32(block.start));
+        }
+    }
+    return bound;
+}
+
 std::string registry_source(std::span<const TranslatedBlock> blocks,
-                            size_t shard_count) {
+                            size_t shard_count,
+                            const std::map<uint32_t, std::string>& hooks) {
     std::ostringstream output;
-    output << "#include \"runtime/executor.h\"\n\n"
+    output << "#include \"runtime/executor.h\"\n"
+              "#include \"runtime/native_hooks.h\"\n\n"
               "#include <algorithm>\n"
               "#include <array>\n"
+              "#include <cstdlib>\n"
+              "#include <string_view>\n"
               "#include <vector>\n"
               "#include <cstdint>\n\n";
     for (size_t shard = 0; shard < shard_count; ++shard) {
@@ -245,7 +288,41 @@ std::string registry_source(std::span<const TranslatedBlock> blocks,
     for (size_t shard = 0; shard < shard_count; ++shard) {
         output << "    " << registration_name(shard) << "(executor);\n";
     }
-    output << "}\n";
+    output << "}\n\n"
+              "namespace {\n"
+              "struct ProfileHook {\n"
+              "    uint32_t address;\n"
+              "    std::string_view name;\n"
+              "};\n"
+              "constexpr std::array<ProfileHook, "
+           << hooks.size() << "> kProfileHooks{{\n";
+    for (const auto& [address, name] : hooks) {
+        output << "    {" << hex32(address) << ", " << cpp_literal(name)
+               << "},\n";
+    }
+    output << "}};\n"
+              "}\n\n"
+              "bool recompiled_hooks_resolved() {\n"
+              "    return std::all_of(\n"
+              "        kProfileHooks.begin(), kProfileHooks.end(),\n"
+              "        [](const ProfileHook& hook) {\n"
+              "            return nwii::runtime::find_native_hook(hook.name) "
+              "!= nullptr;\n"
+              "        });\n"
+              "}\n\n"
+              "nwii::runtime::NativeThunk recompiled_hook(uint32_t address) {\n"
+              "    // The host's differential check replays each block on its\n"
+              "    // interpreter, which knows nothing of hooks.\n"
+              "    if (std::getenv(\"NWIIU_DIFF\") != nullptr) {\n"
+              "        return nullptr;\n"
+              "    }\n"
+              "    for (const auto& hook : kProfileHooks) {\n"
+              "        if (hook.address == address) {\n"
+              "            return nwii::runtime::find_native_hook(hook.name);\n"
+              "        }\n"
+              "    }\n"
+              "    return nullptr;\n"
+              "}\n";
     return output.str();
 }
 
@@ -299,6 +376,9 @@ std::string runner_source(const analyzer::GameConfig& config) {
 #include "nwiiu/analyzer/target.h"
 #include "runtime/machine.h"
 #include "runtime/wwhd_renderer.h"
+#ifdef NWIIU_NL_CORE
+#include "runtime/gx2_render_bridge.h"
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -326,6 +406,7 @@ int main(int argc, char** argv) {
         const auto options = nwiiu::recomp::parse_runner_options(arguments);
         auto rpx = nwiiu::analyzer::load_rpx(options.input, profile_target());
         auto image = nwii::runtime::make_execution_image(rpx);
+        image.memory.use_flat_space();
         nwii::runtime::Machine machine(image, options.title_root,
                                        options.save_root, options.shared_font,
                                        profile_hooks());
@@ -338,8 +419,19 @@ int main(int argc, char** argv) {
             stop = machine.run(options.max_instructions,
                                nwii::runtime::kSchedulerQuantum);
         } else {
+#ifdef NWIIU_NL_CORE
+            if (!options.shader_pack) {
+                throw std::invalid_argument(
+                    "--window needs --shader-pack <file>");
+            }
+            nwii::runtime::Gx2RenderBridge display(
+                image, machine.cafe_runtime(),
+                {*options.shader_pack, options.title_root,
+                 options.input.stem().string()});
+#else
             nwii::runtime::WwhdRenderer display(image,
                                                 machine.cafe_runtime());
+#endif
             uint64_t executed = 0;
             while (executed < options.max_instructions && !host_closed) {
                 const uint64_t budget =
@@ -355,6 +447,9 @@ int main(int argc, char** argv) {
                 }
             }
             stop.instruction_count = executed;
+#ifdef NWIIU_NL_CORE
+            std::cout << display.summary();
+#endif
         }
 
         std::cout << nwiiu::recomp::format_stop(stop);
@@ -380,7 +475,8 @@ int main(int argc, char** argv) {
 
 std::string module_source(const analyzer::GameConfig& config) {
     std::ostringstream output;
-    output << R"(#include "nwiiu/static_module.h"
+    output << R"(#define NWIIU_STATIC_MODULE_BUILD
+#include "nwiiu/static_module.h"
 
 #include "runtime/cpu_context.h"
 #include "runtime/executor.h"
@@ -393,6 +489,7 @@ std::string module_source(const analyzer::GameConfig& config) {
 #include <limits>
 
 nwii::runtime::NativeThunk find_recompiled_block(uint32_t address);
+bool recompiled_hooks_resolved();
 
 namespace {
 nwii::runtime::CPUContext to_runtime(const nwiiu_static_cpu_state& source,
@@ -501,14 +598,15 @@ constexpr nwiiu_static_module kModule{
     output << "    0x" << std::uppercase << std::hex << std::setfill('0')
            << std::setw(16) << title_id_value(config.target.title_id)
            << std::dec << std::nouppercase << "ULL,\n";
+    output << "    " << config.target.title_version << "u,\n";
     output << R"(    0u,
-    0u,
     &run,
 };
 }
 
 extern "C" const nwiiu_static_module* nwiiu_static_module_v1() {
-    return &kModule;
+    // A hook the runtime does not have would otherwise never fire.
+    return recompiled_hooks_resolved() ? &kModule : nullptr;
 }
 )";
     return output.str();
@@ -664,6 +762,8 @@ ProjectSummary generate_native_project(
         throw std::runtime_error(message.str());
     }
 
+    const auto bound_hooks = hooks_on_block_starts(config.hle_hooks, translated);
+
     const size_t shard_count =
         (translated.size() + kBlocksPerShard - 1) / kBlocksPerShard;
     std::vector<std::pair<std::filesystem::path, std::string>> files;
@@ -678,8 +778,25 @@ ProjectSummary generate_native_project(
             }
             source += translated[index].source;
         }
+        std::string hook_declarations;
+        for (size_t index = begin; index < end; ++index) {
+            const uint32_t start = translated[index].block.start;
+            if (bound_hooks.contains(start)) {
+                hook_declarations +=
+                    "static const nwii::runtime::NativeThunk " +
+                    hook_name(start) + " = recompiled_hook(" + hex32(start) +
+                    ");\n";
+            }
+        }
+        if (!hook_declarations.empty()) {
+            hook_declarations.insert(
+                0, "nwii::runtime::NativeThunk recompiled_hook("
+                   "uint32_t address);\n");
+            hook_declarations.push_back('\n');
+        }
         source.insert(0, "#include \"runtime/executor.h\"\n"
-                      "#include \"runtime/patch_guard.h\"\n\n");
+                      "#include \"runtime/patch_guard.h\"\n\n" +
+                      hook_declarations);
         const std::string dispatcher = dispatch_name(shard);
         source += "\nextern \"C\" void " + dispatcher +
                   "(nwii::runtime::CPUContext& cpu, "
@@ -725,10 +842,25 @@ ProjectSummary generate_native_project(
                 "            if (" +
                 std::to_string(translated_block.block.instruction_count) +
                 " > cpu.native_instruction_endpoint - "
-                "cpu.instruction_count) return;\n"
-                "            " +
-                translated_block.symbol + "(cpu, memory);\n"
-                "            break;\n";
+                "cpu.instruction_count) return;\n";
+            if (bound_hooks.contains(translated_block.block.start)) {
+                const std::string hook =
+                    hook_name(translated_block.block.start);
+                source +=
+                    "            if (" + hook + " != nullptr) {\n"
+                    "                " + hook + "(cpu, memory);\n"
+                    "                if (cpu.pc != " +
+                    hex32(translated_block.block.start) + ") {\n"
+                    "                    // The caller reads no progress as a "
+                    "refusal.\n"
+                    "                    ++cpu.instruction_count;\n"
+                    "                    break;\n"
+                    "                }\n"
+                    "            }\n";
+            }
+            source += "            " + translated_block.symbol +
+                      "(cpu, memory);\n"
+                      "            break;\n";
         }
         source += "        default:\n"
                   "            return;\n"
@@ -747,7 +879,8 @@ ProjectSummary generate_native_project(
         source += "}\n";
         files.emplace_back(shard_name(shard), std::move(source));
     }
-    files.emplace_back("registry.cpp", registry_source(translated, shard_count));
+    files.emplace_back("registry.cpp",
+                       registry_source(translated, shard_count, bound_hooks));
     files.emplace_back("main.cpp", runner_source(config));
     files.emplace_back("module.cpp", module_source(config));
     files.emplace_back("program.cmake",

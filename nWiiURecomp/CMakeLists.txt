@@ -6,15 +6,16 @@ add_library(nwiiu_recomp STATIC
     src/shader_corpus.cpp
     src/shader_gfd.cpp
     src/shader_identity.cpp
+    src/shader_pack_build.cpp
     src/shader_sarc.cpp
     src/shader_sharcfb.cpp
+    src/shader_translate.cpp
     src/shader_walk.cpp
     src/shader_yaz0.cpp)
 set_target_properties(nwiiu_recomp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_recomp PUBLIC include)
-# OpenSSL is reachable transitively via nwiiu_analyzer, but shader_identity.cpp
-# calls EVP directly, so name it as a direct dependency.
-target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime OpenSSL::Crypto)
+find_package(Threads REQUIRED)
+target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime Threads::Threads)
 target_compile_options(nwiiu_recomp PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
@@ -80,3 +81,5 @@ add_shader_test(shader_walk_test tests/shader_walk_test.cpp)
 add_shader_test(shader_identity_test tests/shader_identity_test.cpp)
 add_shader_test(shader_corpus_test tests/shader_corpus_test.cpp)
 add_shader_test(shader_corpus_gate_test tests/shader_corpus_gate_test.cpp)
+add_shader_test(shader_translate_test tests/shader_translate_test.cpp)
+add_shader_test(shader_pack_build_test tests/shader_pack_build_test.cpp)

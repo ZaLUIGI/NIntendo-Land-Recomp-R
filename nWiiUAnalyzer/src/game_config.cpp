@@ -178,6 +178,8 @@ void assign_root(GameConfig& config, const std::string& key,
         config.blocks_per_shard = decode_u32(value, number);
     } else if (key == "target_prefix") {
         config.target_prefix_override = decode_string(value, number);
+    } else if (key == "rust_core") {
+        config.rust_core = decode_bool(value, number);
     } else {
         config_error(number, "unknown key '" + key + "'");
     }
@@ -205,6 +207,24 @@ void assign_target(Target& target, const std::string& key,
         }
     } else {
         config_error(number, "unknown [target] key '" + key + "'");
+    }
+}
+
+void assign_port(PortSettings& port, const std::string& key,
+                 std::string_view value, size_t number) {
+    if (key == "fullscreen") {
+        port.fullscreen = decode_bool(value, number);
+    } else if (key == "gamepad_window") {
+        port.gamepad_window = decode_bool(value, number);
+    } else if (key == "controllers") {
+        port.controllers = decode_string(value, number);
+        if (port.controllers != "pro" &&
+            port.controllers != "gamepad-and-remotes") {
+            config_error(number, "controllers must be \"pro\" or "
+                                 "\"gamepad-and-remotes\"");
+        }
+    } else {
+        config_error(number, "unknown [port] key '" + key + "'");
     }
 }
 } // namespace
@@ -262,7 +282,7 @@ GameConfig parse_game_config(std::string_view text,
             }
             table = decode_key(trim(line.substr(1, line.size() - 2)), number);
             if (table != "target" && table != "hle_hooks" &&
-                table != "system") {
+                table != "system" && table != "port") {
                 config_error(number, "unknown table '" + table + "'");
             }
             if (break_at == std::string_view::npos) {
@@ -291,6 +311,8 @@ GameConfig parse_game_config(std::string_view text,
                 config_error(number, "unknown [system] key '" + key + "'");
             }
             config.platform = decode_string(value, number);
+        } else if (table == "port") {
+            assign_port(config.port, key, value, number);
         } else {
             const uint32_t address = decode_address(key, number);
             if (!config.hle_hooks.emplace(address, decode_string(value, number))

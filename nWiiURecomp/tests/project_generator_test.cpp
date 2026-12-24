@@ -203,6 +203,8 @@ void test_deterministic_project() {
                      "runner reports native fallback count");
     require_contains(runner, "nwii::runtime::WwhdRenderer display",
                      "window mode starts the GX2 event renderer");
+    require_contains(runner, "nwii::runtime::Gx2RenderBridge display",
+                     "window mode can start the SDL GPU renderer");
 
     test::require(sizeof(((nwiiu_static_module*)nullptr)->title_version) ==
                           sizeof(uint32_t) &&
@@ -306,6 +308,48 @@ void test_profile_names_and_gates_reach_the_generated_project() {
     test::require(runner.find("resolve_target") == std::string::npos,
                   "the runner no longer reaches for a built-in target");
 
+    const auto registry = read_file(root / "registry.cpp");
+    require_contains(registry, "{0x02000000, \"Yaz0Decode\"},",
+                     "the module carries the profile's hooks");
+    const auto shard = read_file(root / "block_0000.cpp");
+    require_contains(shard,
+                     "hook_at_02000000 = recompiled_hook(0x02000000);",
+                     "a hooked block looks its hook up once");
+    require_contains(shard,
+                     "hook_at_02000000(cpu, memory);\n"
+                     "                if (cpu.pc != 0x02000000) {",
+                     "the hook runs before its block and may leave it");
+    require_contains(module,
+                     "return recompiled_hooks_resolved() ? &kModule : nullptr;",
+                     "the module refuses to load with a hook missing");
+
+    std::filesystem::remove_all(root);
+}
+
+void test_hooks_must_name_a_routine_and_start_a_block() {
+    const auto image = make_image({0x60000000, 0x60000000});
+    Analysis analysis;
+    add_block(analysis, kTextAddress, 2);
+    const auto root = std::filesystem::temp_directory_path() /
+                      "nwiiu_project_generator_hook_test";
+    std::filesystem::remove_all(root);
+
+    auto config = profile();
+    config.hle_hooks = {{kTextAddress, "NoSuchRoutine"}};
+    test::require_throws(
+        [&] { generate_native_project(image, analysis, root, config); },
+        "unknown HLE hook", "an unknown routine stops the build");
+
+    config.hle_hooks = {{kTextAddress + 4, "Yaz0Decode"}};
+    test::require_throws(
+        [&] { generate_native_project(image, analysis, root, config); },
+        "is inside the block", "a hook in the middle of a block stops it");
+
+    config.hle_hooks = {{kTextAddress + 0x1000, "Yaz0Decode"}};
+    generate_native_project(image, analysis, root, config);
+    test::require(read_file(root / "block_0000.cpp").find("hook_at_") ==
+                      std::string::npos,
+                  "a hook outside the code is left out");
     std::filesystem::remove_all(root);
 }
 
@@ -381,6 +425,7 @@ void test_strict_diagnostics_preserve_existing_output() {
 int main() {
     test_deterministic_project();
     test_profile_names_and_gates_reach_the_generated_project();
+    test_hooks_must_name_a_routine_and_start_a_block();
     test_branch_override_is_sliced_into_own_block();
     test_strict_diagnostics_preserve_existing_output();
     return 0;
