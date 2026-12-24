@@ -5,6 +5,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(WIN32)
+    # The CRT marks getenv and friends deprecated, which -Werror turns fatal.
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+endif()
+
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 find_package(ZLIB REQUIRED)
 
@@ -47,5 +52,9 @@ if(DEFINED NWIIU_GENERATED_PROGRAM
         message(FATAL_ERROR
             "generated program.cmake must define target "
             "${NWIIU_GENERATED_PREFIX}-native")
+    endif()
+    if(NWIIU_NL_CORE)
+        target_compile_definitions(${NWIIU_GENERATED_PREFIX}-native
+            PRIVATE NWIIU_NL_CORE)
     endif()
 endif()

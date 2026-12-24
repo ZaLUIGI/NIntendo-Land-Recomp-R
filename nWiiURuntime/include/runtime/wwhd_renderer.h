@@ -50,7 +50,7 @@ public:
         SDL_AudioSpec audio_spec{};
         audio_spec.format = SDL_AUDIO_S16;
         audio_spec.channels = 2;
-        audio_spec.freq = 48000;
+        audio_spec.freq = CafeRuntime::kAudioRate;
         audio_ = SDL_OpenAudioDeviceStream(
             SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &audio_spec, nullptr, nullptr);
         if (audio_ == nullptr || !SDL_ResumeAudioStreamDevice(audio_)) {

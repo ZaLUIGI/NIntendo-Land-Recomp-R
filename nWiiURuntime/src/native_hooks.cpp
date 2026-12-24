@@ -1,5 +1,9 @@
 #include "runtime/native_hooks.h"
 
+#ifdef NWIIU_NL_CORE
+#include "nl_hooks.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -66,9 +70,14 @@ struct NamedHook {
 };
 
 // Sorted by name so native_hook_names() can hand out a view of it directly.
-constexpr std::array<NamedHook, 1> kNativeHooks{{
+constexpr auto kNativeHooks = std::to_array<NamedHook>({
     {"Yaz0Decode", &yaz0_decode},
-}};
+#ifdef NWIIU_NL_CORE
+    {"nl_frame_tick", &core_frame_tick},
+    {"nl_padscore_hook", &core_remote_read},
+    {"nl_vpad_hook", &core_gamepad_read},
+#endif
+});
 } // namespace
 
 NativeThunk find_native_hook(std::string_view name) {

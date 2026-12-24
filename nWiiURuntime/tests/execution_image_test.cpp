@@ -1,6 +1,7 @@
 #include "runtime/execution_image.h"
 #include "test_support.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 
@@ -115,10 +116,31 @@ int main() {
     test::require(image.memory.fetch32(kCode) == 0x48000000 &&
                       image.memory.fetch32(kCode + 4) == 0x48000000,
                   "REL24 leaves encoded instructions unchanged");
-    test::require(image.imports.size() == 2 &&
+    test::require(image.imports.size() == 3 &&
                       image.imports.at(kImport).module == "coreinit" &&
                       image.imports.at(kImport).symbol == "OSGetCurrentThread",
                   "function import lookup excludes non-functions");
+    const auto exit_slot = std::find_if(
+        image.imports.begin(), image.imports.end(), [](const auto& item) {
+            return item.second.symbol == "OSExitThread";
+        });
+    test::require(exit_slot != image.imports.end() &&
+                      exit_slot->second.module == "coreinit" &&
+                      exit_slot->first > kDataImport + 8 &&
+                      exit_slot->first % 4 == 0,
+                  "missing OSExitThread import gets a runtime-owned slot");
+    test::require_throws(
+        [&] { image.memory.validate(exit_slot->first, 4, 0, nwii::runtime::MemoryAccess::read); },
+        "guest memory", "the OSExitThread slot is outside mapped memory");
+
+    auto importing_exit = make_rpx();
+    importing_exit.symbols.push_back(
+        {4, "OSExitThread", kImport + 8, 4, 0x12, 0, 0});
+    importing_exit.imports.front().function_symbols.push_back(4);
+    const auto kept = nwii::runtime::make_execution_image(importing_exit);
+    test::require(kept.imports.size() == 3 &&
+                      kept.imports.at(kImport + 8).symbol == "OSExitThread",
+                  "an imported OSExitThread is left untouched");
     test::require(
         image.imports.at(kDataImport + 8).module == "coreinit" &&
             image.imports.at(kDataImport + 8).symbol ==

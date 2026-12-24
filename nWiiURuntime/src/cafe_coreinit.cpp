@@ -29,6 +29,89 @@ bool guest_string_equals(GuestMemory& memory, uint32_t address,
     }
     return true;
 }
+
+constexpr uint64_t kTimerClockSpeed = abi::kBusClockSpeed / 4;
+constexpr uint32_t kCalendarTimeSize = 0x28;
+constexpr uint32_t kMainCoreId = 1;
+
+// Rounds down, and stays far below the range of a tick count.
+uint64_t nanoseconds_to_ticks(uint64_t nanoseconds) {
+    constexpr uint64_t kNanosecondsPerSecond = 1000000000;
+    constexpr uint64_t kLongestWait = uint64_t{1} << 62;
+    const uint64_t seconds = nanoseconds / kNanosecondsPerSecond;
+    if (seconds >= kLongestWait / kTimerClockSpeed) {
+        return kLongestWait;
+    }
+    return seconds * kTimerClockSpeed +
+           nanoseconds % kNanosecondsPerSecond * kTimerClockSpeed /
+               kNanosecondsPerSecond;
+}
+
+struct CalendarTime {
+    int32_t second, minute, hour, day_of_month, month, year, day_of_week,
+        day_of_year, millisecond, microsecond;
+};
+
+int64_t floor_div(int64_t value, int64_t divisor) {
+    const int64_t quotient = value / divisor;
+    return value % divisor < 0 ? quotient - 1 : quotient;
+}
+
+bool is_leap_year(int64_t year) {
+    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+}
+
+// Ticks count from 2000-01-01 00:00:00, which was a Saturday.
+CalendarTime ticks_to_calendar(int64_t ticks) {
+    constexpr int64_t kSecondsPerDay = 86400;
+    constexpr int64_t kTicksPerSecond = kTimerClockSpeed;
+    constexpr int32_t kMonthLengths[12] = {31, 28, 31, 30, 31, 30,
+                                           31, 31, 30, 31, 30, 31};
+    const int64_t seconds = floor_div(ticks, kTicksPerSecond);
+    const int64_t sub_second_ticks = ticks - seconds * kTicksPerSecond;
+    const int64_t total_days = floor_div(seconds, kSecondsPerDay);
+    const int64_t second_of_day = seconds - total_days * kSecondsPerDay;
+
+    CalendarTime time{};
+    time.microsecond =
+        static_cast<int32_t>(sub_second_ticks * 1000000 / kTicksPerSecond %
+                             1000);
+    time.millisecond =
+        static_cast<int32_t>(sub_second_ticks * 1000 / kTicksPerSecond);
+    time.second = static_cast<int32_t>(second_of_day % 60);
+    time.minute = static_cast<int32_t>(second_of_day / 60 % 60);
+    time.hour = static_cast<int32_t>(second_of_day / 3600);
+    time.day_of_week = static_cast<int32_t>((total_days % 7 + 13) % 7);
+
+    int64_t year = 2000;
+    int64_t days = total_days;
+    while (days < 0) {
+        --year;
+        days += is_leap_year(year) ? 366 : 365;
+    }
+    for (;;) {
+        const int64_t length = is_leap_year(year) ? 366 : 365;
+        if (days < length) {
+            break;
+        }
+        days -= length;
+        ++year;
+    }
+    time.year = static_cast<int32_t>(year);
+    time.day_of_year = static_cast<int32_t>(days);
+    int32_t month = 0;
+    for (; month < 11; ++month) {
+        const int32_t length =
+            kMonthLengths[month] + (month == 1 && is_leap_year(year) ? 1 : 0);
+        if (days < length) {
+            break;
+        }
+        days -= length;
+    }
+    time.month = month;
+    time.day_of_month = static_cast<int32_t>(days) + 1;
+    return time;
+}
 } // namespace
 
 CafeCoreinit::CafeCoreinit(
@@ -800,7 +883,7 @@ CafeCoreinit::EventState& CafeCoreinit::event(uint32_t address, uint32_t pc) {
     return found->second;
 }
 
-HleAction CafeCoreinit::wait_event(CPUContext& cpu) {
+HleAction CafeCoreinit::wait_event(CPUContext& cpu, bool timed) {
     const uint32_t address = cpu.gpr[3];
     auto& state = event(address, cpu.pc);
     if (machine_ == nullptr) {
@@ -813,19 +896,33 @@ HleAction CafeCoreinit::wait_event(CPUContext& cpu) {
     if (mode > 1) {
         fault("invalid event mode", address, abi::kOsEventSize, cpu.pc);
     }
+    const uint64_t timeout_nanoseconds =
+        uint64_t{cpu.gpr[5]} << 32 | cpu.gpr[6];
+    const auto finish = [&cpu, timed](bool signalled) {
+        if (timed) {
+            cpu.gpr[3] = signalled;
+        }
+        return HleAction::return_to_lr;
+    };
     const uint32_t current = machine_->current_thread_address();
+    if (timed && machine_->take_wait_timeout(current)) {
+        return finish(false);
+    }
     const auto granted =
         std::find(state.granted.begin(), state.granted.end(), current);
     if (granted != state.granted.end()) {
         state.granted.erase(granted);
-        return HleAction::return_to_lr;
+        return finish(true);
     }
     if (abi::read_u32(memory_, address, abi::kEventValueOffset, cpu.pc) != 0) {
         if (mode == 1) {
             abi::write_u32(memory_, address, abi::kEventValueOffset, 0,
                            cpu.pc);
         }
-        return HleAction::return_to_lr;
+        return finish(true);
+    }
+    if (timed && timeout_nanoseconds == 0) {
+        return finish(false);
     }
     if (std::none_of(
             state.waiters.begin(), state.waiters.end(),
@@ -837,8 +934,53 @@ HleAction CafeCoreinit::wait_event(CPUContext& cpu) {
         mirror_thread_queue(address, abi::kEventQueueOffset, state.waiters,
                             cpu.pc);
     }
-    machine_->block_current(address);
+    if (timed) {
+        machine_->block_current_until(
+            address, nanoseconds_to_ticks(timeout_nanoseconds));
+    } else {
+        machine_->block_current(address);
+    }
     return HleAction::reschedule;
+}
+
+void CafeCoreinit::cancel_timed_wait(uint32_t thread, uint32_t wait_object) {
+    const auto found = events_.find(wait_object);
+    if (found == events_.end()) {
+        return;
+    }
+    auto& waiters = found->second.waiters;
+    waiters.erase(std::remove_if(waiters.begin(), waiters.end(),
+                                 [thread](const MutexWaiter& waiter) {
+                                     return waiter.thread == thread;
+                                 }),
+                  waiters.end());
+    mirror_thread_queue(wait_object, abi::kEventQueueOffset, waiters, 0);
+}
+
+HleAction CafeCoreinit::join_thread(CPUContext& cpu) {
+    const uint32_t thread = cpu.gpr[3];
+    const uint32_t exit_value_out = cpu.gpr[4];
+    if (machine_ == nullptr || !machine_->has_thread(thread)) {
+        fault("unknown Cafe thread", thread, abi::kOsThreadSize, cpu.pc);
+    }
+    if (!machine_->thread_has_ended(thread)) {
+        if ((abi::read_u8(memory_, thread, abi::kOsThreadAttrOffset,
+                          cpu.pc) &
+             abi::kOsThreadAttrDetached) != 0) {
+            cpu.gpr[3] = 0;
+            return HleAction::return_to_lr;
+        }
+        machine_->block_current(thread + abi::kOsThreadJoinQueueOffset);
+        return HleAction::reschedule;
+    }
+    if (exit_value_out != 0) {
+        memory_.write32(exit_value_out,
+                        abi::read_u32(memory_, thread,
+                                      abi::kOsThreadExitValueOffset, cpu.pc),
+                        cpu.pc);
+    }
+    cpu.gpr[3] = 1;
+    return HleAction::return_to_lr;
 }
 
 HleAction CafeCoreinit::signal_event(CPUContext& cpu, bool all) {
@@ -1227,7 +1369,7 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "coreinit", "OSBlockMove",
-        [this](CPUContext& cpu, GuestMemory& memory) {
+        [](CPUContext& cpu, GuestMemory& memory) {
             const uint32_t destination = cpu.gpr[3];
             const uint32_t source = cpu.gpr[4];
             const uint32_t count = cpu.gpr[5];
@@ -1316,6 +1458,9 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         [](CPUContext& cpu, GuestMemory& memory) {
             constexpr uint32_t setting_size = 0x54;
             constexpr char language_key[] = "cafe.language";
+            constexpr char country_key[] = "cafe.cntry_reg";
+            constexpr uint32_t language_english = 1;
+            constexpr uint32_t country_united_states = 49;
             constexpr char parental_prefix[] = "p_acct1.";
             const uint32_t count = cpu.gpr[4];
             const uint32_t settings = cpu.gpr[5];
@@ -1351,13 +1496,16 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                 const uint32_t type = memory.read32(setting + 0x44, cpu.pc);
                 const uint32_t size = memory.read32(setting + 0x4C, cpu.pc);
                 const uint32_t output = memory.read32(setting + 0x50, cpu.pc);
-                if ((!is_language || type != 3 || size < 4) &&
+                const bool is_word =
+                    is_language ||
+                    matches(setting, country_key, sizeof(country_key));
+                if ((!is_word || type != 3 || size < 4) &&
                     (!is_parental || type != 1 || size < 1)) {
                     throw GuestFault("unsupported UCReadSysConfig setting",
                                      setting, setting_size, cpu.pc,
                                      MemoryAccess::read);
                 }
-                memory.validate_range(output, is_language ? 4 : 1, cpu.pc,
+                memory.validate_range(output, is_word ? 4 : 1, cpu.pc,
                                       MemoryAccess::write);
             }
             for (uint32_t index = 0; index < count; ++index) {
@@ -1368,7 +1516,10 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                     memory.read32(setting + 0x50, cpu.pc);
                 memory.write32(setting + 0x48, 0, cpu.pc);
                 if (is_language) {
-                    memory.write32(output, 1, cpu.pc);
+                    memory.write32(output, language_english, cpu.pc);
+                } else if (matches(setting, country_key,
+                                   sizeof(country_key))) {
+                    memory.write32(output, country_united_states, cpu.pc);
                 } else {
                     memory.write8(output, 0, cpu.pc);
                 }
@@ -1403,12 +1554,6 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             cpu.gpr[3] = 1;
             return HleAction::return_to_lr;
         });
-    runtime.register_handler(
-        "coreinit", "OSReport",
-        [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
-    runtime.register_handler(
-        "coreinit", "OSVReport",
-        [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
     runtime.register_handler(
         "coreinit", "IMDisableDim",
         [this](CPUContext& cpu, GuestMemory&) {
@@ -1520,7 +1665,8 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             if (priority < 0 || priority > 31) {
                 fault("thread priority out of range", cpu.gpr[9], 4, cpu.pc);
             }
-            if (machine_->has_thread(thread)) {
+            if (machine_->has_thread(thread) &&
+                !machine_->thread_has_ended(thread)) {
                 fault("duplicate OSThread", thread, abi::kOsThreadSize,
                       cpu.pc, MemoryAccess::write);
             }
@@ -1659,76 +1805,8 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             }
             return HleAction::reschedule;
         });
-    runtime.register_handler(
-        "coreinit", "OSCreateAlarm",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t alarm = cpu.gpr[3];
-            validate_range(alarm, abi::kOsAlarmSize, cpu.pc,
-                           MemoryAccess::write);
-            for (uint32_t offset = 0; offset < abi::kOsAlarmSize;
-                 offset += 4) {
-                abi::write_u32(memory_, alarm, offset, 0, cpu.pc);
-            }
-            abi::write_u32(memory_, alarm, abi::kAlarmTagOffset,
-                           abi::kOsAlarmTag, cpu.pc);
-            abi::write_u32(
-                memory_, alarm,
-                abi::kAlarmThreadQueueOffset +
-                    abi::kThreadQueueParentOffset,
-                alarm, cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetAlarmUserData",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t alarm = cpu.gpr[3];
-            validate_range(alarm, abi::kOsAlarmSize, cpu.pc,
-                           MemoryAccess::read);
-            validate_range(alarm + abi::kAlarmUserDataOffset, 4, cpu.pc,
-                           MemoryAccess::write);
-            if (abi::read_u32(memory_, alarm, abi::kAlarmTagOffset,
-                              cpu.pc) != abi::kOsAlarmTag) {
-                fault("invalid alarm", alarm, abi::kOsAlarmSize, cpu.pc,
-                      MemoryAccess::read);
-            }
-            abi::write_u32(memory_, alarm, abi::kAlarmUserDataOffset,
-                           cpu.gpr[4], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetPeriodicAlarm",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t alarm = cpu.gpr[3];
-            validate_range(alarm, abi::kOsAlarmSize, cpu.pc,
-                           MemoryAccess::read);
-            validate_range(alarm, abi::kOsAlarmSize, cpu.pc,
-                           MemoryAccess::write);
-            if (abi::read_u32(memory_, alarm, abi::kAlarmTagOffset,
-                              cpu.pc) != abi::kOsAlarmTag) {
-                fault("invalid alarm", alarm, abi::kOsAlarmSize, cpu.pc,
-                      MemoryAccess::read);
-            }
-            uint64_t start = static_cast<uint64_t>(cpu.gpr[5]) << 32 |
-                             cpu.gpr[6];
-            const uint64_t interval =
-                static_cast<uint64_t>(cpu.gpr[7]) << 32 | cpu.gpr[8];
-            if (start == 0) {
-                start = (machine_ == nullptr ? ticks_
-                                             : machine_->current_time_ticks()) +
-                        interval;
-            }
-            abi::write_u32(memory_, alarm, abi::kAlarmCallbackOffset,
-                           cpu.gpr[9], cpu.pc);
-            abi::write_u64(memory_, alarm, abi::kAlarmNextFireOffset, start,
-                           cpu.pc);
-            abi::write_u64(memory_, alarm, abi::kAlarmPeriodOffset, interval,
-                           cpu.pc);
-            abi::write_u32(memory_, alarm, abi::kAlarmStateOffset, 1, cpu.pc);
-            abi::write_u32(memory_, alarm, abi::kAlarmContextOffset, 0,
-                           cpu.pc);
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
+    register_alarm_handlers(runtime);
+    register_process_handlers(runtime);
     runtime.register_handler(
         "coreinit", "OSYieldThread",
         [this](CPUContext& cpu, GuestMemory&) {
@@ -1782,6 +1860,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
+        "coreinit", "OSGetMainCoreId",
+        [](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] = kMainCoreId;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
         "coreinit", "OSGetCurrentThread",
         [this](CPUContext& cpu, GuestMemory&) {
             if (machine_ == nullptr) {
@@ -1810,6 +1894,27 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                 return HleAction::return_to_lr;
             });
     }
+    runtime.register_handler(
+        "coreinit", "OSTicksToCalendarTime",
+        [this](CPUContext& cpu, GuestMemory&) {
+            const uint32_t out = cpu.gpr[5];
+            validate_range(out, kCalendarTimeSize, cpu.pc,
+                           MemoryAccess::write);
+            const CalendarTime time = ticks_to_calendar(static_cast<int64_t>(
+                static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]));
+            const int32_t fields[] = {
+                time.second,      time.minute,      time.hour,
+                time.day_of_month, time.month,      time.year,
+                time.day_of_week, time.day_of_year, time.millisecond,
+                time.microsecond};
+            uint32_t offset = 0;
+            for (const int32_t field : fields) {
+                abi::write_u32(memory_, out, offset,
+                               static_cast<uint32_t>(field), cpu.pc);
+                offset += 4;
+            }
+            return HleAction::return_to_lr;
+        });
     runtime.register_handler(
         "coreinit", "OSGetTick",
         [this](CPUContext& cpu, GuestMemory&) {
@@ -1963,8 +2068,16 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSWaitEvent",
         [this](CPUContext& cpu, GuestMemory&) {
-            return wait_event(cpu);
+            return wait_event(cpu, false);
         });
+    runtime.register_handler(
+        "coreinit", "OSWaitEventWithTimeout",
+        [this](CPUContext& cpu, GuestMemory&) {
+            return wait_event(cpu, true);
+        });
+    runtime.register_handler(
+        "coreinit", "OSJoinThread",
+        [this](CPUContext& cpu, GuestMemory&) { return join_thread(cpu); });
     runtime.register_handler(
         "coreinit", "OSInitMutex",
         [this](CPUContext& cpu, GuestMemory&) {
@@ -2101,6 +2214,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "coreinit", "OSIsDebuggerInitialized",
+        [](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] = 0;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "coreinit", "OSIsDebuggerPresent",
         [](CPUContext& cpu, GuestMemory&) {
             cpu.gpr[3] = 0;
             return HleAction::return_to_lr;
@@ -2308,7 +2427,7 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "coreinit", "memset",
-        [this](CPUContext& cpu, GuestMemory& memory) {
+        [](CPUContext& cpu, GuestMemory& memory) {
             const uint32_t destination = cpu.gpr[3];
             const uint8_t value = static_cast<uint8_t>(cpu.gpr[4]);
             const uint32_t count = cpu.gpr[5];

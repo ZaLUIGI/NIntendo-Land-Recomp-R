@@ -8,6 +8,11 @@
 #include <utility>
 
 namespace nwii::runtime {
+namespace {
+constexpr uint32_t kCallbackStackGap = 0x100;
+constexpr uint32_t kStackAlignment = 16;
+} // namespace
+
 
 Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
                  std::optional<std::filesystem::path> save_root,
@@ -15,12 +20,27 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
                  const std::map<uint32_t, std::string>& hle_hooks)
     : image_(image), coreinit_(image, std::move(shared_font)),
       filesystem_(image, std::move(title_root), std::move(save_root)),
-      olv_(image), cafe_runtime_(image), executor_(image) {
+      locked_cache_(image), olv_(image), cafe_runtime_(image),
+      executor_(image) {
     coreinit_.attach_machine(*this);
     cafe_runtime_.attach_machine(*this);
+    locked_cache_.attach_machine(*this);
+    serial_interface_.attach_machine(*this);
     coreinit_.register_handlers(cafe_runtime_);
     filesystem_.register_handlers(cafe_runtime_);
+    locked_cache_.register_handlers(cafe_runtime_);
     olv_.register_handlers(cafe_runtime_);
+    register_bus_.register_handlers(cafe_runtime_);
+    system_info_.register_handlers(cafe_runtime_);
+    wpad_.register_handlers(cafe_runtime_);
+    camera_.attach_machine(*this);
+    camera_.register_handlers(cafe_runtime_);
+    mic_.attach_machine(*this);
+    mic_.register_handlers(cafe_runtime_);
+    zlib_.register_handlers(cafe_runtime_);
+    kpad_settings_.register_handlers(cafe_runtime_);
+    vpad_settings_.register_handlers(cafe_runtime_);
+    driver_registry_.register_handlers(cafe_runtime_);
     cafe_runtime_.register_imports(executor_);
     for (const auto& [address, name] : hle_hooks) {
         const NativeThunk thunk = find_native_hook(name);
@@ -67,11 +87,16 @@ void Machine::add_suspended_thread(uint32_t address, CPUContext context,
     if (affinity == 0 || (affinity & ~uint8_t{7}) != 0) {
         throw std::invalid_argument("thread affinity must select a Cafe core");
     }
-    if (has_thread(address)) {
+    Thread created{std::move(context), address, priority,
+                   ThreadState::suspended, affinity, 0, 0};
+    if (!has_thread(address)) {
+        threads_.push_back(std::move(created));
+    } else if (thread_has_ended(address)) {
+        // The guest reuses the memory of a finished thread for a new one.
+        thread(address) = std::move(created);
+    } else {
         throw std::invalid_argument("duplicate Cafe thread");
     }
-    threads_.push_back({std::move(context), address, priority,
-                        ThreadState::suspended, affinity, 0, 0});
 }
 
 bool Machine::has_thread(uint32_t address) const {
@@ -232,13 +257,23 @@ void Machine::queue_callback(uint32_t function, uint32_t argument,
     }
     pending_callbacks_.push_back(
         {function, argument,
-         external || current_ == nullptr ? 0 : current_->address});
+         external || current_ == nullptr ? 0 : current_->address, false});
+}
+
+void Machine::queue_alarm_callback(uint32_t function, uint32_t alarm) {
+    if (function == 0) {
+        return;
+    }
+    queue_callback(function, alarm, true);
+    pending_callbacks_.back().alarm = true;
 }
 
 void Machine::begin_callback(Thread& candidate) {
     const auto callback = pending_callbacks_.front();
     pending_callbacks_.pop_front();
-    cafe_runtime_.prepare_audio_frame(callback.argument);
+    if (!callback.alarm) {
+        cafe_runtime_.prepare_audio_frame(callback.argument);
+    }
     if (std::getenv("NWIIU_CALLBACK_TRACE") != nullptr) {
         std::fprintf(stderr,
                      "CALLBACK begin function=%08X thread=%08X saved_pc=%08X "
@@ -251,7 +286,14 @@ void Machine::begin_callback(Thread& candidate) {
     callback_thread_address_ = candidate.address;
     candidate.cpu.pc = callback.function;
     candidate.cpu.lr = callback_return_address_;
+    // The interrupted code may be about to use its own frame, or the space
+    // just below it, so the callback gets a frame clear of both.
+    candidate.cpu.gpr[1] =
+        (candidate.cpu.gpr[1] - kCallbackStackGap) & ~(kStackAlignment - 1);
     candidate.cpu.gpr[3] = callback.argument;
+    if (callback.alarm) {
+        candidate.cpu.gpr[4] = candidate.address;
+    }
 }
 
 bool Machine::return_from_callback() {
@@ -268,14 +310,20 @@ bool Machine::return_from_callback() {
                      callback_saved_context_->gpr[1],
                      callback_saved_context_->gpr[3]);
     }
-    cafe_runtime_.capture_audio_frame(active_callback_->argument);
+    if (!active_callback_->alarm) {
+        cafe_runtime_.capture_audio_frame(active_callback_->argument);
+    }
     const uint64_t instruction_count = current_->cpu.instruction_count;
     current_->cpu = std::move(*callback_saved_context_);
     current_->cpu.instruction_count = instruction_count;
     callback_saved_context_.reset();
     active_callback_.reset();
     callback_thread_address_ = 0;
-    enqueue(*current_);
+    if (borrowed_wait_ && borrowed_wait_->thread == current_->address) {
+        restore_borrowed_wait(*current_);
+    } else {
+        enqueue(*current_);
+    }
     return true;
 }
 
@@ -319,14 +367,22 @@ ExecutionStop Machine::run(uint64_t global_instruction_budget,
     while (executed < global_instruction_budget) {
         wake_elapsed_sleepers();
         current_ = select_ready();
+        const bool alarm_callback_due = !pending_callbacks_.empty() &&
+                                        !callback_saved_context_ &&
+                                        pending_callbacks_.front().alarm;
+        if (current_ == nullptr && alarm_callback_due) {
+            current_ = borrow_waiting_thread();
+        }
         if (current_ == nullptr) {
-            if (wake_earliest_sleeper()) {
+            if (advance_to_next_deadline()) {
                 continue;
             }
             return scheduler_stop(StopCategory::deadlock,
                                   "Cafe scheduler deadlock", executed);
         }
-        if (!pending_callbacks_.empty() && !callback_saved_context_) {
+        if (alarm_callback_due) {
+            begin_callback(*current_);
+        } else if (!pending_callbacks_.empty() && !callback_saved_context_) {
             const uint32_t owner = pending_callbacks_.front().owner_thread;
             const bool owner_blocked =
                 owner == 0 || !has_thread(owner) ||
@@ -446,6 +502,7 @@ void Machine::exit_current(int32_t value) {
         static_cast<uint32_t>(value), current_->cpu.pc);
     current_->state = ThreadState::moribund;
     coreinit_.set_thread_state(current_->address, abi::kThreadMoribund);
+    wake_waiters(current_->address + abi::kOsThreadJoinQueueOffset);
 }
 
 void Machine::block_thread(uint32_t thread_address, uint32_t wait_object) {
@@ -459,6 +516,9 @@ void Machine::block_thread(uint32_t thread_address, uint32_t wait_object) {
 }
 
 void Machine::wake_thread(uint32_t thread_address) {
+    if (note_borrowed_wake(thread_address)) {
+        return;
+    }
     auto& woken = thread(thread_address);
     if (woken.state != ThreadState::waiting) {
         throw std::invalid_argument("Cafe thread is not waiting");
@@ -474,6 +534,10 @@ void Machine::wake_thread(uint32_t thread_address) {
 }
 
 void Machine::wake_waiters(uint32_t wait_object) {
+    if (borrowed_wait_ && borrowed_wait_->state == ThreadState::waiting &&
+        borrowed_wait_->wait_object == wait_object) {
+        borrowed_wait_->woken = true;
+    }
     for (auto& candidate : threads_) {
         if (candidate.state == ThreadState::waiting &&
             candidate.wait_object == wait_object) {
@@ -493,17 +557,138 @@ void Machine::sleep_current(uint64_t delta_ticks) {
     coreinit_.set_thread_state(current_->address, abi::kThreadWaiting);
 }
 
+void Machine::block_current_until(uint32_t wait_object,
+                                  uint64_t delta_ticks) {
+    if (current_ == nullptr) {
+        throw std::logic_error("no current Cafe thread");
+    }
+    current_->state = ThreadState::waiting;
+    current_->wait_object = wait_object;
+    current_->sleeping = true;
+    current_->wait_timed_out = false;
+    current_->wake_tick = current_time_ticks() + delta_ticks;
+    coreinit_.set_thread_state(current_->address, abi::kThreadWaiting);
+}
+
+bool Machine::take_wait_timeout(uint32_t thread_address) {
+    auto& waiting = thread(thread_address);
+    const bool timed_out = waiting.wait_timed_out;
+    waiting.wait_timed_out = false;
+    return timed_out;
+}
+
+bool Machine::thread_has_ended(uint32_t thread_address) const {
+    return thread(thread_address).state == ThreadState::moribund;
+}
+
+void Machine::arm_alarm(uint32_t alarm, uint64_t fire_tick, uint64_t period,
+                        uint32_t callback) {
+    disarm_alarm(alarm);
+    armed_alarms_[alarm] = {fire_tick, period, callback};
+    alarm_order_.emplace(fire_tick, alarm);
+}
+
+bool Machine::disarm_alarm(uint32_t alarm) {
+    const auto armed = armed_alarms_.find(alarm);
+    if (armed == armed_alarms_.end()) {
+        return false;
+    }
+    alarm_order_.erase({armed->second.fire_tick, alarm});
+    armed_alarms_.erase(armed);
+    return true;
+}
+
+void Machine::fire_due_alarms(uint64_t now) {
+    while (!alarm_order_.empty() && alarm_order_.begin()->first <= now) {
+        const uint32_t alarm = alarm_order_.begin()->second;
+        alarm_order_.erase(alarm_order_.begin());
+        auto& armed = armed_alarms_.at(alarm);
+        const uint32_t callback = armed.callback;
+        if (armed.period != 0) {
+            armed.fire_tick += armed.period;
+            alarm_order_.emplace(armed.fire_tick, alarm);
+            image_.memory.write64(alarm + abi::kAlarmNextFireOffset,
+                                  armed.fire_tick, 0);
+        } else {
+            armed_alarms_.erase(alarm);
+            image_.memory.write32(alarm + abi::kAlarmStateOffset, 0, 0);
+        }
+        wake_waiters(alarm);
+        queue_alarm_callback(callback, alarm);
+    }
+}
+
+bool Machine::alarm_can_wake(uint32_t alarm) const {
+    return armed_alarms_.at(alarm).callback != 0 ||
+           std::any_of(threads_.begin(), threads_.end(),
+                       [alarm](const Thread& candidate) {
+                           return candidate.state == ThreadState::waiting &&
+                                  candidate.wait_object == alarm;
+                       });
+}
+
+void Machine::wake_at_deadline(Thread& candidate) {
+    if (candidate.wait_object != 0) {
+        coreinit_.cancel_timed_wait(candidate.address, candidate.wait_object);
+        candidate.wait_timed_out = true;
+    }
+    enqueue(candidate);
+}
+
 void Machine::wake_elapsed_sleepers() {
     const uint64_t now = coreinit_.ticks();
+    fire_due_alarms(now);
     for (auto& candidate : threads_) {
         if (candidate.state == ThreadState::waiting && candidate.sleeping &&
             candidate.wake_tick <= now) {
-            enqueue(candidate);
+            wake_at_deadline(candidate);
         }
     }
 }
 
-bool Machine::wake_earliest_sleeper() {
+// Lends a waiting thread to run a callback while no thread is ready.
+Machine::Thread* Machine::borrow_waiting_thread() {
+    const auto found = std::find_if(
+        threads_.begin(), threads_.end(), [](const Thread& candidate) {
+            return candidate.state == ThreadState::waiting;
+        });
+    if (found == threads_.end()) {
+        return nullptr;
+    }
+    borrowed_wait_ = BorrowedWait{found->address, found->state,
+                                  found->wait_object, found->sleeping,
+                                  found->wake_tick, false};
+    current_core_ = 0;
+    while ((found->affinity & (1u << current_core_)) == 0) {
+        ++current_core_;
+    }
+    return &*found;
+}
+
+bool Machine::note_borrowed_wake(uint32_t thread_address) {
+    if (!borrowed_wait_ || borrowed_wait_->thread != thread_address ||
+        borrowed_wait_->state != ThreadState::waiting) {
+        return false;
+    }
+    borrowed_wait_->woken = true;
+    return true;
+}
+
+void Machine::restore_borrowed_wait(Thread& lent) {
+    const BorrowedWait saved = *borrowed_wait_;
+    borrowed_wait_.reset();
+    if (saved.woken) {
+        enqueue(lent);
+        return;
+    }
+    lent.state = saved.state;
+    lent.wait_object = saved.wait_object;
+    lent.sleeping = saved.sleeping;
+    lent.wake_tick = saved.wake_tick;
+    coreinit_.set_thread_state(lent.address, abi::kThreadWaiting);
+}
+
+bool Machine::advance_to_next_deadline() {
     Thread* earliest = nullptr;
     for (auto& candidate : threads_) {
         if (candidate.state == ThreadState::waiting && candidate.sleeping &&
@@ -512,13 +697,25 @@ bool Machine::wake_earliest_sleeper() {
             earliest = &candidate;
         }
     }
-    if (earliest == nullptr) {
+    const auto alarm = std::find_if(
+        alarm_order_.begin(), alarm_order_.end(),
+        [this](const auto& entry) { return alarm_can_wake(entry.second); });
+    if (earliest == nullptr && alarm == alarm_order_.end()) {
         return false;
     }
-    if (earliest->wake_tick > coreinit_.ticks()) {
-        coreinit_.advance_ticks(earliest->wake_tick - coreinit_.ticks());
+    uint64_t target = std::numeric_limits<uint64_t>::max();
+    if (earliest != nullptr) {
+        target = earliest->wake_tick;
     }
-    enqueue(*earliest);
+    if (alarm != alarm_order_.end()) {
+        target = std::min(target, alarm->first);
+    }
+    if (target > coreinit_.ticks()) {
+        coreinit_.advance_ticks(target - coreinit_.ticks());
+    }
+    if (earliest != nullptr && earliest->wake_tick <= coreinit_.ticks()) {
+        wake_at_deadline(*earliest);
+    }
     return true;
 }
 } // namespace nwii::runtime

@@ -504,6 +504,117 @@ void test_message_wake_runs_lower_priority_thread_on_other_core() {
         "cross-core wake runs a lower-priority blocked receiver");
 }
 
+constexpr uint32_t kSpin = 0x02000500;
+constexpr uint32_t kAlarm = 0x10002000;
+constexpr uint32_t kAlarmCallbackCount = kCallbackMarker + 8;
+
+// The callback stores its two arguments and counts its calls.
+ExecutionImage make_alarm_image() {
+    auto image = make_image();
+    map_words(image, kSpin, {0x48000000, 0x48000000, 0x48000000, 0x48000000,
+                             0x48000000, 0x48000000, 0x48000000, 0x48000000});
+    map_words(image, kCallback,
+              {0x3CA01000, 0x80C51008, 0x38C60001, 0x90C51008, 0x90651000,
+               0x90851004, 0x4E800020, 0x60000000});
+    image.memory.map(kCallbackMarker, 16, {true, true, false});
+    image.memory.map(kAlarm, abi::kOsAlarmSize, {true, true, false});
+    image.imports.emplace(
+        kCallbackExit, nwii::runtime::ImportTarget{"coreinit", "OSExitThread"});
+    image.imports.emplace(
+        kSleep, nwii::runtime::ImportTarget{"coreinit", "OSSleepTicks"});
+    return image;
+}
+
+uint32_t callback_count(const ExecutionImage& image) {
+    return image.memory.read32(kAlarmCallbackCount, 0);
+}
+
+void test_one_shot_alarm_fires_once_at_its_time() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    machine.main_context().pc = kSpin;
+    machine.arm_alarm(kAlarm, 100, 0, kCallback);
+
+    machine.run(99, 1);
+    test::require(callback_count(image) == 0,
+                  "an alarm does not fire before its time");
+    machine.run(60, 1);
+    test::require(
+        callback_count(image) == 1 &&
+            image.memory.read32(kCallbackMarker, 0) == kAlarm &&
+            image.memory.read32(kCallbackMarker + 4, 0) ==
+                machine.main_thread_address(),
+        "a one-shot alarm calls back with the alarm and the thread context");
+    test::require(image.memory.read32(kAlarm + abi::kAlarmStateOffset, 0) == 0,
+                  "a fired one-shot alarm is disarmed in the guest object");
+    machine.run(300, 1);
+    test::require(callback_count(image) == 1 &&
+                      !machine.disarm_alarm(kAlarm),
+                  "a one-shot alarm fires only once");
+}
+
+void test_periodic_alarm_fires_at_its_period() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    machine.main_context().pc = kSpin;
+    machine.arm_alarm(kAlarm, 100, 50, kCallback);
+
+    machine.run(99, 1);
+    test::require(callback_count(image) == 0,
+                  "a periodic alarm waits for its first fire time");
+    machine.run(500, 1);
+    const uint64_t next_fire =
+        image.memory.read64(kAlarm + abi::kAlarmNextFireOffset, 0);
+    const uint32_t fired = static_cast<uint32_t>((next_fire - 100) / 50);
+    test::require(fired >= 8 && callback_count(image) <= fired &&
+                      fired - callback_count(image) <= 1,
+                  "a periodic alarm fires every period and stays armed");
+    test::require(machine.disarm_alarm(kAlarm),
+                  "a periodic alarm is still armed after firing");
+}
+
+void test_cancelled_alarm_does_not_fire() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    machine.main_context().pc = kSpin;
+    machine.arm_alarm(kAlarm, 100, 0, kCallback);
+    machine.arm_alarm(kAlarm, 300, 0, kCallback);
+
+    machine.run(200, 1);
+    test::require(callback_count(image) == 0,
+                  "arming an armed alarm replaces its time");
+    test::require(machine.disarm_alarm(kAlarm) &&
+                      !machine.disarm_alarm(kAlarm),
+                  "disarming reports whether the alarm was armed");
+    machine.run(300, 1);
+    test::require(callback_count(image) == 0,
+                  "a disarmed alarm never calls back");
+}
+
+void test_alarm_fires_while_every_thread_sleeps() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    auto& sleeper = machine.main_context();
+    sleeper.pc = kSleep;
+    sleeper.lr = kReturnA;
+    sleeper.gpr[3] = 0;
+    sleeper.gpr[4] = 10000;
+    machine.arm_alarm(kAlarm, 500, 0, kCallback);
+
+    machine.run(7, 4);
+    test::require(callback_count(image) == 1 &&
+                      machine.coreinit().ticks() >= 500 &&
+                      machine.coreinit().ticks() < 10000,
+                  "time jumps to the alarm when all threads sleep");
+    test::require(image.memory.read32(kCallbackMarker + 4, 0) ==
+                      machine.main_thread_address(),
+                  "the sleeper is lent to run the callback");
+    machine.run(1, 4);
+    test::require(sleeper.pc >= kReturnA && sleeper.pc < kReturnA + 32 &&
+                      machine.coreinit().ticks() >= 10000,
+                  "the lent sleeper keeps sleeping until its own deadline");
+}
+
 void test_time_observes_current_slice_progress() {
     auto image = make_image();
     image.imports.emplace(
@@ -558,12 +669,14 @@ void test_audio_callback_runs_without_consuming_guest_thread() {
     test::require(
         stop.category == StopCategory::instruction_budget &&
             image.memory.read32(kCallbackMarker, main.pc) == 0x0101D000 &&
-            image.memory.read32(kCallbackMarker + 4, main.pc) ==
+            image.memory.read32(kCallbackMarker + 4, main.pc) <
+                callback_thread.gpr[1] - 0x80 &&
+            machine.context(callback_thread_address).gpr[1] ==
                 callback_thread.gpr[1] &&
             image.memory.read32(0x0101D000, main.pc) == 0x0101D010 &&
             image.memory.read32(0x0101D010, main.pc) == 0x0101D100 &&
             image.memory.read16(0x0101D004, main.pc) == 6 &&
-            image.memory.read16(0x0101D006, main.pc) == 144 &&
+            image.memory.read16(0x0101D006, main.pc) == 96 &&
             image.memory.read16(0x0101D008, main.pc) == 1 &&
             image.memory.read16(0x0101D00A, main.pc) == 6 &&
             main.gpr[3] == 0 &&
@@ -737,6 +850,10 @@ int main() {
     test_message_queue_send_wakes_blocked_receiver();
     test_message_wake_runs_lower_priority_thread_on_other_core();
     test_time_observes_current_slice_progress();
+    test_one_shot_alarm_fires_once_at_its_time();
+    test_periodic_alarm_fires_at_its_period();
+    test_cancelled_alarm_does_not_fire();
+    test_alarm_fires_while_every_thread_sleeps();
     test_audio_callback_runs_without_consuming_guest_thread();
     test_vsync_wait_advances_one_sixtieth_second();
     test_machine_binds_owned_filesystem_handlers();

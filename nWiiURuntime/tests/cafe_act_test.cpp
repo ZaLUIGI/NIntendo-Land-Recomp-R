@@ -17,6 +17,9 @@ constexpr uint32_t kInitialize = 0xC00046E8;
 constexpr uint32_t kGetSlotNo = 0xC0004660;
 constexpr uint32_t kGetParentalSlot = 0xC0004618;
 constexpr uint32_t kData = 0x10000000;
+constexpr uint32_t kFinalize = 0xC0004700;
+constexpr uint32_t kGetMii = 0xC0004900;
+constexpr uint32_t kTransferableId = 0xC0004704;
 
 ExecutionImage make_image() {
     ExecutionImage image;
@@ -32,6 +35,16 @@ ExecutionImage make_image() {
         kGetParentalSlot,
         nwii::runtime::ImportTarget{
             "nn_act", "GetParentalControlSlotNoEx__Q2_2nn3actFPUcUc"});
+    image.imports.emplace(
+        kFinalize,
+        nwii::runtime::ImportTarget{"nn_act", "Finalize__Q2_2nn3actFv"});
+    image.imports.emplace(
+        kGetMii, nwii::runtime::ImportTarget{
+                     "nn_act", "GetMii__Q2_2nn3actFP12FFLStoreData"});
+    image.imports.emplace(
+        kTransferableId,
+        nwii::runtime::ImportTarget{
+            "nn_act", "GetTransferableIdEx__Q2_2nn3actFPULUiUc"});
     return image;
 }
 
@@ -99,9 +112,65 @@ void test_get_parental_control_slot_writes_default_account_value() {
         "parental-control query returns the default account slot value");
 }
 
+void test_finalize_and_transferable_id() {
+    auto image = make_image();
+    image.memory.map(kData, 0x100, {true, true, false});
+    CafeRuntime cafe(image);
+    Executor executor(image);
+    cafe.register_imports(executor);
+    CPUContext cpu;
+    invoke(executor, cpu, kFinalize, "Finalize returns");
+    test::require(cpu.gpr[3] == nwii::runtime::kActResultNotInitialised,
+                  "Finalize needs a matching Initialize");
+    cpu.gpr[3] = kData;
+    cpu.gpr[4] = 0x1234;
+    cpu.gpr[5] = nwii::runtime::kActDefaultSlot;
+    invoke(executor, cpu, kTransferableId, "GetTransferableIdEx returns");
+    test::require(image.memory.read32(kData, 0) == 0x1234 &&
+                      image.memory.read32(kData + 4, 0) ==
+                          nwii::runtime::kActDefaultPersistentId,
+                  "the transferable id is written big-endian");
+
+    cpu.gpr[3] = kData;
+    cpu.gpr[4] = 0x1234;
+    cpu.gpr[5] = nwii::runtime::kActSystemSlot;
+    invoke(executor, cpu, kTransferableId, "the console has an id");
+    test::require(cpu.gpr[3] == nwii::runtime::kNnResultSuccess &&
+                      image.memory.read32(kData + 4, 0) ==
+                          nwii::runtime::kActSystemTransferableId,
+                  "the console's id differs from the account's");
+}
+
+void test_account_mii_comes_from_its_source() {
+    auto image = make_image();
+    image.memory.map(kData, 0x100, {true, true, false});
+    CafeRuntime cafe(image);
+    Executor executor(image);
+    cafe.act().set_mii_source(nullptr);
+    cafe.register_imports(executor);
+    CPUContext cpu;
+    cpu.gpr[3] = kData;
+    invoke(executor, cpu, kGetMii, "GetMii returns");
+    test::require(cpu.gpr[3] == nwii::runtime::kActResultAccountNotFound,
+                  "an account without a Mii says so");
+
+    cafe.act().set_mii_source([](std::span<uint8_t, 96> mii) {
+        mii.front() = 0x12;
+        mii.back() = 0x34;
+        return true;
+    });
+    cpu.gpr[3] = kData;
+    invoke(executor, cpu, kGetMii, "GetMii returns");
+    test::require(cpu.gpr[3] == nwii::runtime::kNnResultSuccess &&
+                      image.memory.read8(kData, 0) == 0x12 &&
+                      image.memory.read8(kData + 95, 0) == 0x34,
+                  "the Mii is copied to the guest");
+}
 } // namespace
 
 int main() {
+    test_account_mii_comes_from_its_source();
+    test_finalize_and_transferable_id();
     test_initialize_returns_success_and_counts_references();
     test_get_slot_no_returns_default_local_slot();
     test_get_parental_control_slot_writes_default_account_value();

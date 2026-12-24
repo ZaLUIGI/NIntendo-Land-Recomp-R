@@ -1,16 +1,19 @@
 #include "runtime/cafe_abi.h"
 #include "runtime/cafe_coreinit.h"
+#include "runtime/execution_image.h"
 #include "runtime/machine.h"
 #include "test_support.h"
 
 #include <array>
 #include <cstdint>
+#include <initializer_list>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string_view>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace nwii::runtime {
 struct CafeCoreinitTestAccess {
@@ -65,7 +68,7 @@ constexpr uint32_t kReturn = 0x02000000;
 constexpr uint32_t kData = 0x10000000;
 constexpr uint32_t kImportBase = 0xC0001000;
 
-constexpr std::array<std::string_view, 90> kCoreinitImports{
+constexpr std::array<std::string_view, 95> kCoreinitImports{
     "IMEnableDim",
     "IMIsDimEnabled",
     "OSEnableHomeButtonMenu",
@@ -113,6 +116,11 @@ constexpr std::array<std::string_view, 90> kCoreinitImports{
     "OSCreateAlarm",
     "OSSetAlarmUserData",
     "OSSetPeriodicAlarm",
+    "OSSetAlarm",
+    "OSCancelAlarm",
+    "OSGetAlarmUserData",
+    "OSWaitEventWithTimeout",
+    "OSJoinThread",
     "OSGetCurrentThread",
     "OSCreateThread",
     "OSExitThread",
@@ -365,11 +373,11 @@ void test_exact_import_registration() {
     auto image = make_image();
     image.imports.emplace(kImportBase,
                           nwii::runtime::ImportTarget{"coreinit",
-                                                       "OSWaitEventWithTimeout"});
+                                                       "OSWaitSemaphore"});
     Machine machine(image);
     test::require(invoke(machine, kImportBase).category ==
                       StopCategory::missing_hle,
-                  "unimplemented timed event waits stay hidden");
+                  "unimplemented semaphore waits stay hidden");
 }
 
 void test_default_heap_data_import_handlers() {
@@ -1295,6 +1303,78 @@ void test_os_create_alarm_initializes_guest_object() {
         "OSSetPeriodicAlarm decodes aligned 64-bit arguments and arms alarm");
 }
 
+void test_os_get_main_core_id_is_core_one() {
+    auto image = make_image();
+    image.imports.emplace(
+        kImportBase,
+        nwii::runtime::ImportTarget{"coreinit", "OSGetMainCoreId"});
+    Machine machine(image);
+    machine.main_context().gpr[3] = 0x1234;
+
+    const auto stop = invoke(machine, kImportBase);
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      machine.main_context().gpr[3] == 1,
+                  "OSGetMainCoreId returns the Cafe main core");
+}
+
+void test_os_ticks_to_calendar_time() {
+    constexpr uint64_t timer_clock = 248625000 / 4;
+    constexpr uint64_t second = timer_clock;
+    constexpr uint64_t day = 86400 * second;
+    auto image = make_image();
+    image.memory.map(kData, 0x100, {true, true, false});
+    image.imports.emplace(
+        kImportBase,
+        nwii::runtime::ImportTarget{"coreinit", "OSTicksToCalendarTime"});
+    Machine machine(image);
+
+    const auto convert = [&](uint64_t ticks) {
+        const auto stop =
+            invoke(machine, kImportBase,
+                   {static_cast<uint32_t>(ticks >> 32),
+                    static_cast<uint32_t>(ticks), kData});
+        test::require(stop.category == StopCategory::instruction_budget,
+                      "OSTicksToCalendarTime returns to the caller");
+        std::array<int32_t, 10> fields{};
+        for (size_t index = 0; index < fields.size(); ++index) {
+            fields[index] = static_cast<int32_t>(image.memory.read32(
+                kData + static_cast<uint32_t>(index) * 4, 0));
+        }
+        return fields;
+    };
+    using Fields = std::array<int32_t, 10>;
+
+    test::require(convert(0) == Fields{0, 0, 0, 1, 0, 2000, 6, 0, 0, 0},
+                  "tick zero is 2000-01-01 00:00:00, a Saturday");
+    test::require(convert(59 * day + 45296 * second +
+                          (789123 * second + 999999) / 1000000) ==
+                      Fields{56, 34, 12, 29, 1, 2000, 2, 59, 789, 123},
+                  "leap day with time of day and sub-second fields");
+    test::require(convert(60 * day) == Fields{0, 0, 0, 1, 2, 2000, 3, 60, 0, 0},
+                  "day after the leap day is the first of March");
+    test::require(convert(366 * day + 3 * second) ==
+                      Fields{3, 0, 0, 1, 0, 2001, 1, 0, 0, 0},
+                  "year rolls over after a leap year");
+    test::require(convert(~uint64_t{0}) ==
+                      Fields{59, 59, 23, 31, 11, 1999, 5, 364, 999, 999},
+                  "one tick before the epoch is the last instant of 1999");
+    test::require(convert(8825 * day) ==
+                      Fields{0, 0, 0, 29, 1, 2024, 4, 59, 0, 0},
+                  "a later leap day lands on the right weekday");
+
+    auto short_image = make_image();
+    short_image.memory.map(kData, 0x20, {true, true, false});
+    short_image.imports.emplace(
+        kImportBase,
+        nwii::runtime::ImportTarget{"coreinit", "OSTicksToCalendarTime"});
+    Machine short_machine(short_image);
+    test::require(
+        invoke(short_machine, kImportBase, {0, 0, kData}).category ==
+                StopCategory::guest_fault &&
+            short_image.memory.read32(kData, 0) == 0,
+        "an output structure that does not fit faults before any write");
+}
+
 void test_os_get_core_id_returns_emulated_main_core() {
     auto image = make_image();
     image.imports.emplace(
@@ -2094,6 +2174,354 @@ void test_os_create_thread_abi_and_atomic_validation() {
         "out-of-range App priority faults without creating the thread");
 }
 
+// A guest program that imports the thread functions but not OSExitThread.
+ExecutionImage make_program_without_exit_import() {
+    constexpr uint32_t kProgramBase = 0x02000000;
+    constexpr uint32_t kProgramSize = 0x120;
+    std::vector<uint8_t> text(kProgramSize);
+    for (uint32_t offset = 0; offset < kProgramSize; offset += 4) {
+        const uint32_t word = offset == 0x100 ? 0x4E800020 : 0x60000000;
+        for (uint32_t byte = 0; byte < 4; ++byte) {
+            text[offset + byte] = static_cast<uint8_t>(word >> (24 - 8 * byte));
+        }
+    }
+    nwiiu::analyzer::RpxImage rpx;
+    rpx.entry_point = kProgramBase;
+    rpx.sections.push_back({0, ".text", nwiiu::analyzer::kShtProgbits,
+                            nwiiu::analyzer::kShfAlloc |
+                                nwiiu::analyzer::kShfExec,
+                            kProgramBase, kProgramSize, kProgramSize, 0, 0, 4,
+                            0, text});
+    nwiiu::analyzer::RpxFileInfo info;
+    info.sda_base = 0x104E22E0;
+    info.sda2_base = 0x10080000;
+    info.core_stack_size = 0x1000;
+    rpx.file_info = info;
+    rpx.symbols.push_back({});
+    rpx.symbols.push_back({1, "OSCreateThread", kImportBase, 4, 0x12, 0, 0});
+    rpx.symbols.push_back({2, "OSResumeThread", kImportBase + 4, 4, 0x12, 0, 0});
+    rpx.imports.push_back({"coreinit", {0, 1, 2}, {}});
+    return nwii::runtime::make_execution_image(rpx);
+}
+
+void test_returning_entry_function_ends_thread_without_exit_import() {
+    constexpr uint32_t create = kImportBase;
+    constexpr uint32_t resume = kImportBase + 4;
+    constexpr uint32_t thread = 0x3BC35DF0;
+    constexpr uint32_t stack = 0x3BC35DE0;
+    constexpr uint32_t entry = 0x02000100;
+    auto image = make_program_without_exit_import();
+    Machine machine(image);
+
+    invoke(machine, create, {thread, entry, 0x1234, kData, stack, 0x8000, 0, 2});
+    invoke(machine, resume, {thread});
+    machine.run(4, 1);
+    test::require(
+        image.memory.read8(thread + abi::kOsThreadStateOffset, 0) ==
+                abi::kThreadMoribund &&
+            image.memory.read32(thread + abi::kOsThreadExitValueOffset, 0) ==
+                0x1234,
+        "a returning entry function ends its thread with the returned value");
+}
+
+constexpr uint32_t kCallbackCode = 0x02000400;
+constexpr uint32_t kSpinCode = 0x02000500;
+constexpr uint32_t kCallbackSlots = 0x10001000;
+constexpr uint32_t kCallbackCalls = kCallbackSlots + 8;
+constexpr uint32_t kAlarmObject = 0x10002000;
+
+void map_code(ExecutionImage& image, uint32_t address,
+              std::initializer_list<uint32_t> words) {
+    std::vector<uint8_t> bytes;
+    for (const uint32_t word : words) {
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            bytes.push_back(static_cast<uint8_t>(word >> shift));
+        }
+    }
+    image.memory.map(address, static_cast<uint32_t>(bytes.size()),
+                     {true, false, true}, bytes);
+}
+
+// The callback stores its two arguments and counts its calls.
+ExecutionImage make_alarm_image() {
+    auto image = make_image();
+    map_code(image, kSpinCode, {0x48000000});
+    map_code(image, kCallbackCode,
+             {0x3CA01000, 0x80C51008, 0x38C60001, 0x90C51008, 0x90651000,
+              0x90851004, 0x4E800020});
+    image.memory.map(kCallbackSlots, 16, {true, true, false});
+    image.memory.map(kAlarmObject, abi::kOsAlarmSize, {true, true, false});
+    const std::array names{"OSCreateAlarm", "OSSetAlarm", "OSSetPeriodicAlarm",
+                           "OSCancelAlarm", "OSGetAlarmUserData",
+                           "OSSetAlarmUserData", "OSExitThread"};
+    for (size_t index = 0; index < names.size(); ++index) {
+        image.imports.emplace(
+            kImportBase + static_cast<uint32_t>(index) * 4,
+            nwii::runtime::ImportTarget{"coreinit", names[index]});
+    }
+    return image;
+}
+
+constexpr uint32_t kCreateAlarm = kImportBase;
+constexpr uint32_t kSetAlarm = kImportBase + 4;
+constexpr uint32_t kSetPeriodic = kImportBase + 8;
+constexpr uint32_t kCancelAlarm = kImportBase + 12;
+constexpr uint32_t kGetUserData = kImportBase + 16;
+constexpr uint32_t kSetUserData = kImportBase + 20;
+
+void spin(Machine& machine, uint64_t instructions) {
+    machine.main_context().pc = kSpinCode;
+    machine.run(instructions, 1);
+}
+
+void test_os_set_alarm_fires_once_with_callback_arguments() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    invoke(machine, kCreateAlarm, {kAlarmObject});
+    invoke(machine, kSetAlarm, {kAlarmObject, 0, 0, 100, kCallbackCode});
+    test::require(
+        machine.main_context().gpr[3] == 1 &&
+            image.memory.read32(kAlarmObject + abi::kAlarmCallbackOffset, 0) ==
+                kCallbackCode &&
+            image.memory.read64(kAlarmObject + abi::kAlarmPeriodOffset, 0) ==
+                0 &&
+            image.memory.read32(kAlarmObject + abi::kAlarmStateOffset, 0) == 1,
+        "OSSetAlarm arms a one-shot alarm in the guest object");
+
+    spin(machine, 90);
+    test::require(image.memory.read32(kCallbackCalls, 0) == 0,
+                  "OSSetAlarm does not call back before its delay");
+    spin(machine, 60);
+    test::require(
+        image.memory.read32(kCallbackCalls, 0) == 1 &&
+            image.memory.read32(kCallbackSlots, 0) == kAlarmObject &&
+            image.memory.read32(kCallbackSlots + 4, 0) ==
+                machine.main_thread_address(),
+        "the callback gets the alarm and the thread it runs on");
+    spin(machine, 200);
+    test::require(image.memory.read32(kCallbackCalls, 0) == 1,
+                  "a one-shot alarm calls back once");
+}
+
+void test_os_set_periodic_alarm_keeps_calling_back() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    invoke(machine, kCreateAlarm, {kAlarmObject});
+    invoke(machine, kSetPeriodic,
+           {kAlarmObject, 0, 0, 100, 0, 50, kCallbackCode});
+    spin(machine, 400);
+    const uint32_t calls = image.memory.read32(kCallbackCalls, 0);
+    test::require(calls >= 5 && image.memory.read32(kAlarmObject +
+                                                    abi::kAlarmStateOffset,
+                                                    0) == 1,
+                  "OSSetPeriodicAlarm calls back every period");
+}
+
+void test_os_cancel_alarm_stops_callback_and_reports_state() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    invoke(machine, kCreateAlarm, {kAlarmObject});
+    invoke(machine, kSetAlarm, {kAlarmObject, 0, 0, 100, kCallbackCode});
+    invoke(machine, kCancelAlarm, {kAlarmObject});
+    test::require(machine.main_context().gpr[3] == 1 &&
+                      image.memory.read32(
+                          kAlarmObject + abi::kAlarmStateOffset, 0) == 0,
+                  "OSCancelAlarm reports that the alarm was armed");
+    invoke(machine, kCancelAlarm, {kAlarmObject});
+    test::require(machine.main_context().gpr[3] == 0,
+                  "OSCancelAlarm reports an alarm that was not armed");
+    spin(machine, 300);
+    test::require(image.memory.read32(kCallbackCalls, 0) == 0,
+                  "a cancelled alarm never calls back");
+}
+
+void test_cancel_and_fire_wake_threads_waiting_on_the_alarm() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    invoke(machine, kCreateAlarm, {kAlarmObject});
+    CPUContext waiter;
+    waiter.pc = kSpinCode;
+    const uint32_t waiter_thread = machine.add_thread(waiter, 17);
+    machine.block_thread(waiter_thread, kAlarmObject);
+    invoke(machine, kSetAlarm, {kAlarmObject, 0, 0, 100, 0});
+    invoke(machine, kCancelAlarm, {kAlarmObject});
+    test::require(
+        image.memory.read8(waiter_thread + abi::kOsThreadStateOffset, 0) ==
+            abi::kThreadReady,
+        "OSCancelAlarm wakes the threads waiting on the alarm");
+
+    machine.block_thread(waiter_thread, kAlarmObject);
+    invoke(machine, kSetAlarm, {kAlarmObject, 0, 0, 5, 0});
+    spin(machine, 20);
+    test::require(
+        image.memory.read8(waiter_thread + abi::kOsThreadStateOffset, 0) !=
+            abi::kThreadWaiting,
+        "a firing alarm wakes the threads waiting on it");
+}
+
+void test_os_alarm_user_data_round_trip() {
+    auto image = make_alarm_image();
+    Machine machine(image);
+    invoke(machine, kCreateAlarm, {kAlarmObject});
+    invoke(machine, kSetUserData, {kAlarmObject, 0xCAFE0001});
+    invoke(machine, kGetUserData, {kAlarmObject});
+    test::require(machine.main_context().gpr[3] == 0xCAFE0001,
+                  "OSGetAlarmUserData returns what OSSetAlarmUserData stored");
+}
+
+constexpr uint32_t kEventNs = 1000000;
+
+void test_timed_event_wait_times_out_and_leaves_the_queue() {
+    constexpr uint32_t init = kImportBase;
+    constexpr uint32_t wait = kImportBase + 4;
+    constexpr uint32_t signal = kImportBase + 8;
+    auto image = make_image();
+    image.memory.map(kData, abi::kOsEventSize, {true, true, false});
+    image.imports.emplace(
+        init, nwii::runtime::ImportTarget{"coreinit", "OSInitEvent"});
+    image.imports.emplace(
+        wait,
+        nwii::runtime::ImportTarget{"coreinit", "OSWaitEventWithTimeout"});
+    image.imports.emplace(
+        signal, nwii::runtime::ImportTarget{"coreinit", "OSSignalEvent"});
+    Machine machine(image);
+    invoke(machine, init, {kData, 0, 1});
+
+    invoke(machine, wait, {kData, 0, 0, kEventNs});
+    test::require(machine.main_context().gpr[3] == 0 &&
+                      machine.coreinit().ticks() >= 62156 &&
+                      image.memory.read32(kData + abi::kEventQueueOffset, 0) ==
+                          0,
+                  "a timed wait returns FALSE at its deadline");
+
+    invoke(machine, signal, {kData});
+    test::require(image.memory.read32(kData + abi::kEventValueOffset, 0) == 1,
+                  "a timed-out thread is not woken by a later signal");
+}
+
+void test_timed_event_wait_returns_true_when_signalled() {
+    constexpr uint32_t init = kImportBase;
+    constexpr uint32_t wait = kImportBase + 4;
+    constexpr uint32_t signal = kImportBase + 8;
+    auto image = make_image();
+    image.memory.map(kData, abi::kOsEventSize, {true, true, false});
+    image.imports.emplace(
+        init, nwii::runtime::ImportTarget{"coreinit", "OSInitEvent"});
+    image.imports.emplace(
+        wait,
+        nwii::runtime::ImportTarget{"coreinit", "OSWaitEventWithTimeout"});
+    image.imports.emplace(
+        signal, nwii::runtime::ImportTarget{"coreinit", "OSSignalEvent"});
+    Machine machine(image);
+    invoke(machine, init, {kData, 0, 1});
+
+    CPUContext peer;
+    peer.pc = signal;
+    peer.lr = kReturn;
+    peer.gpr[3] = kData;
+    const uint32_t peer_thread = machine.add_thread(peer, 17);
+    machine.set_thread_affinity(peer_thread, 1);
+    invoke(machine, wait, {kData, 0, 0, 100 * kEventNs});
+    machine.run(2, 1);
+    test::require(machine.main_context().gpr[3] == 1 &&
+                      machine.coreinit().ticks() < 62156,
+                  "a timed wait signalled in time returns TRUE");
+
+    invoke(machine, wait, {kData, 0, 0, 0});
+    test::require(machine.main_context().gpr[3] == 0,
+                  "a zero timeout fails at once on an unsignalled event");
+}
+
+constexpr uint32_t kWorker = 0x3BC35DF0;
+constexpr uint32_t kWorkerStack = 0x3BC35DE0;
+constexpr uint32_t kWorkerEntry = 0x02000100;
+
+ExecutionImage make_join_image() {
+    auto image = make_image();
+    map_code(image, kWorkerEntry, {0x4E800020});
+    const std::array names{"OSCreateThread", "OSResumeThread", "OSJoinThread",
+                           "OSExitThread"};
+    for (size_t index = 0; index < names.size(); ++index) {
+        image.imports.emplace(
+            kImportBase + static_cast<uint32_t>(index) * 4,
+            nwii::runtime::ImportTarget{"coreinit", names[index]});
+    }
+    return image;
+}
+
+void test_join_returns_the_exit_value_of_an_ended_thread() {
+    constexpr uint32_t create = kImportBase;
+    constexpr uint32_t resume = kImportBase + 4;
+    constexpr uint32_t join = kImportBase + 8;
+    auto image = make_join_image();
+    image.memory.map(kData, 16, {true, true, false});
+    Machine machine(image);
+
+    invoke(machine, create,
+           {kWorker, kWorkerEntry, 0x77, 0, kWorkerStack, 0x8000, 0, 2});
+    invoke(machine, resume, {kWorker});
+    machine.run(4, 1);
+    invoke(machine, join, {kWorker, kData});
+    test::require(machine.main_context().gpr[3] == 1 &&
+                      image.memory.read32(kData, 0) == 0x77,
+                  "OSJoinThread returns the exit value of an ended thread");
+    constexpr uint32_t second_worker = 0x3BC40000;
+    image.memory.write32(kData, 0xA5A5A5A5, 0);
+    invoke(machine, create,
+           {second_worker, kWorkerEntry, 5, 0, 0x3BC50000, 0x8000, 0, 2});
+    invoke(machine, resume, {second_worker});
+    machine.run(4, 1);
+    invoke(machine, join, {second_worker, 0});
+    test::require(machine.main_context().gpr[3] == 1 &&
+                      image.memory.read32(kData, 0) == 0xA5A5A5A5,
+                  "OSJoinThread accepts a null exit value pointer");
+
+    invoke(machine, create,
+           {second_worker, kWorkerEntry, 6, 0, 0x3BC50000, 0x8000, 0, 2});
+    invoke(machine, resume, {second_worker});
+    machine.run(4, 1);
+    invoke(machine, join, {second_worker, kData});
+    test::require(image.memory.read32(kData, 0) == 6,
+                  "a finished thread's memory can hold a new thread");
+}
+
+void test_join_waits_for_a_running_thread() {
+    constexpr uint32_t create = kImportBase;
+    constexpr uint32_t resume = kImportBase + 4;
+    constexpr uint32_t join = kImportBase + 8;
+    auto image = make_join_image();
+    image.memory.map(kData, 16, {true, true, false});
+    Machine machine(image);
+
+    invoke(machine, create,
+           {kWorker, kWorkerEntry, 0x4321, 0, kWorkerStack, 0x8000, 20, 2});
+    invoke(machine, resume, {kWorker});
+    invoke(machine, join, {kWorker, kData});
+    test::require(
+        image.memory.read8(machine.main_thread_address() +
+                               abi::kOsThreadStateOffset,
+                           0) == abi::kThreadWaiting,
+        "OSJoinThread waits while the target still runs");
+    machine.run(6, 1);
+    test::require(machine.main_context().gpr[3] == 1 &&
+                      image.memory.read32(kData, 0) == 0x4321 &&
+                      image.memory.read8(kWorker + abi::kOsThreadStateOffset,
+                                         0) == abi::kThreadMoribund,
+                  "a joiner wakes with the exit value when the target ends");
+}
+
+void test_os_is_debugger_present_reports_none() {
+    auto image = make_image();
+    image.imports.emplace(
+        kImportBase,
+        nwii::runtime::ImportTarget{"coreinit", "OSIsDebuggerPresent"});
+    Machine machine(image);
+    test::require(invoke(machine, kImportBase, {1}).category ==
+                          StopCategory::instruction_budget &&
+                      machine.main_context().gpr[3] == 0,
+                  "OSIsDebuggerPresent reports no debugger");
+}
+
 void test_os_set_thread_name_preserves_guest_pointer() {
     constexpr uint32_t set_name = kImportBase;
     constexpr uint32_t name = 0x10144D94;
@@ -2452,6 +2880,8 @@ int main() {
     test_dc_flush_range_no_sync();
     test_os_create_alarm_initializes_guest_object();
     test_os_get_core_id_returns_emulated_main_core();
+    test_os_get_main_core_id_is_core_one();
+    test_os_ticks_to_calendar_time();
     test_os_init_rendezvous_clears_core_flags();
     test_os_init_thread_queue_preserves_padding();
     test_os_init_event_initializes_guest_object();
@@ -2461,10 +2891,21 @@ int main() {
     test_os_receive_message_fifo_wrap_and_atomicity();
     test_auto_reset_event_wakes_one_waiter();
     test_os_create_thread_abi_and_atomic_validation();
+    test_os_is_debugger_present_reports_none();
     test_os_set_thread_name_preserves_guest_pointer();
     test_os_set_thread_affinity_updates_scheduler_metadata();
     test_os_resume_thread_returns_counter_and_hands_off();
     test_os_try_lock_mutex_lifecycle_and_faults();
+    test_returning_entry_function_ends_thread_without_exit_import();
+    test_os_set_alarm_fires_once_with_callback_arguments();
+    test_os_set_periodic_alarm_keeps_calling_back();
+    test_os_cancel_alarm_stops_callback_and_reports_state();
+    test_cancel_and_fire_wake_threads_waiting_on_the_alarm();
+    test_os_alarm_user_data_round_trip();
+    test_timed_event_wait_times_out_and_leaves_the_queue();
+    test_timed_event_wait_returns_true_when_signalled();
+    test_join_returns_the_exit_value_of_an_ended_thread();
+    test_join_waits_for_a_running_thread();
     test_os_enable_home_button_menu_stores_flag();
     test_im_is_dim_enabled_writes_runtime_parameter();
     test_wwhd_yaz0_decompressor();

@@ -2,9 +2,36 @@
 
 #include "runtime/cafe_runtime.h"
 
+#include <array>
+
 namespace nwii::runtime {
 
+HleAction CafeAct::get_mii(CPUContext& cpu, GuestMemory& memory,
+                           uint8_t slot) {
+    std::array<uint8_t, kMiiSize> mii{};
+    if (cpu.gpr[3] == 0) {
+        cpu.gpr[3] = kActResultInvalidPointer;
+    } else if (!act_slot_occupied(slot) || mii_source_ == nullptr ||
+               !mii_source_(mii)) {
+        cpu.gpr[3] = kActResultAccountNotFound;
+    } else {
+        memory.write_bytes(cpu.gpr[3], mii, cpu.pc);
+        cpu.gpr[3] = kNnResultSuccess;
+    }
+    return HleAction::return_to_lr;
+}
+
 void CafeAct::register_handlers(CafeRuntime& runtime) {
+    runtime.register_handler(
+        "nn_act", "GetMii__Q2_2nn3actFP12FFLStoreData",
+        [this](CPUContext& cpu, GuestMemory& memory) {
+            return get_mii(cpu, memory, kActCurrentUserSlot);
+        });
+    runtime.register_handler(
+        "nn_act", "GetMiiEx__Q2_2nn3actFP12FFLStoreDataUc",
+        [this](CPUContext& cpu, GuestMemory& memory) {
+            return get_mii(cpu, memory, static_cast<uint8_t>(cpu.gpr[4]));
+        });
     // nn::Result nn::act::Initialize(void) -- Initialize__Q2_2nn3actFv.
     // Decaf nn_act_client.cpp: takes the client mutex, on the first reference
     // opens the /dev/act IPC client and its buffer allocator, increments the
@@ -27,6 +54,67 @@ void CafeAct::register_handlers(CafeRuntime& runtime) {
         "nn_act", "GetSlotNo__Q2_2nn3actFv",
         [](CPUContext& cpu, GuestMemory&) {
             cpu.gpr[3] = kActDefaultSlot;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "Finalize__Q2_2nn3actFv",
+        [this](CPUContext& cpu, GuestMemory&) {
+            if (state_.init_ref_count == 0) {
+                cpu.gpr[3] = kActResultNotInitialised;
+                return HleAction::return_to_lr;
+            }
+            --state_.init_ref_count;
+            cpu.gpr[3] = kNnResultSuccess;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "GetPersistentId__Q2_2nn3actFv",
+        [](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] = kActDefaultPersistentId;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "GetPersistentIdEx__Q2_2nn3actFUc",
+        [](CPUContext& cpu, GuestMemory&) {
+            const auto slot = static_cast<uint8_t>(cpu.gpr[3]);
+            cpu.gpr[3] =
+                act_slot_occupied(slot) ? kActDefaultPersistentId : 0;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "GetPrincipalId__Q2_2nn3actFv",
+        [](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] = kActDefaultPrincipalId;
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "IsSlotOccupied__Q2_2nn3actFUc",
+        [](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] =
+                act_slot_occupied(static_cast<uint8_t>(cpu.gpr[3]));
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "nn_act", "GetTransferableIdEx__Q2_2nn3actFPULUiUc",
+        [](CPUContext& cpu, GuestMemory& memory) {
+            const uint32_t output = cpu.gpr[3];
+            if (output == 0) {
+                cpu.gpr[3] = kActResultInvalidPointer;
+                return HleAction::return_to_lr;
+            }
+            const auto slot = static_cast<uint8_t>(cpu.gpr[5]);
+            const bool is_system = slot == kActSystemSlot;
+            if (!is_system && !act_slot_occupied(slot)) {
+                cpu.gpr[3] = kActResultAccountNotFound;
+                return HleAction::return_to_lr;
+            }
+            // Stable for one account and unique value, as callers require.
+            memory.write32(output, cpu.gpr[4], cpu.pc);
+            memory.write32(output + 4,
+                           is_system ? kActSystemTransferableId
+                                     : kActDefaultPersistentId,
+                           cpu.pc);
+            cpu.gpr[3] = kNnResultSuccess;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(

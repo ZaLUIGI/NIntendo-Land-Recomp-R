@@ -1,4 +1,7 @@
 #include "runtime/cafe_runtime.h"
+#include "runtime/cafe_nn_boss.h"
+#include "runtime/cafe_sysapp.h"
+#include "runtime/gx2_commands.h"
 #include "runtime/machine.h"
 
 #include <algorithm>
@@ -7,12 +10,16 @@
 #include <stdexcept>
 #include <utility>
 
+#ifdef NWIIU_NL_CORE
+#include "nl_hooks.h"
+#endif
+
 namespace nwii::runtime {
 namespace {
 constexpr std::array<uint32_t, 2> kAxFinalMixData{0x0101D000, 0x0101E000};
 constexpr std::array<uint16_t, 2> kAxChannels{6, 4};
 constexpr std::array<uint16_t, 2> kAxDevices{1, 2};
-constexpr uint16_t kAxSamples = 144;
+constexpr uint16_t kAxSamples = CafeRuntime::kAudioFrameSamples / 2;
 constexpr uint32_t kAxSampleStride = kAxSamples * sizeof(uint32_t);
 constexpr uint32_t kAxSamplesOffset = 0x100;
 constexpr uint32_t kAxVoiceBase = 0x01012000;
@@ -24,6 +31,11 @@ CafeRuntime::CafeRuntime(ExecutionImage& image)
     proc_ui_.register_handlers(*this);
     padscore_.register_handlers(*this);
     act_.register_handlers(*this);
+#ifdef NWIIU_NL_CORE
+    act_.set_mii_source(&core_account_mii);
+#endif
+    register_nn_boss_handlers(*this);
+    register_sysapp_handlers(*this);
     gx2_.register_handlers(*this);
     const auto init_audio = [this](CPUContext&, GuestMemory&) {
         ax_voices_.fill({});
@@ -31,6 +43,9 @@ CafeRuntime::CafeRuntime(ExecutionImage& image)
     };
     register_handler("snd_core", "AXInit", init_audio);
     register_handler("snd_core", "AXInitProfile", init_audio);
+    register_handler(
+        "snd_core", "AXPrepareEfxData",
+        [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
     register_handler(
         "snd_core", "AXQuit",
         [this](CPUContext&, GuestMemory&) {
@@ -175,8 +190,13 @@ CafeRuntime::CafeRuntime(ExecutionImage& image)
         [this](CPUContext& cpu, GuestMemory& memory) {
             auto& voice = ax_voice(cpu.gpr[3]);
             if (cpu.gpr[4] == 0 && cpu.gpr[5] == 0 && cpu.gpr[6] != 0) {
-                voice.mix[0] = memory.read16(cpu.gpr[6], cpu.pc);
-                voice.mix[1] = memory.read16(cpu.gpr[6] + 0x10, cpu.pc);
+                // Each channel has four buses; the main one comes first.
+                for (uint32_t side = 0; side < voice.mix.size(); ++side) {
+                    const uint32_t main_bus = cpu.gpr[6] + side * 0x10;
+                    voice.mix[side] = memory.read16(main_bus, cpu.pc);
+                    voice.mix_delta[side] = static_cast<int16_t>(
+                        memory.read16(main_bus + 2, cpu.pc));
+                }
             }
             cpu.gpr[3] = 0;
             return HleAction::return_to_lr;
@@ -388,44 +408,19 @@ CafeRuntime::CafeRuntime(ExecutionImage& image)
     register_handler(
         "vpad", "VPADRead",
         [this](CPUContext& cpu, GuestMemory& memory) {
-            constexpr uint32_t kVpadStatusSize = 0xAC;
             uint32_t samples = 0;
             uint32_t error = 0xFFFFFFFF;
             if (cpu.gpr[5] != 0) {
+                error = 0xFFFFFFFE;
                 if (cpu.gpr[3] < 2) {
                     memory.validate_range(cpu.gpr[4], kVpadStatusSize, cpu.pc,
                                           MemoryAccess::write);
-                    for (uint32_t offset = 0; offset < kVpadStatusSize;
-                         ++offset) {
-                        memory.write8(cpu.gpr[4] + offset, 0, cpu.pc);
-                    }
-                    if (cpu.gpr[3] == 0 && vpad_connected_) {
-                        memory.write32(cpu.gpr[4], vpad_buttons_, cpu.pc);
-                        memory.write32(cpu.gpr[4] + 4,
-                                       vpad_buttons_ & ~vpad_last_buttons_,
-                                       cpu.pc);
-                        memory.write32(cpu.gpr[4] + 8,
-                                       vpad_last_buttons_ & ~vpad_buttons_,
-                                       cpu.pc);
-                        memory.write32(cpu.gpr[4] + 0x10, vpad_buttons_, cpu.pc);
-                        memory.write32(cpu.gpr[4] + 0x14,
-                                       vpad_buttons_ & ~vpad_last_buttons_,
-                                       cpu.pc);
-                        memory.write32(cpu.gpr[4] + 0x18,
-                                       vpad_last_buttons_ & ~vpad_buttons_,
-                                       cpu.pc);
-                        memory.write16(cpu.gpr[4] + 0x58, 3, cpu.pc);
-                        memory.write16(cpu.gpr[4] + 0x60, 3, cpu.pc);
-                        memory.write16(cpu.gpr[4] + 0x68, 3, cpu.pc);
-                        memory.write8(cpu.gpr[4] + 0xA1, 4, cpu.pc);
-                        vpad_last_buttons_ = vpad_buttons_;
+                    std::array<uint8_t, kVpadStatusSize> status{};
+                    if (cpu.gpr[3] == 0 && read_vpad_status(status)) {
                         samples = 1;
                         error = 0;
-                    } else {
-                        error = 0xFFFFFFFE;
                     }
-                } else {
-                    error = 0xFFFFFFFE;
+                    memory.write_bytes(cpu.gpr[4], status, cpu.pc);
                 }
             }
             if (cpu.gpr[6] != 0) {
@@ -495,44 +490,34 @@ CafeRuntime::CafeRuntime(ExecutionImage& image)
             memory.write16(output + 6, validity, cpu.pc);
             return HleAction::return_to_lr;
         });
-    for (const char* symbol :
-         {"Initialize__Q2_2nn4bossFv", "Finalize__Q2_2nn4bossFv",
-          "Initialize__Q3_2nn4boss17PlayReportSettingFPvUi",
-          "Initialize__Q3_2nn4boss4TaskFPCcUi",
-          "Register__Q3_2nn4boss4TaskFRQ3_2nn4boss11TaskSetting",
-          "Set__Q3_2nn4boss17PlayReportSettingFUiT1",
-          "StartScheduling__Q3_2nn4boss4TaskFb",
-          "Unregister__Q3_2nn4boss4TaskFv"}) {
-        register_handler(
-            "nn_boss", symbol,
-            [](CPUContext& cpu, GuestMemory&) {
-                cpu.gpr[3] = 0;
-                return HleAction::return_to_lr;
-            });
+}
+
+bool CafeRuntime::read_vpad_status(
+    std::span<uint8_t, kVpadStatusSize> status) {
+    const auto word = [&status](size_t at) {
+        return uint32_t{status[at]} << 24 | uint32_t{status[at + 1]} << 16 |
+               uint32_t{status[at + 2]} << 8 | status[at + 3];
+    };
+    const auto put_word = [&status](size_t at, uint32_t value) {
+        for (size_t byte = 0; byte < 4; ++byte) {
+            status[at + byte] = static_cast<uint8_t>(value >> (24 - byte * 8));
+        }
+    };
+    if (vpad_source_) {
+        vpad_source_(status);
+    } else if (vpad_connected_) {
+        put_word(0, vpad_buttons_);
+        // Nothing touches the screen: both coordinates are unusable.
+        status[0x59] = status[0x61] = status[0x69] = 3;
+        status[0xA1] = 4;
+    } else {
+        return false;
     }
-    register_handler(
-        "nn_boss", "IsInitialized__Q2_2nn4bossFv",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    register_handler(
-        "nn_boss", "IsRegistered__Q3_2nn4boss4TaskCFv",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    for (const char* symbol :
-         {"__ct__Q3_2nn4boss17PlayReportSettingFv",
-          "__ct__Q3_2nn4boss4TaskFv",
-          "__dt__Q3_2nn4boss17PlayReportSettingFv",
-          "__dt__Q3_2nn4boss4TaskFv"}) {
-        register_handler(
-            "nn_boss", symbol,
-            [](CPUContext&, GuestMemory&) {
-                return HleAction::return_to_lr;
-            });
-    }
+    const uint32_t held = word(0);
+    put_word(4, held & ~vpad_last_buttons_);
+    put_word(8, vpad_last_buttons_ & ~held);
+    vpad_last_buttons_ = held;
+    return true;
 }
 
 CafeRuntime::AxVoice& CafeRuntime::ax_voice(uint32_t address) {
@@ -587,6 +572,20 @@ int16_t CafeRuntime::decode_audio_sample(AxVoice& voice) {
         std::clamp(decoded, int32_t{INT16_MIN}, int32_t{INT16_MAX}));
 }
 
+int16_t CafeRuntime::resample_audio_sample(AxVoice& voice) {
+    const int16_t current = decode_audio_sample(voice);
+    if (voice.fraction == 0) {
+        return current;
+    }
+    // Looking ahead on a copy follows loops and frame headers.
+    AxVoice ahead = voice;
+    if (!advance_audio_voice(ahead)) {
+        return current;
+    }
+    const int64_t step = int64_t{decode_audio_sample(ahead)} - current;
+    return static_cast<int16_t>(current + step * voice.fraction / 0x10000);
+}
+
 bool CafeRuntime::advance_audio_voice(AxVoice& voice) {
     const int16_t sample = decode_audio_sample(voice);
     voice.previous[1] = voice.previous[0];
@@ -623,13 +622,18 @@ void CafeRuntime::mix_audio_frame() {
         for (uint32_t sample_index = 0;
              sample_index < kAxSamples && voice.playing; ++sample_index) {
             const int64_t sample =
-                static_cast<int64_t>(decode_audio_sample(voice)) *
+                static_cast<int64_t>(resample_audio_sample(voice)) *
                 voice.volume / 0x8000;
             mixed[sample_index * 2] += sample * voice.mix[0] / 0x8000;
             mixed[sample_index * 2 + 1] += sample * voice.mix[1] / 0x8000;
             voice.volume = static_cast<uint16_t>(std::clamp<int32_t>(
                 static_cast<int32_t>(voice.volume) + voice.volume_delta, 0,
                 UINT16_MAX));
+            for (size_t side = 0; side < voice.mix.size(); ++side) {
+                voice.mix[side] = static_cast<uint16_t>(std::clamp<int32_t>(
+                    int32_t{voice.mix[side]} + voice.mix_delta[side], 0,
+                    UINT16_MAX));
+            }
             voice.fraction += voice.ratio;
             while (voice.fraction >= 0x10000 && voice.playing) {
                 voice.fraction -= 0x10000;
@@ -678,8 +682,10 @@ void CafeRuntime::capture_audio_frame(uint32_t data) {
                 const uint32_t address =
                     data + kAxSamplesOffset +
                     channel * kAxSampleStride + index * 4;
-                frame[index * 2 + channel] =
-                    static_cast<int16_t>(image_.memory.read32(address, 0));
+                const auto sample = static_cast<int32_t>(
+                    image_.memory.read32(address, 0));
+                frame[index * 2 + channel] = static_cast<int16_t>(
+                    std::clamp<int32_t>(sample, INT16_MIN, INT16_MAX));
             }
         }
         audio_write_ = (audio_write_ + 1) % audio_frames_.size();
@@ -711,28 +717,35 @@ bool CafeRuntime::pop_audio_frame(
     return true;
 }
 
-void CafeRuntime::service_audio_frame() {
+void CafeRuntime::queue_audio_frame() {
     if (machine_ == nullptr) {
         return;
     }
-    audio_sample_phase_ += 800;
-    while (audio_sample_phase_ >= kAxSamples) {
-        audio_sample_phase_ -= kAxSamples;
-        machine_->queue_callback(app_frame_callback_, 0, true);
-        for (size_t device = 0; device < final_mix_callbacks_.size();
-             ++device) {
-            machine_->queue_callback(final_mix_callbacks_[device],
-                                     kAxFinalMixData[device], true);
-        }
+    machine_->queue_callback(app_frame_callback_, 0, true);
+    // The TV is mixed ahead of its final mix callback; with none set, here.
+    if (final_mix_callbacks_[0] == 0) {
+        mix_audio_frame();
+        capture_audio_frame(kAxFinalMixData[0]);
+    }
+    for (size_t device = 0; device < final_mix_callbacks_.size(); ++device) {
+        machine_->queue_callback(final_mix_callbacks_[device],
+                                 kAxFinalMixData[device], true);
+    }
+}
+
+void CafeRuntime::service_audio_frame() {
+    // A video frame lasts 50/9 of these.
+    audio_phase_ += 50;
+    while (audio_phase_ >= 9) {
+        audio_phase_ -= 9;
+        queue_audio_frame();
     }
 }
 
 void CafeRuntime::register_handler(std::string module, std::string symbol,
                                    HleHandler handler) {
     const bool records_display_command =
-        module == "gx2" && symbol != "GX2BeginDisplayListEx" &&
-        symbol != "GX2GetCurrentDisplayList" &&
-        symbol != "GX2EndDisplayList";
+        module == "gx2" && is_gx2_gpu_command(symbol);
     if (records_display_command) {
         const uint32_t command =
             gx2_.register_display_list_handler(symbol, handler);

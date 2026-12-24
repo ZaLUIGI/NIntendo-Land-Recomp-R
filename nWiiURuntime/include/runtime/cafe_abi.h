@@ -21,6 +21,7 @@ constexpr uint32_t kOsSystemInfo = 0x01000DA0;
 constexpr uint32_t kOsSystemInfoSize = 0x20;
 constexpr uint32_t kBusClockSpeed = 248625000;
 constexpr uint32_t kCoreClockSpeed = 1243125000;
+constexpr uint32_t kHardwareVersion = 0x11000000;
 constexpr uint32_t kGhsIob = 0x01010000;
 constexpr uint32_t kGhsIobEntrySize = 16;
 constexpr uint32_t kGhsIobCount = 100;
@@ -57,6 +58,8 @@ constexpr uint32_t kOsThreadSuspendOffset = 0x328;
 constexpr uint32_t kOsThreadPriorityOffset = 0x32C;
 constexpr uint32_t kOsThreadBasePriorityOffset = 0x330;
 constexpr uint32_t kOsThreadQueueOffset = 0x35C;
+constexpr uint32_t kOsThreadJoinQueueOffset = 0x368;
+constexpr uint8_t kOsThreadAttrDetached = 0x8;
 constexpr uint32_t kOsThreadExitValueOffset = 0x334;
 constexpr uint32_t kOsThreadMutexOffset = 0x378;
 constexpr uint32_t kOsThreadStackStartOffset = 0x394;
@@ -136,6 +139,14 @@ constexpr uint32_t kAlarmStateOffset = 0x3C;
 constexpr uint32_t kAlarmThreadQueueOffset = 0x40;
 constexpr uint32_t kAlarmContextOffset = 0x54;
 constexpr uint32_t kOsAlarmTag = 0x614C724D;
+
+constexpr uint32_t kLockedCacheCoreCount = 3;
+constexpr uint32_t kLockedCacheBase = 0xFFC00000;
+constexpr uint32_t kLockedCacheCoreStride = 0x40000;
+constexpr uint32_t kLockedCacheSize = 0x4000;
+constexpr uint32_t kLockedCacheGranularity = 0x200;
+constexpr uint32_t kLockedCacheDmaBlockSize = 32;
+constexpr uint32_t kLockedCacheMaxDmaBlocks = 128;
 
 
 inline uint8_t read_u8(const GuestMemory& memory, uint32_t base,

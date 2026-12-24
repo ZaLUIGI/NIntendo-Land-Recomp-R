@@ -251,7 +251,7 @@ void test_exact_imports_and_end_to_end_io() {
                   "initialized client sees ready volume");
     test::require(fixture.call("FSGetCwd", {kClientA, kCmdA, kBuffer, 32,
                                             kAllErrors}) == kOk &&
-                      fixture.guest_string(kBuffer) == "/vol/content",
+                      fixture.guest_string(kBuffer) == "/vol/content/",
                   "content cwd returned");
 
     fixture.string(kPath, "/vol/content//Common/./test.bin");

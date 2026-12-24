@@ -768,6 +768,22 @@ void test_dispatch_precedence_and_native_thunks() {
                           cpu.gpr[5] == 0 && stop.instruction_count == 2,
                       "chained native yields to runtime patch exactly once");
     }
+    {
+        // addi r3,r3,1 under a hook that only counts its visits.
+        auto image = make_image({0x38630001});
+        CPUContext cpu;
+        cpu.pc = kCode;
+        Executor executor(image);
+        patch_hits = 0;
+        executor.register_patch(kCode, +[](CPUContext&, nwii::runtime::GuestMemory&) {
+            ++patch_hits;
+        });
+        const auto stop = executor.run(cpu, 1);
+        test::require(stop.category == StopCategory::instruction_budget &&
+                          patch_hits == 1 && cpu.gpr[3] == 1 &&
+                          cpu.pc == kCode + 4,
+                      "a hook that leaves pc alone runs before the code it sits on");
+    }
 
 }
 
@@ -1565,15 +1581,27 @@ void test_startup_float_forms() {
 
     cpu.fpr[4][0] = double_bits(1.0 / 3.0);
     step_word(d_form(52, 4, 1, 16), cpu, image);
-    test::require(image.memory.read32(kData + 16, 0) ==
-                      std::bit_cast<uint32_t>(static_cast<float>(1.0 / 3.0)),
-                  "stfs rounds to guest float");
+    test::require(image.memory.read32(kData + 16, 0) == 0x3EAAAAAA,
+                  "stfs keeps the top of the mantissa without rounding");
     step_word(d_form(53, 4, 1, 32), cpu, image);
-    test::require(
-        cpu.gpr[1] == kData + 32 &&
-            image.memory.read32(kData + 32, 0) ==
-                std::bit_cast<uint32_t>(static_cast<float>(1.0 / 3.0)),
-        "stfsu stores before updating base");
+    test::require(cpu.gpr[1] == kData + 32 &&
+                      image.memory.read32(kData + 32, 0) == 0x3EAAAAAA,
+                  "stfsu stores before updating base");
+    cpu.gpr[1] = kData;
+    for (const uint32_t word :
+         {uint32_t{0x000D423F}, uint32_t{0x80000001}, uint32_t{0x7FA00001},
+          uint32_t{0xFF800000}, uint32_t{0x80000000}}) {
+        image.memory.write32(kData + 48, word, 0);
+        step_word(d_form(48, 5, 1, 48), cpu, image);
+        step_word(d_form(52, 5, 1, 52), cpu, image);
+        test::require(image.memory.read32(kData + 52, 0) == word,
+                      "a word survives lfs and stfs unchanged");
+    }
+    image.memory.write32(kData + 48, 0x00000001, 0);
+    step_word(d_form(48, 5, 1, 48), cpu, image);
+    test::require(cpu.fpr[5][0] == 0x36A0000000000000 &&
+                      cpu.fpr[5][1] == 0x36A0000000000000,
+                  "lfs turns a denormal single into a normal double");
     cpu.gpr[1] = kData;
     cpu.fpr[5][0] = 0xFFF8123456789ABC;
     step_word(d_form(54, 5, 1, 24), cpu, image);
@@ -1717,11 +1745,12 @@ void test_startup_float_forms() {
 
     // Exact reached fnmsubs f18,f13,f23,f18 (0xEE4D95FC): opcode 59, XO5 30,
     // Rc 0. fD = round_single(-(fA*fC - fB)) with a single fused rounding.
-    cpu.fpr[13][0] = double_bits(1.0 + 0x1p-27);
-    cpu.fpr[23][0] = double_bits(1.0 - 0x1p-27);
-    cpu.fpr[18][0] = double_bits(1.0);
+    // fC fits in the 25 bits a single-precision multiply keeps of it.
+    cpu.fpr[13][0] = double_bits(1.0 + 0x1p-52);
+    cpu.fpr[23][0] = double_bits(1.0 + 0x1p-24);
+    cpu.fpr[18][0] = double_bits(1.0 + 0x1p-24 + 0x1p-52);
     step_word(0xEE4D95FC, cpu, image);
-    test::require(lane0(cpu, 18) == 0x1p-54,
+    test::require(lane0(cpu, 18) == -0x1p-76,
                   "traced fnmsubs fuses the multiply-subtract before rounding");
     cpu.fpr[13][0] = double_bits(1.0);
     cpu.fpr[23][0] = double_bits(0.1);
@@ -1748,6 +1777,14 @@ void test_startup_float_forms() {
     test::require(lane0(cpu, 8) ==
                       static_cast<double>(static_cast<float>(15.75)),
                   "fmuls uses FRC and single rounding");
+    {
+        CPUContext narrow = cpu;
+        narrow.fpr[6][0] = double_bits(3.0);
+        narrow.fpr[10][0] = 0x3FF0000008000000;
+        step_word(a_form(59, 8, 6, 0, 10, 25), narrow, image);
+        test::require(narrow.fpr[8][0] == 0x4008000020000000,
+                      "fmuls rounds FRC to 25 bits before multiplying");
+    }
     step_word(x_form(59, 8, 6, 7, 18), cpu, image);
     test::require(lane0(cpu, 8) ==
                       static_cast<double>(static_cast<float>(2.625)),
@@ -1797,8 +1834,25 @@ void test_startup_float_forms() {
     cpu.fpr[6][0] =
         double_bits(std::numeric_limits<double>::quiet_NaN());
     step_word(x_form(63, 11, 0, 6, 15), cpu, image);
-    test::require(cpu.fpr[11][0] == 0x80000000,
+    test::require(cpu.fpr[11][0] == 0xFFF8000080000000,
                   "fctiwz avoids undefined NaN conversion");
+    cpu.fpr[6][0] = double_bits(3.0e9);
+    step_word(x_form(63, 11, 0, 6, 15), cpu, image);
+    test::require(cpu.fpr[11][0] == 0xFFF800007FFFFFFF,
+                  "fctiwz saturates above the largest integer");
+    cpu.fpr[6][0] = double_bits(-0.25);
+    step_word(x_form(63, 11, 0, 6, 15), cpu, image);
+    test::require(cpu.fpr[11][0] == 0xFFF8000100000000,
+                  "fctiwz marks a zero that came from a negative value");
+    {
+        CPUContext compare = cpu;
+        compare.fpr[6][0] = double_bits(-1.0);
+        compare.fpr[7][0] = double_bits(2.0);
+        compare.fpscr = 0x00002004;
+        step_word(x_form(63, 8, 6, 7, 0), compare, image);
+        test::require(compare.cr[2] == 0x8 && compare.fpscr == 0x00008004,
+                      "fcmpu records its result in FPSCR");
+    }
     cpu.fpr[6][0] = 0x7FF8123456789ABC;
     step_word(x_form(63, 12, 0, 6, 72), cpu, image);
     test::require(cpu.fpr[12][0] == 0x7FF8123456789ABC,
@@ -1835,6 +1889,11 @@ void test_startup_float_forms() {
     test::require(lane0(cpu, 10) == -2.0 &&
                       std::bit_cast<double>(cpu.fpr[10][1]) == 3.0,
                   "ps_neg toggles the sign bit of both paired-single lanes");
+
+    cpu.fpr[12] = {0x1111111111111111, 0x2222222222222222};
+    step_word(x_form(4, 11, 0, 12, 72), cpu, image); // ps_mr f11,f12
+    test::require(cpu.fpr[11] == cpu.fpr[12],
+                  "ps_mr copies both raw lanes");
 
     cpu.fpr[7] = {double_bits(2.0), double_bits(-3.0)};
     cpu.fpr[22] = {double_bits(1.5), double_bits(99.0)};
@@ -1877,15 +1936,24 @@ void test_startup_float_forms() {
                       std::bit_cast<double>(cpu.fpr[11][1]) == -4.5,
                   "ps_sub subtracts paired-single lanes independently");
 
-    cpu.fpr[0] = {double_bits(1.0 + 0x1p-27), double_bits(1.0 + 0x1p-27)};
-    cpu.fpr[3] = {double_bits(1.0 - 0x1p-27), double_bits(1.0 - 0x1p-27)};
-    cpu.fpr[4] = {double_bits(1.0), double_bits(1.0)};
+    cpu.fpr[12] = {double_bits(9.0), double_bits(-3.0)};
+    cpu.fpr[13] = {double_bits(2.0), double_bits(1.5)};
+    step_word(0x11AC6824, cpu, image); // ps_div f13,f12,f13
+    test::require(lane0(cpu, 13) == 4.5 &&
+                      std::bit_cast<double>(cpu.fpr[13][1]) == -2.0,
+                  "ps_div divides paired-single lanes independently");
+
+    cpu.fpr[0] = {double_bits(1.0 + 0x1p-52), double_bits(1.0 + 0x1p-52)};
+    cpu.fpr[3] = {double_bits(1.0 + 0x1p-24), double_bits(1.0 + 0x1p-24)};
+    cpu.fpr[4] = {double_bits(1.0 + 0x1p-24 + 0x1p-52),
+                  double_bits(1.0 + 0x1p-24 + 0x1p-52)};
     step_word(0x10A020F8, cpu, image); // ps_msub f5,f0,f3,f4 (frA=0,frC=3,frB=4)
-    // Fused fA*fC-fB is exactly -2^-54; an unfused double multiply rounds
-    // fA*fC to 1.0 and flushes the difference to zero, so this fails if fma is
-    // replaced by a plain multiply-then-subtract.
-    test::require(lane0(cpu, 5) == -0x1p-54 &&
-                      std::bit_cast<double>(cpu.fpr[5][1]) == -0x1p-54,
+    // Fused fA*fC-fB is exactly 2^-76; an unfused double multiply rounds
+    // that tail off the product and leaves zero, so this fails if fma is
+    // replaced by a plain multiply-then-subtract. fC fits in the 25 bits a
+    // single-precision multiply keeps of it.
+    test::require(lane0(cpu, 5) == 0x1p-76 &&
+                      std::bit_cast<double>(cpu.fpr[5][1]) == 0x1p-76,
                   "ps_msub fuses each lane before single rounding");
 
     cpu.fpr[1][0] = double_bits(4.0);
@@ -2020,6 +2088,8 @@ void test_startup_control_and_faults() {
         x_form(4, 10, 5, 10, 40),         // ps_neg nonzero FRA reserved
         a_form(4, 5, 0, 4, 3, 21),        // ps_add nonzero FRC reserved
         a_form(4, 5, 0, 4, 3, 20),        // ps_sub nonzero FRC reserved
+        a_form(4, 5, 0, 4, 3, 18),        // ps_div nonzero FRC reserved
+        x_form(4, 10, 5, 10, 72),         // ps_mr nonzero FRA reserved
     };
     for (const uint32_t reserved : reserved_encodings) {
         auto image = make_image({reserved});

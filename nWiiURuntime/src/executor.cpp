@@ -169,6 +169,7 @@ void Executor::step(CPUContext& cpu) {
                 unsupported(pc, "reserved paired-single FRB field");
             }
             break;
+        case 18: // ps_div
         case 20: // ps_sub
         case 21: // ps_add
             if (instruction.frc() != 0) {
@@ -194,7 +195,7 @@ void Executor::step(CPUContext& cpu) {
                 if ((instruction.rt() & 3) != 0) {
                     unsupported(pc, "reserved paired-single compare bits");
                 }
-            } else if (xo == 40) { // ps_neg
+            } else if (xo == 40 || xo == 72) { // ps_neg, ps_mr
                 if (instruction.ra() != 0) {
                     unsupported(pc, "reserved paired-single FRA field");
                 }
@@ -517,6 +518,8 @@ void Executor::step(CPUContext& cpu) {
                             instruction.rb());
         } else if (xo == 40) {
             ppc::ps_neg(cpu, instruction.rt(), instruction.rb());
+        } else if (xo == 72) {
+            ppc::ps_mr(cpu, instruction.rt(), instruction.rb());
         } else if (xo == 32) {
             ppc::ps_cmpo0(cpu, instruction.bf(), instruction.ra(),
                           instruction.rb());
@@ -548,6 +551,9 @@ void Executor::step(CPUContext& cpu) {
                         instruction.rb());
         } else if (instruction.xo5() == 20) {
             ppc::ps_sub(cpu, instruction.rt(), instruction.ra(),
+                        instruction.rb());
+        } else if (instruction.xo5() == 18) {
+            ppc::ps_div(cpu, instruction.rt(), instruction.ra(),
                         instruction.rb());
         } else if (instruction.xo5() == 28) {
             ppc::ps_msub(cpu, instruction.rt(), instruction.ra(),
@@ -1119,25 +1125,9 @@ ExecutionSlice Executor::run_slice(
 ExecutionSlice Executor::run_slice(
     CPUContext& cpu, uint64_t absolute_instruction_endpoint,
     uint32_t active_thread) {
-    static std::unordered_map<uint32_t, uint64_t> opening_profile;
-    const bool profile_opening =
-        std::getenv("NWIIU_OPEN_PROFILE") != nullptr;
-    const auto terminal = [this, active_thread,
-                           profile_opening](ExecutionStop stop) {
+    set_flat_fault_context(&cpu, &image_.memory);
+    const auto terminal = [this, active_thread](ExecutionStop stop) {
         snapshot_trace(stop, active_thread);
-        if (profile_opening) {
-            std::vector<std::pair<uint64_t, uint32_t>> profile;
-            profile.reserve(opening_profile.size());
-            for (const auto& [pc, count] : opening_profile) {
-                profile.emplace_back(count, pc);
-            }
-            std::ranges::sort(profile, std::greater{});
-            std::fprintf(stderr, "OPEN PROFILE\n");
-            for (size_t i = 0; i < std::min<size_t>(64, profile.size()); ++i) {
-                std::fprintf(stderr, " %08X %llu\n", profile[i].second,
-                             static_cast<unsigned long long>(profile[i].first));
-            }
-        }
         return ExecutionSlice{SliceCategory::terminal, std::move(stop)};
     };
     while (true) {
@@ -1147,47 +1137,6 @@ ExecutionSlice Executor::run_slice(
         }
         if (cpu.instruction_count >= absolute_instruction_endpoint) {
             return {SliceCategory::quantum, std::nullopt};
-        }
-        static std::unordered_map<uint32_t, uint64_t> logo_phase_calls;
-        if (std::getenv("NWIIU_OPEN_TRACE") != nullptr &&
-            (cpu.pc == 0x025AC1D4 || cpu.pc == 0x025AC3B8 ||
-             cpu.pc == 0x025AC494 || cpu.pc == 0x025AC5E0)) {
-            const uint64_t calls = ++logo_phase_calls[cpu.pc];
-            if (calls == 1 || calls % 64 == 0) {
-                std::fprintf(stderr,
-                             "LOGO-PHASE pc=%08X call=%llu object=%08X"
-                             " phase=%08X\n",
-                             cpu.pc, static_cast<unsigned long long>(calls),
-                             cpu.gpr[3],
-                             image_.memory.read32(cpu.gpr[3] + 0x1C8,
-                                                  cpu.pc));
-            }
-        }
-        static uint64_t logo_phase_returns = 0;
-        if (std::getenv("NWIIU_OPEN_TRACE") != nullptr &&
-            cpu.pc == 0x02019FAC) {
-            const uint64_t calls = logo_phase_returns++;
-            if (calls < 10 || calls % 4096 == 0) {
-                std::fprintf(stderr,
-                             "LOGO-RETURN n=%llu value=%u request=%08X"
-                             " table=%08X index=%u\n",
-                             static_cast<unsigned long long>(calls),
-                             cpu.gpr[3], cpu.gpr[31],
-                             image_.memory.read32(cpu.gpr[31], cpu.pc),
-                             image_.memory.read32(cpu.gpr[31] + 4, cpu.pc));
-            }
-        }
-
-        if (profile_opening && cpu.current_instruction &&
-            (*cpu.current_instruction & 0xFC0007FEu) == 0x4C000420u &&
-            cpu.pc >= 0x02000000 && cpu.pc < 0x02900000) {
-            if (++opening_profile[cpu.pc] == 64) {
-                const size_t previous =
-                    (cpu.history_cursor + cpu.pc_history.size() - 1) %
-                    cpu.pc_history.size();
-                std::fprintf(stderr, "INDIRECT %08X from=%08X\n", cpu.pc,
-                             cpu.pc_history[previous]);
-            }
         }
         RegisteredNative* native = nullptr;
         if ((cpu.pc & 3) == 0) {
@@ -1209,8 +1158,14 @@ ExecutionSlice Executor::run_slice(
             cpu.current_instruction.reset();
             cpu.native_instruction_endpoint = absolute_instruction_endpoint;
             cpu.native_executor = this;
+            const uint32_t entry = cpu.pc;
             try {
                 native->thunk(cpu, image_.memory);
+                // A hook that left pc alone only looked; the code it sits on
+                // still runs.
+                if (cpu.running && cpu.pc == entry && is_patched(entry)) {
+                    step(cpu);
+                }
             } catch (const GuestFault& fault) {
                 return terminal(with_faulting_word(
                     make_guest_fault_stop(fault, cpu)));

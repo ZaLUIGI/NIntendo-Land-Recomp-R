@@ -7,7 +7,9 @@
 #include "runtime/gx2_runtime.h"
 
 #include <array>
+#include <functional>
 #include <map>
+#include <span>
 #include <string>
 
 namespace nwii::runtime {
@@ -22,8 +24,13 @@ public:
     void register_handler(std::string module, std::string symbol,
                           HleHandler handler);
     void register_imports(Executor& executor) const;
+    // One video frame's worth of the sound library's frames.
     void service_audio_frame();
-    static constexpr size_t kAudioFrameSamples = 144 * 2;
+    // Runs one of the sound library's 3 ms frames.
+    void queue_audio_frame();
+    // AXInit gives a 32 kHz renderer.
+    static constexpr uint32_t kAudioRate = 32000;
+    static constexpr size_t kAudioFrameSamples = kAudioRate * 3 / 1000 * 2;
     void capture_audio_frame(uint32_t data);
     void prepare_audio_frame(uint32_t data);
     bool pop_audio_frame(
@@ -31,6 +38,13 @@ public:
     void set_vpad_buttons(uint32_t buttons) {
         vpad_connected_ = true;
         vpad_buttons_ = buttons;
+    }
+    static constexpr size_t kVpadStatusSize = 0xAC;
+    // Fills each GamePad reading, held buttons first; the pressed and released
+    // words are worked out here.
+    using VpadSource = std::function<void(std::span<uint8_t, kVpadStatusSize>)>;
+    void set_vpad_source(VpadSource source) {
+        vpad_source_ = std::move(source);
     }
     Gx2Runtime& gx2() { return gx2_; }
     const Gx2Runtime& gx2() const { return gx2_; }
@@ -63,25 +77,30 @@ private:
         uint16_t loop_pred_scale{};
         std::array<int16_t, 2> loop_previous{};
         std::array<uint16_t, 2> mix{};
+        std::array<int16_t, 2> mix_delta{};
     };
     AxVoice& ax_voice(uint32_t address);
     int16_t decode_audio_sample(AxVoice& voice);
     bool advance_audio_voice(AxVoice& voice);
+    int16_t resample_audio_sample(AxVoice& voice);
+    bool read_vpad_status(std::span<uint8_t, kVpadStatusSize> status);
     void mix_audio_frame();
     ExecutionImage& image_;
     Machine* machine_{};
     std::array<uint32_t, 2> final_mix_callbacks_{};
     uint32_t app_frame_callback_{};
     int32_t audio_protect_depth_{};
-    uint32_t audio_sample_phase_{};
+    uint32_t audio_phase_{};
     std::array<AxVoice, 96> ax_voices_{};
-    std::array<std::array<int16_t, kAudioFrameSamples>, 16> audio_frames_{};
+    // Room for every callback that can finish between two drains.
+    std::array<std::array<int16_t, kAudioFrameSamples>, 64> audio_frames_{};
     size_t audio_read_{};
     size_t audio_write_{};
     size_t audio_count_{};
     bool vpad_connected_{};
     uint32_t vpad_buttons_{};
     uint32_t vpad_last_buttons_{};
+    VpadSource vpad_source_;
     CafeProcUi proc_ui_;
     CafePadscore padscore_;
     CafeAct act_;

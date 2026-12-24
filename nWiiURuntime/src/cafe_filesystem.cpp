@@ -69,6 +69,26 @@ constexpr uint32_t kPathLimit = 0x27F;
 constexpr uint32_t kModeLimit = 0x10;
 constexpr uint32_t kStatSize = 0x64;
 constexpr uint32_t kDirectoryEntrySize = 0x164;
+constexpr std::string_view kDefaultWorkingDirectory = "/vol/content";
+constexpr std::string_view kStorageMount = "/vol/storage_mlc01";
+constexpr std::string_view kSharedSaveMount = "/vol/storage_mlc01/usr/save";
+constexpr const char* kStorageDirectory = "storage_mlc01";
+
+// What follows a mount point in a path, or nothing when the path lies
+// elsewhere.
+std::optional<std::string_view> path_below(std::string_view path,
+                                           std::string_view mount) {
+    if (path.substr(0, mount.size()) != mount ||
+        (path.size() > mount.size() && path[mount.size()] != '/')) {
+        return std::nullopt;
+    }
+    path.remove_prefix(mount.size());
+    while (!path.empty() && path.front() == '/') {
+        path.remove_prefix(1);
+    }
+    return path;
+}
+constexpr uint32_t kStackArgumentOffset = 8;
 
 uint32_t as_guest(int32_t value) { return static_cast<uint32_t>(value); }
 
@@ -279,22 +299,46 @@ std::optional<std::filesystem::path> CafeFilesystem::resolve_under(
     }
 }
 
+// The storage all titles share lives beside the saves.
+std::optional<CafeFilesystem::ResolvedPath> CafeFilesystem::resolve_storage(
+    std::string_view relative, bool allow_missing,
+    int32_t& detail) const noexcept {
+    if (!save_root_) {
+        detail = kErrorNotFound;
+        return std::nullopt;
+    }
+    std::error_code error;
+    const auto root = *save_root_ / kStorageDirectory;
+    if (allow_missing) {
+        std::filesystem::create_directories(root, error);
+    }
+    if (!std::filesystem::is_directory(root, error)) {
+        detail = kErrorNotFound;
+        return std::nullopt;
+    }
+    const auto path = resolve_under(root, relative, allow_missing, detail);
+    if (!path) {
+        return std::nullopt;
+    }
+    if (allow_missing) {
+        // On a console the title that owns the folder has already made it.
+        std::filesystem::create_directories(path->parent_path(), error);
+    }
+    return ResolvedPath{*path, true};
+}
+
 std::optional<CafeFilesystem::ResolvedPath> CafeFilesystem::resolve_content(
     std::string_view guest_path, bool allow_missing,
     int32_t& detail) const noexcept {
-    constexpr std::string_view prefix = "/vol/content";
-    if (guest_path != prefix &&
-        !(guest_path.size() > prefix.size() &&
-          guest_path.substr(0, prefix.size()) == prefix &&
-          guest_path[prefix.size()] == '/')) {
+    if (const auto relative = path_below(guest_path, kStorageMount)) {
+        return resolve_storage(*relative, allow_missing, detail);
+    }
+    const auto relative = path_below(guest_path, "/vol/content");
+    if (!relative) {
         detail = kErrorInvalidPath;
         return std::nullopt;
     }
-    auto relative = guest_path.substr(prefix.size());
-    while (!relative.empty() && relative.front() == '/') {
-        relative.remove_prefix(1);
-    }
-    const auto path = resolve_under(content_root_, relative, allow_missing,
+    const auto path = resolve_under(content_root_, *relative, allow_missing,
                                     detail);
     if (!path) {
         return std::nullopt;
@@ -586,6 +630,7 @@ uint32_t CafeFilesystem::allocate_handle() {
 }
 
 void CafeFilesystem::close_client_handles(uint32_t client) {
+    working_directories_.erase(client);
     std::erase_if(files_, [client](const auto& item) {
         return item.second.client == client;
     });
@@ -608,14 +653,17 @@ int32_t CafeFilesystem::open_file(
     if (!parsed) {
         return finish(client, kErrorInvalidParam, error_mask);
     }
-    if (!save && parsed->write) {
+    const std::string absolute =
+        save ? std::string{guest_path} : content_path(client, guest_path);
+    if (!save && parsed->write && !path_below(absolute, kSharedSaveMount)) {
         return finish(client, kErrorPermission, error_mask);
     }
     int32_t detail{};
     const auto resolved = save
-                              ? resolve_save(slot, guest_path, parsed->create,
+                              ? resolve_save(slot, absolute, parsed->create,
                                              detail)
-                              : resolve_content(guest_path, false, detail);
+                              : resolve_content(absolute, parsed->create,
+                                                detail);
     if (!resolved) {
         return finish(client, detail, error_mask);
     }
@@ -638,8 +686,7 @@ int32_t CafeFilesystem::open_file(
         }
         const auto canonical_parent = std::filesystem::weakly_canonical(
             parent, error);
-        const auto& root = save ? *save_root_ : content_root_;
-        if (error || !contains(root, canonical_parent)) {
+        if (error || !contains(*save_root_, canonical_parent)) {
             return finish(client, kErrorInvalidPath, error_mask);
         }
     }
@@ -697,7 +744,9 @@ int32_t CafeFilesystem::open_directory(
     }
     int32_t detail{};
     const auto resolved = save ? resolve_save(slot, guest_path, false, detail)
-                               : resolve_content(guest_path, false, detail);
+                               : resolve_content(content_path(client, guest_path),
+                                                 false,
+                                        detail);
     if (!resolved) {
         return finish(client, detail, error_mask);
     }
@@ -714,6 +763,100 @@ int32_t CafeFilesystem::open_directory(
     directories_.emplace(
         handle, Directory{client, std::move(*entries), 0});
     return success(client);
+}
+
+std::string CafeFilesystem::content_path(uint32_t client,
+                                         std::string_view path) const {
+    if (path.empty() || path.front() == '/') {
+        return std::string{path};
+    }
+    const auto found = working_directories_.find(client);
+    std::string full{found == working_directories_.end()
+                         ? kDefaultWorkingDirectory
+                         : std::string_view{found->second}};
+    full += '/';
+    full += path;
+    return full;
+}
+
+int32_t CafeFilesystem::shared_path(CPUContext& cpu, std::string_view root,
+                                    std::string_view directory) {
+    const auto name = guest_string(cpu.gpr[5], kPathLimit, cpu.pc);
+    if (!name) {
+        return kStatusFatal;
+    }
+    std::array<char, 9> high{};
+    std::array<char, 9> low{};
+    std::snprintf(high.data(), high.size(), "%08x", cpu.gpr[3]);
+    std::snprintf(low.data(), low.size(), "%08x", cpu.gpr[4]);
+    const std::string path = std::string{root} + high.data() + '/' +
+                             low.data() + '/' + std::string{directory} + *name;
+    if (cpu.gpr[6] == 0 || path.size() >= cpu.gpr[7]) {
+        return kStatusFatal;
+    }
+    for (size_t index = 0; index <= path.size(); ++index) {
+        memory_.write8(cpu.gpr[6] + static_cast<uint32_t>(index),
+                       static_cast<uint8_t>(path.c_str()[index]), cpu.pc);
+    }
+    return kStatusOk;
+}
+
+int32_t CafeFilesystem::read_file(CPUContext& cpu, uint32_t handle,
+                                  std::optional<uint64_t> position,
+                                  uint32_t mask) {
+    const auto client = cpu.gpr[3];
+    if (const auto failure = command_failure(client, cpu.gpr[4], mask)) {
+        return *failure;
+    }
+    const auto found = files_.find(handle);
+    if (found == files_.end() || found->second.client != client) {
+        return finish(client, kErrorInvalidFile, mask);
+    }
+    auto& file = found->second;
+    if (!file.read) {
+        return finish(client, kErrorPermission, mask);
+    }
+    const uint64_t total = static_cast<uint64_t>(cpu.gpr[6]) * cpu.gpr[7];
+    if (cpu.gpr[6] == 0 || total == 0) {
+        return success(client);
+    }
+    if (cpu.gpr[5] == 0 || total > std::numeric_limits<uint32_t>::max()) {
+        return finish(client, kErrorInvalidBuffer, mask);
+    }
+    if (position) {
+        file.position = *position;
+    }
+    file.stream.clear();
+    file.stream.seekg(static_cast<std::streamoff>(file.position),
+                      std::ios::beg);
+    if (file.stream.fail()) {
+        return finish(client, kErrorOutOfRange, mask);
+    }
+    std::array<char, 4096> bytes{};
+    uint64_t transferred{};
+    while (transferred < total) {
+        const auto amount = static_cast<std::streamsize>(
+            std::min<uint64_t>(bytes.size(), total - transferred));
+        file.stream.read(bytes.data(), amount);
+        const auto read = file.stream.gcount();
+        for (std::streamsize index = 0; index < read; ++index) {
+            memory_.write8(cpu.gpr[5] +
+                               static_cast<uint32_t>(transferred + index),
+                           static_cast<uint8_t>(bytes[index]), cpu.pc);
+        }
+        transferred += static_cast<uint64_t>(read);
+        if (read != amount) {
+            break;
+        }
+    }
+    file.position += transferred;
+    file.stream.clear();
+    if (transferred == 0) {
+        finish(client, kErrorEndFile, mask);
+        return kStatusOk;
+    }
+    return success(client,
+                   static_cast<int32_t>(transferred / cpu.gpr[6]));
 }
 
 void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
@@ -813,7 +956,13 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
         if (const auto failure = command_failure(client, cpu.gpr[4], mask)) {
             return *failure;
         }
-        constexpr std::string_view cwd = "/vol/content";
+        const auto found = working_directories_.find(client);
+        // Titles append file names to the result as it is.
+        const std::string cwd =
+            std::string{found == working_directories_.end()
+                            ? kDefaultWorkingDirectory
+                            : std::string_view{found->second}} +
+            '/';
         if (cpu.gpr[5] == 0 || cpu.gpr[6] <= cwd.size()) {
             return finish(client, kErrorInvalidBuffer, mask);
         }
@@ -858,7 +1007,8 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
                           mask);
         }
         int32_t detail{};
-        const auto resolved = resolve_content(*path, false, detail);
+        const auto resolved =
+            resolve_content(content_path(client, *path), false, detail);
         if (!resolved) {
             return finish(client, detail, mask);
         }
@@ -913,57 +1063,39 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
         return success(client);
     });
     bind("coreinit", "FSReadFile", [this](CPUContext& cpu) {
+        return read_file(cpu, cpu.gpr[8], std::nullopt, cpu.gpr[10]);
+    });
+    bind("coreinit", "FSReadFileWithPos", [this](CPUContext& cpu) {
+        // The ninth argument, the error mask, is passed on the stack.
+        const auto mask = memory_.read32(
+            cpu.gpr[1] + kStackArgumentOffset, cpu.pc);
+        return read_file(cpu, cpu.gpr[9], cpu.gpr[8], mask);
+    });
+    bind("coreinit", "FSChangeDir", [this](CPUContext& cpu) {
         const auto client = cpu.gpr[3];
-        const auto mask = cpu.gpr[10];
+        const auto mask = cpu.gpr[6];
         if (const auto failure = command_failure(client, cpu.gpr[4], mask)) {
             return *failure;
         }
-        const auto found = files_.find(cpu.gpr[8]);
-        if (found == files_.end() || found->second.client != client) {
-            return finish(client, kErrorInvalidFile, mask);
+        const auto path = guest_string(cpu.gpr[5], kPathLimit, cpu.pc);
+        if (!path) {
+            return finish(client, kErrorInvalidPath, mask);
         }
-        auto& file = found->second;
-        if (!file.read) {
-            return finish(client, kErrorPermission, mask);
+        auto target = content_path(client, *path);
+        int32_t detail{};
+        const auto resolved = resolve_content(target, false, detail);
+        if (!resolved) {
+            return finish(client, detail, mask);
         }
-        const uint64_t total = static_cast<uint64_t>(cpu.gpr[6]) * cpu.gpr[7];
-        if (cpu.gpr[6] == 0 || total == 0) {
-            return success(client);
+        std::error_code error;
+        if (!std::filesystem::is_directory(resolved->path, error)) {
+            return finish(client, kErrorNotDir, mask);
         }
-        if (cpu.gpr[5] == 0 || total > std::numeric_limits<uint32_t>::max()) {
-            return finish(client, kErrorInvalidBuffer, mask);
+        while (target.ends_with('/')) {
+            target.pop_back();
         }
-        file.stream.clear();
-        file.stream.seekg(static_cast<std::streamoff>(file.position),
-                          std::ios::beg);
-        if (file.stream.fail()) {
-            return finish(client, kErrorOutOfRange, mask);
-        }
-        std::array<char, 4096> bytes{};
-        uint64_t transferred{};
-        while (transferred < total) {
-            const auto amount = static_cast<std::streamsize>(
-                std::min<uint64_t>(bytes.size(), total - transferred));
-            file.stream.read(bytes.data(), amount);
-            const auto read = file.stream.gcount();
-            for (std::streamsize index = 0; index < read; ++index) {
-                memory_.write8(cpu.gpr[5] +
-                                   static_cast<uint32_t>(transferred + index),
-                               static_cast<uint8_t>(bytes[index]), cpu.pc);
-            }
-            transferred += static_cast<uint64_t>(read);
-            if (read != amount) {
-                break;
-            }
-        }
-        file.position += transferred;
-        file.stream.clear();
-        if (transferred == 0) {
-            finish(client, kErrorEndFile, mask);
-            return kStatusOk;
-        }
-        return success(client,
-                       static_cast<int32_t>(transferred / cpu.gpr[6]));
+        working_directories_[client] = std::move(target);
+        return success(client);
     });
     bind("coreinit", "FSWriteFile", [this](CPUContext& cpu) {
         const auto client = cpu.gpr[3];
@@ -1183,6 +1315,34 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
         }
         return open_directory(client, cpu.gpr[4], *path, cpu.gpr[7], mask,
                               true, static_cast<uint8_t>(cpu.gpr[5]), cpu.pc);
+    });
+    bind("nn_save", "SAVERemove", [this](CPUContext& cpu) {
+        const auto client = cpu.gpr[3];
+        const auto mask = cpu.gpr[7];
+        if (const auto failure = command_failure(client, cpu.gpr[4], mask)) {
+            return *failure;
+        }
+        const auto path = guest_string(cpu.gpr[6], kPathLimit, cpu.pc);
+        if (!path) {
+            return finish(client, kErrorInvalidPath, mask);
+        }
+        int32_t detail{};
+        const auto resolved = resolve_save(static_cast<uint8_t>(cpu.gpr[5]),
+                                           *path, false, detail);
+        if (!resolved) {
+            return finish(client, detail, mask);
+        }
+        std::error_code error;
+        std::filesystem::remove(resolved->path, error);
+        return error ? finish(client, error_from_code(error), mask)
+                     : success(client);
+    });
+    bind("nn_save", "SAVEGetSharedDataTitlePath", [this](CPUContext& cpu) {
+        return shared_path(cpu, "/vol/storage_mlc01/sys/title/", "content/");
+    });
+    bind("nn_save", "SAVEGetSharedSaveDataPath", [this](CPUContext& cpu) {
+        return shared_path(cpu, "/vol/storage_mlc01/usr/save/",
+                           "user/common/");
     });
 }
 } // namespace nwii::runtime

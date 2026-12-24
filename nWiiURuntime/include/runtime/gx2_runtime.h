@@ -1,8 +1,8 @@
 #pragma once
 #include <array>
 #include "runtime/executor.h"
+#include "runtime/gx2_display_lists.h"
 #include <cstddef>
-#include <map>
 
 #include <span>
 #include <vector>
@@ -11,7 +11,7 @@
 
 namespace nwii::runtime {
 class CafeRuntime;
-class ExecutionImage;
+struct ExecutionImage;
 class GuestMemory;
 class Machine;
 
@@ -121,6 +121,8 @@ struct Gx2State {
     Gx2ScalarState<13> depth_stencil;
     Gx2ScalarState<6> stencil_mask;
     Gx2ScalarState<9> polygon_control;
+    // Register values: front scale and offset, the same for the back, clamp.
+    Gx2ScalarState<5> polygon_offset;
     Gx2ScalarState<7> shader_mode;
     bool vertex_uniforms_valid{};
     bool pixel_uniforms_valid{};
@@ -136,6 +138,8 @@ struct Gx2State {
     uint64_t color_clear_count{};
     Gx2ScalarState<4> last_depth_stencil_clear;
     uint64_t depth_stencil_clear_count{};
+    // Source surface, level, slice, then the destination's.
+    Gx2ScalarState<6> last_surface_copy;
     Gx2ScalarState<4> blend_constant;
     Gx2ScalarState<3> alpha_test;
     Gx2ScalarState<8> target_channel_masks;
@@ -143,6 +147,10 @@ struct Gx2State {
     Gx2ScalarState<2> context_setup;
     Gx2ScalarState<6> viewport;
     Gx2ScalarState<4> scissor;
+    Gx2ScalarState<1> primitive_restart_index;
+    Gx2ScalarState<1> tv_gamma;
+    Gx2ScalarState<1> drc_gamma;
+    Gx2ScalarState<4> conditional_render;
     uint32_t context_state_address{};
     Gx2ScanBufferState tv_scan_buffer;
     Gx2ScanBufferState drc_scan_buffer;
@@ -163,10 +171,12 @@ struct Gx2State {
     uint32_t pixel_shader_address{};
     uint32_t fetch_shader_address{};
     std::array<uint32_t, 32> pixel_texture_addresses{};
+    std::array<uint32_t, 32> vertex_texture_addresses{};
     std::array<Gx2AttribBufferState, 16> attribute_buffers{};
     uint64_t draw_count{};
     Gx2DrawState last_draw;
     std::array<uint32_t, 18> pixel_sampler_addresses{};
+    std::array<uint32_t, 18> vertex_sampler_addresses{};
     Gx2InvalidateState last_invalidate;
 
     bool operator==(const Gx2State&) const = default;
@@ -177,6 +187,8 @@ enum class Gx2Event {
     draw,
     copy_scan_buffer,
     swap_scan_buffers,
+    clear_depth_stencil,
+    copy_surface,
 };
 
 using Gx2EventCallback = void (*)(void*, Gx2Event, const Gx2State&);
@@ -190,10 +202,15 @@ public:
     Gx2Runtime& operator=(Gx2Runtime&&) = delete;
 
     void register_handlers(CafeRuntime& runtime);
+    void register_register_setters(CafeRuntime& runtime);
     void attach_machine(Machine& machine) { machine_ = &machine; }
-    void attach_event_callback(void* context, Gx2EventCallback callback) {
+    // With `gpu_surfaces` the callback holds colour, depth and scan buffers on
+    // the GPU, and their guest memory is left alone.
+    void attach_event_callback(void* context, Gx2EventCallback callback,
+                               bool gpu_surfaces = false) {
         event_context_ = context;
         event_callback_ = callback;
+        gpu_surfaces_ = gpu_surfaces;
     }
     uint32_t register_display_list_handler(std::string name,
                                            HleHandler handler);
@@ -206,25 +223,14 @@ public:
     }
 
 private:
-    struct RecordedDisplayListCommand {
-        uint32_t command{};
-        std::array<uint32_t, 8> gpr{};
-        std::array<uint64_t, 8> fpr{};
-        std::array<uint32_t, 5> stack{};
-        std::vector<uint8_t> data;
-    };
-    struct RecordedDisplayList {
-        uint32_t size{};
-        uint32_t capacity{};
-        uint32_t replay_address{};
-        uint32_t replay_capacity{};
-        std::vector<RecordedDisplayListCommand> commands;
-    };
     Gx2DisplayListContext& current_display_list();
     void copy_color_buffer_to_scan(uint32_t descriptor,
                                    const Gx2ScanBufferState& scan,
                                    uint32_t pc);
-    void replay_display_list(uint32_t address, uint32_t size, uint32_t pc);
+    void call_display_list(uint32_t address, uint32_t size, uint32_t pc);
+    void replay_display_list(RecordedDisplayList& display_list, uint32_t size,
+                             uint32_t pc);
+    void reserve_replay_data(RecordedDisplayList& display_list, uint32_t pc);
     void notify(Gx2Event event) const {
         if (event_callback_ != nullptr) {
             event_callback_(event_context_, event, state_);
@@ -233,6 +239,7 @@ private:
     Machine* machine_{};
     void* event_context_{};
     Gx2EventCallback event_callback_{};
+    bool gpu_surfaces_{};
     GuestMemory& memory_;
     Gx2State state_;
     std::vector<uint8_t> surface_scratch_;
@@ -245,7 +252,7 @@ private:
         recording_display_lists_;
     std::array<std::array<std::vector<RecordedDisplayListCommand>, 4>, 3>
         recording_display_list_stack_;
-    std::map<uint32_t, RecordedDisplayList> recorded_display_lists_;
+    Gx2DisplayLists recorded_display_lists_;
     std::vector<std::pair<uint32_t, uint32_t>> pending_texture_invalidates_;
     uint32_t replay_data_cursor_{0x1000};
 };

@@ -1,8 +1,11 @@
 #pragma once
 
+#include "runtime/flat_guest_space.h"
+
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -63,6 +66,9 @@ public:
     explicit GuestMemory(GuestMemoryCallbacks callbacks);
     void map(uint32_t address, uint32_t size, MemoryPermissions permissions,
              std::span<const uint8_t> initial = {});
+    // Moves the memory into one flat host range that guest code accesses with
+    // no per-access check. The checked calls below keep their checks.
+    void use_flat_space();
     uint64_t mapped_bytes() const;
     uint64_t resident_bytes() const;
     // Hot paths are inline: the module is built without LTO, so an
@@ -172,6 +178,7 @@ private:
 
     GuestMemoryCallbacks callbacks_{};
     const uint8_t* flat_base_{};
+    std::unique_ptr<FlatGuestSpace> flat_space_;
     std::vector<Mapping> mappings_;
     std::unordered_map<uint32_t, Page> pages_;
 };

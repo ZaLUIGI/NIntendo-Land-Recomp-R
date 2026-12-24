@@ -1,6 +1,10 @@
 #pragma once
 
+#include "runtime/executor.h"
+
+#include <cstddef>
 #include <cstdint>
+#include <span>
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -34,7 +38,9 @@ inline constexpr uint8_t kActDefaultParentalControlSlot = 1;
 
 // nn::act slot selectors (nn_act_types.h).
 inline constexpr uint8_t kActCurrentUserSlot = 254;
+// Asks for the console's own value instead of an account's.
 inline constexpr uint8_t kActSystemSlot = 255;
+inline constexpr uint32_t kActSystemTransferableId = 0x80000000;
 
 // nn::Result values (decaf nn/nn_result.h layout: (level << 29) |
 // (module << 20) | description; NN_ACT module == 7, LEVEL_USAGE == -2 (0b110),
@@ -47,8 +53,18 @@ inline constexpr uint32_t kActResultAccountNotFound = 0xA071F480;
 //   nn::act::ResultNotInitialised { NN_ACT, LEVEL_USAGE, 0xFA80 }
 inline constexpr uint32_t kActResultNotInitialised = 0xC070FA80;
 
+// The console has one account, so only its slot and the current-user alias
+// name it.
+inline constexpr bool act_slot_occupied(uint8_t slot) {
+    return slot == kActDefaultSlot || slot == kActCurrentUserSlot;
+}
+
 class CafeAct {
 public:
+    // Fills in the 96-byte FFLStoreData, or returns false.
+    static constexpr size_t kMiiSize = 96;
+    using MiiSource = bool (*)(std::span<uint8_t, kMiiSize>);
+
     CafeAct() = default;
     CafeAct(const CafeAct&) = delete;
     CafeAct& operator=(const CafeAct&) = delete;
@@ -56,9 +72,15 @@ public:
     CafeAct& operator=(CafeAct&&) = delete;
 
     void register_handlers(CafeRuntime& runtime);
+    // Where the account's Mii comes from; an account without one reports that
+    // it has none.
+    void set_mii_source(MiiSource source) { mii_source_ = source; }
     const ActState& state() const { return state_; }
 
 private:
+    HleAction get_mii(CPUContext& cpu, GuestMemory& memory, uint8_t slot);
+
     ActState state_;
+    MiiSource mii_source_{};
 };
 } // namespace nwii::runtime

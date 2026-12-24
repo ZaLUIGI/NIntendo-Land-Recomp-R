@@ -1,10 +1,12 @@
 #include "runtime/latte_surface.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <limits>
 #include <optional>
 #include <utility>
+#include <vector>
 
 namespace nwii::runtime {
 LatteByteCountResult
@@ -102,26 +104,6 @@ constexpr uint32_t kNumBanks = 4;
 constexpr uint32_t kPipeInterleaveBytes = 256;
 constexpr uint32_t kSampleSplitBytes = 2048;
 
-// GX2TileMode values (wut gx2/enum.h).
-constexpr uint32_t kTileDefault = 0;
-constexpr uint32_t kTileLinearAligned = 1;
-constexpr uint32_t kTile1DThin1 = 2;
-constexpr uint32_t kTile1DThick = 3;
-constexpr uint32_t kTile2DThin1 = 4;
-constexpr uint32_t kTile2DThick = 7;
-constexpr uint32_t kTileLinearSpecial = 16;
-
-// GX2SurfaceDim / GX2SurfaceUse (wut gx2/enum.h).
-constexpr uint32_t kDimTexture1D = 0;
-constexpr uint32_t kDimTexture2D = 1;
-constexpr uint32_t kDimTexture3D = 2;
-constexpr uint32_t kDimTextureCube = 3;
-constexpr uint32_t kDimTexture1DArray = 4;
-constexpr uint32_t kDimTexture2DArray = 5;
-constexpr uint32_t kCubeMinSlices = 6;
-constexpr uint32_t kUseColorBuffer = 1u << 1;
-constexpr uint32_t kUseDepthBuffer = 1u << 2;
-
 uint32_t pow2_align(uint32_t value, uint32_t align) {
     return (value + align - 1u) & ~(align - 1u);
 }
@@ -163,6 +145,7 @@ struct AddrSurfaceInfo {
     uint32_t tile_mode{};
     uint32_t pitch{};
     uint32_t height{};
+    uint32_t slices{};
     uint64_t surf_size{};
     uint32_t base_align{};
     uint32_t pitch_align{};
@@ -229,10 +212,10 @@ AddrSurfaceInfo compute_addr_surface_info(uint32_t tile_mode, uint32_t bpp,
     info.pitch = pow2_align(width, info.pitch_align);
     info.height = pow2_align(height, info.height_align);
     // PadDimensions pads the slice count to a multiple of the tile thickness.
-    const uint32_t slices =
+    info.slices =
         (thickness > 1) ? pow2_align(num_slices, thickness) : num_slices;
-    info.surf_size = static_cast<uint64_t>(info.height) * info.pitch * slices *
-                     bpp / 8u;
+    info.surf_size = static_cast<uint64_t>(info.height) * info.pitch *
+                     info.slices * bpp / 8u;
     return info;
 }
 
@@ -248,8 +231,12 @@ LatteSurfaceComputeError surface_error(LatteSurfaceComputeErrorCode code,
 // Tiled1DThin1, writing back the computed image size / alignment / pitch /
 // tile mode / swizzle. Only the authenticated reached feature subset is
 // implemented; anything else returns a structured unsupported result.
-LatteSurfaceComputeResult
-calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
+// `resolved_modes` reads a surface whose tile mode GX2 already settled, and
+// `levels` collects how each mip level is laid out.
+static LatteSurfaceComputeResult
+compute_surface_layout(const LatteSurfaceDescriptor& surface,
+                       bool resolved_modes,
+                       std::vector<LatteSurfaceLevel>* levels) {
     if (surface.aa != 0) {
         return surface_error(LatteSurfaceComputeErrorCode::unsupported_aa,
                              surface);
@@ -261,10 +248,15 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
         return surface_error(LatteSurfaceComputeErrorCode::unsupported_dim,
                              surface);
     }
-    if (surface.tile_mode != kTileDefault &&
-        surface.tile_mode != kTile1DThin1 &&
-        surface.tile_mode != kTile2DThin1 &&
-        surface.tile_mode != kTileLinearSpecial) {
+    const bool supported_mode =
+        surface.tile_mode == kTileLinearAligned ||
+        surface.tile_mode == kTile1DThin1 ||
+        surface.tile_mode == kTile1DThick ||
+        surface.tile_mode == kTile2DThin1 ||
+        surface.tile_mode == kTile2DThick ||
+        surface.tile_mode == kTileLinearSpecial ||
+        (surface.tile_mode == kTileDefault && !resolved_modes);
+    if (!supported_mode) {
         return surface_error(LatteSurfaceComputeErrorCode::unsupported_tile_mode,
                              surface);
     }
@@ -344,6 +336,14 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
             height = 1u + (height - 1u) / 4u;
         }
         if (level_tile_mode != kTileLinearSpecial) {
+            // The GPU stores every level below the first in powers of two.
+            if (level != 0) {
+                width = std::bit_ceil(width);
+                height = std::bit_ceil(height);
+                if (surface.dim != kDimTextureCube) {
+                    num_slices = std::bit_ceil(num_slices);
+                }
+            }
             return compute_addr_surface_info(level_tile_mode, bpp, width,
                                              height, num_slices);
         }
@@ -351,6 +351,7 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
         info.tile_mode = level_tile_mode;
         info.pitch = width;
         info.height = height;
+        info.slices = num_slices;
         info.surf_size = static_cast<uint64_t>(width) * height * num_slices *
                          (bpp / 8u);
         info.base_align = 1u;
@@ -370,6 +371,11 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
     }
     if (info.surf_size > std::numeric_limits<uint32_t>::max()) {
         return surface_error(LatteSurfaceComputeErrorCode::overflow, surface);
+    }
+    if (levels != nullptr) {
+        levels->push_back({info.tile_mode, info.pitch, info.height,
+                           info.slices, static_cast<uint32_t>(info.surf_size),
+                           0});
     }
 
     LatteSurfaceLayout layout{tile_mode,
@@ -396,8 +402,8 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
                 width = 1u + (width - 1u) / 4u;
                 height = 1u + (height - 1u) / 4u;
             }
-            if (width < level_layout.pitch_align ||
-                height < level_layout.height_align) {
+            if (std::bit_ceil(width) < level_layout.pitch_align ||
+                std::bit_ceil(height) < level_layout.height_align) {
                 last_tile_mode = (last_tile_mode == kTile2DThick)
                                      ? kTile1DThick
                                      : kTile1DThin1;
@@ -426,6 +432,13 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
             layout.mip_level_offsets[level - 1] =
                 static_cast<uint32_t>(offset);
         }
+        if (levels != nullptr) {
+            levels->push_back(
+                {level_layout.tile_mode, level_layout.pitch,
+                 level_layout.height, level_layout.slices,
+                 static_cast<uint32_t>(level_layout.surf_size),
+                 level == 1 ? 0u : static_cast<uint32_t>(offset)});
+        }
         previous_size = level_layout.surf_size;
     }
     if (mip_levels > 1) {
@@ -439,6 +452,170 @@ calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
         layout.mipmap_size = static_cast<uint32_t>(mipmap_size);
     }
     return layout;
+}
+
+LatteSurfaceComputeResult
+calculate_surface_size_and_alignment(const LatteSurfaceDescriptor& surface) {
+    return compute_surface_layout(surface, false, nullptr);
+}
+
+LatteSurfaceLevelsResult
+calculate_surface_levels(const LatteSurfaceDescriptor& surface) {
+    LatteSurfaceLevels result;
+    const auto layout = compute_surface_layout(surface, true, &result.levels);
+    if (const auto* error = std::get_if<LatteSurfaceComputeError>(&layout)) {
+        return *error;
+    }
+    result.layout = std::get<LatteSurfaceLayout>(layout);
+    return result;
+}
+
+uint32_t latte_surface_element_bits(uint32_t format) {
+    return surface_element_bits(format).value_or(0);
+}
+
+bool latte_surface_is_block_compressed(uint32_t format) {
+    return is_block_compressed(format);
+}
+
+namespace {
+constexpr uint32_t kMicroTileSide = 8;
+constexpr uint32_t kBankCount = 4;
+constexpr uint32_t kPipeCount = 2;
+constexpr uint32_t kBankCountBits = 2;
+constexpr uint32_t kPipeCountBits = 1;
+constexpr uint32_t kPipeInterleaveBits = 8;
+constexpr uint32_t kBankRotation = kPipeCount * ((kBankCount >> 1) - 1);
+constexpr uint32_t kThickTileSlices = 4;
+
+uint32_t tile_slices(uint32_t tile_mode) {
+    return tile_mode == kTile1DThick || tile_mode == kTile2DThick
+               ? kThickTileSlices
+               : 1;
+}
+
+// Position of the pixel inside its 8x8 micro tile, as the hardware orders the
+// pixels of one tile for this element size.
+uint32_t micro_tile_pixel_index(uint32_t x, uint32_t y, uint32_t bits,
+                                bool depth_order) {
+    const uint32_t x0 = x & 1, x1 = (x >> 1) & 1, x2 = (x >> 2) & 1;
+    const uint32_t y0 = y & 1, y1 = (y >> 1) & 1, y2 = (y >> 2) & 1;
+    if (depth_order) {
+        return x0 | (y0 << 1) | (x1 << 2) | (y1 << 3) | (x2 << 4) |
+               (y2 << 5);
+    }
+    switch (bits) {
+    case 8:
+        return x0 | (x1 << 1) | (x2 << 2) | (y1 << 3) | (y0 << 4) |
+               (y2 << 5);
+    case 16:
+        return x0 | (x1 << 1) | (x2 << 2) | (y0 << 3) | (y1 << 4) |
+               (y2 << 5);
+    case 64:
+        return x0 | (y0 << 1) | (x1 << 2) | (x2 << 3) | (y1 << 4) |
+               (y2 << 5);
+    case 128:
+        return y0 | (x0 << 1) | (x1 << 2) | (x2 << 3) | (y1 << 4) |
+               (y2 << 5);
+    default:
+        return x0 | (x1 << 1) | (y0 << 2) | (x2 << 3) | (y1 << 4) |
+               (y2 << 5);
+    }
+}
+
+// A thick tile stores its slices one after the other.
+uint32_t tile_element_index(const LatteSurfaceAddressing& surface, uint32_t x,
+                            uint32_t y, uint32_t slice) {
+    return micro_tile_pixel_index(x, y, surface.bits_per_element,
+                                  surface.depth_order) +
+           slice % tile_slices(surface.tile_mode) * kMicroTileSide *
+               kMicroTileSide;
+}
+
+uint32_t micro_tiled_offset(const LatteSurfaceAddressing& surface, uint32_t x,
+                            uint32_t y, uint32_t slice) {
+    const uint32_t bits = surface.bits_per_element;
+    const uint32_t thickness = tile_slices(surface.tile_mode);
+    const uint64_t tile_bytes =
+        kMicroTileSide * kMicroTileSide * thickness * bits / 8;
+    const uint64_t tile_index =
+        (x / kMicroTileSide) +
+        static_cast<uint64_t>(surface.pitch / kMicroTileSide) *
+            (y / kMicroTileSide);
+    const uint64_t slice_bytes =
+        static_cast<uint64_t>(surface.height) * surface.pitch * thickness *
+        bits / 8;
+    const uint32_t element = tile_element_index(surface, x, y, slice);
+    return static_cast<uint32_t>(tile_index * tile_bytes +
+                                 slice / thickness * slice_bytes +
+                                 element * bits / 8);
+}
+
+// Single sample: the pipe and bank a micro tile lands in follow
+// its position in the macro tile, then rotate with the slice and swizzle. The
+// slices of a thick tile share one place.
+uint32_t macro_tiled_offset(const LatteSurfaceAddressing& surface, uint32_t x,
+                            uint32_t y, uint32_t slice) {
+    const uint32_t bits = surface.bits_per_element;
+    const uint32_t thickness = tile_slices(surface.tile_mode);
+    const uint32_t tile_slice = slice / thickness;
+    const uint32_t element_offset =
+        tile_element_index(surface, x, y, slice) * bits / 8;
+    const uint32_t pipe = ((y >> 3) ^ (x >> 3)) & 1;
+    const uint32_t bank_rows = (y >> 4) & 3;
+    const uint32_t bank =
+        (((bank_rows >> 1) | (bank_rows << 1)) ^ (x >> 3)) & 3;
+    const uint32_t swizzle =
+        surface.pipe_swizzle + kPipeCount * surface.bank_swizzle;
+    const uint32_t bank_pipe =
+        ((pipe + kPipeCount * bank) ^ (swizzle + tile_slice * kBankRotation)) %
+        (kPipeCount * kBankCount);
+
+    const uint32_t macro_pitch = kMicroTileSide * kBankCount;
+    const uint32_t macro_height = kMicroTileSide * kPipeCount;
+    const uint64_t macro_tile_bytes =
+        static_cast<uint64_t>(bits) * macro_height * macro_pitch * thickness /
+        8;
+    const uint64_t macro_tile_index =
+        (x / macro_pitch) +
+        static_cast<uint64_t>(surface.pitch / macro_pitch) *
+            (y / macro_height);
+    const uint64_t slice_bytes =
+        static_cast<uint64_t>(surface.height) * surface.pitch * thickness *
+        bits / 8;
+    const uint32_t swizzle_bits = kBankCountBits + kPipeCountBits;
+    const uint64_t within_bank_pipe =
+        ((macro_tile_index * macro_tile_bytes + tile_slice * slice_bytes) >>
+         swizzle_bits) +
+        element_offset;
+    const uint64_t low_mask = (uint64_t{1} << kPipeInterleaveBits) - 1;
+    const uint64_t spread = ((within_bank_pipe & ~low_mask) << swizzle_bits) |
+                            (within_bank_pipe & low_mask);
+    return static_cast<uint32_t>(
+        spread | ((bank_pipe % kPipeCount) << kPipeInterleaveBits) |
+        ((bank_pipe / kPipeCount) << (kPipeCountBits + kPipeInterleaveBits)));
+}
+}  // namespace
+
+std::optional<uint32_t>
+latte_surface_element_offset(const LatteSurfaceAddressing& surface, uint32_t x,
+                             uint32_t y, uint32_t slice) {
+    switch (surface.tile_mode) {
+    case kTileLinearAligned:
+    case kTileLinearSpecial:
+        return static_cast<uint32_t>(
+            (static_cast<uint64_t>(slice) * surface.height * surface.pitch +
+             static_cast<uint64_t>(y) * surface.pitch + x) *
+            surface.bits_per_element / 8);
+    case kTile1DThin1:
+    case kTile1DThick:
+        return micro_tiled_offset(surface, x, y, slice);
+    case kTile2DThin1:
+    case kTile2DThick:
+        return macro_tiled_offset(surface, x, y, slice);
+    default:
+        return std::nullopt;
+    }
 }
 
 } // namespace nwii::runtime

@@ -83,6 +83,9 @@ private:
     std::optional<ResolvedPath> resolve_content(
         std::string_view guest_path, bool allow_missing,
         int32_t& detail) const noexcept;
+    std::optional<ResolvedPath> resolve_storage(
+        std::string_view relative, bool allow_missing,
+        int32_t& detail) const noexcept;
     std::optional<ResolvedPath> resolve_save(uint8_t slot,
                                              std::string_view guest_path,
                                              bool allow_missing,
@@ -103,6 +106,11 @@ private:
         const std::filesystem::path& path, bool writable,
         int32_t& detail) const;
 
+    std::string content_path(uint32_t client, std::string_view path) const;
+    int32_t read_file(CPUContext& cpu, uint32_t handle,
+                      std::optional<uint64_t> position, uint32_t mask);
+    int32_t shared_path(CPUContext& cpu, std::string_view root,
+                        std::string_view directory);
     int32_t finish(uint32_t client, int32_t detail, uint32_t error_mask);
     int32_t success(uint32_t client, int32_t result = 0);
     std::optional<int32_t> command_failure(uint32_t client, uint32_t command,
@@ -118,7 +126,7 @@ private:
     void close_client_handles(uint32_t client);
     uint32_t allocate_handle();
 
-    ExecutionImage& image_;
+    [[maybe_unused]] ExecutionImage& image_;
     GuestMemory& memory_;
     std::filesystem::path content_root_;
     std::optional<std::filesystem::path> save_root_;
@@ -129,6 +137,7 @@ private:
     std::set<uint32_t> commands_;
     std::map<uint32_t, uint32_t> command_priorities_;
     std::map<uint32_t, int32_t> last_errors_;
+    std::map<uint32_t, std::string> working_directories_;
     std::map<uint32_t, std::array<uint32_t, 3>> notifications_;
     std::map<uint32_t, File> files_;
     std::map<uint32_t, Directory> directories_;

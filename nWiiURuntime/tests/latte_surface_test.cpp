@@ -114,6 +114,17 @@ void test_surface_reached_bc4_mip_chain_uses_block_dimensions() {
         "BC4 block sizing and level-3 micro-tile transition match AddrLib");
 }
 
+void test_mip_levels_are_padded_to_powers_of_two() {
+    const auto result = nwii::runtime::calculate_surface_levels(
+        {1, 3072, 256, 1, 12, 0x31, 0, 1, 4, 0});
+    test::require(std::holds_alternative<nwii::runtime::LatteSurfaceLevels>(result),
+                  "3072x256 BC1 mip chain is supported");
+    const auto& levels = std::get<nwii::runtime::LatteSurfaceLevels>(result).levels;
+    test::require(levels[0].pitch == 768 && levels[1].pitch == 512 &&
+                      levels[2].pitch == 256 && levels[2].tile_mode == 4,
+                  "384 and 192 blocks take rows of 512 and 256");
+}
+
 // A larger 2D surface exceeds the macro alignment, so it stays Tiled2DThin1
 // and keeps the macro swizzle bit; exercises the non-degrade branch.
 void test_surface_large_rgba8_stays_macro_tiled() {
@@ -301,6 +312,7 @@ int main() {
     test_surface_reached_explicit_1d_thin_16x8();
     test_surface_reached_linear_special_16x8_is_tightly_packed();
     test_surface_reached_explicit_2d_mip_chain();
+    test_mip_levels_are_padded_to_powers_of_two();
     test_surface_rejects_unreached_combos();
     return 0;
 }

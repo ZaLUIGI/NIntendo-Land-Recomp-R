@@ -129,6 +129,17 @@ constexpr uint32_t kSetAttribBufferImport = 0xC0006798;
 constexpr uint32_t kAttribData = 0x2F000000;
 constexpr uint32_t kDrawIndexedImport = 0xC0006178;
 constexpr uint32_t kIndexData = 0x30000000;
+constexpr uint32_t kGetLastFrameImport = 0xC0008000;
+constexpr uint32_t kCpuTimeToGpuTimeImport = 0xC0008008;
+constexpr uint32_t kDepthOnlyImport = 0xC0008010;
+constexpr uint32_t kCullOnlyImport = 0xC0008018;
+constexpr uint32_t kPrimitiveRestartImport = 0xC0008020;
+constexpr uint32_t kTvGammaImport = 0xC0008028;
+constexpr uint32_t kDrcGammaImport = 0xC0008030;
+constexpr uint32_t kBeginConditionalRenderImport = 0xC0008038;
+constexpr uint32_t kEndConditionalRenderImport = 0xC0008040;
+constexpr uint32_t kSetDefaultStateImport = 0xC0008048;
+constexpr uint32_t kLastFrameTexture = 0x31000000;
 
 ExecutionImage make_image(uint32_t attribute_bytes = 0x100) {
     ExecutionImage image;
@@ -313,7 +324,8 @@ void test_depth_stencil_control_reads_full_cafe_abi() {
     constexpr std::array<uint32_t, 13> expected{
         1, 1, 3, 1, 1, 2, 3, 4, 5, 6, 7, 0, 1};
     for (uint32_t index = 8; index < expected.size(); ++index) {
-        image.memory.write32(kStack + 8 + index * 4, expected[index], 0);
+        image.memory.write32(kStack + 8 + (index - 8) * 4, expected[index],
+                             0);
     }
 
     CafeRuntime runtime(image);
@@ -337,7 +349,7 @@ void test_depth_stencil_control_reads_full_cafe_abi() {
 
 void test_depth_stencil_stack_fault_is_atomic() {
     auto image = make_image();
-    image.memory.map(kStack, 0x2C, {true, true, false});
+    image.memory.map(kStack, 0x0C, {true, true, false});
     image.imports.emplace(
         kDepthStencilImport,
         nwii::runtime::ImportTarget{"gx2", "GX2SetDepthStencilControl"});
@@ -354,7 +366,7 @@ void test_depth_stencil_stack_fault_is_atomic() {
 
     test::require(stop.category == StopCategory::guest_fault &&
                       stop.fault_access == MemoryAccess::read &&
-                      stop.fault_address == kStack + 40 &&
+                      stop.fault_address == kStack + 8 &&
                       stop.fault_width == 20,
                   "GX2SetDepthStencilControl preflights stack arguments");
     test::require(runtime.gx2().state() == before,
@@ -387,7 +399,7 @@ void test_depth_stencil_stack_range_preflight() {
         CPUContext cpu;
         cpu.pc = kDepthStencilImport;
         cpu.lr = kReturn;
-        cpu.gpr[1] = kStack - 40;
+        cpu.gpr[1] = kStack - 8;
         for (uint32_t index = 0; index < 8; ++index) {
             cpu.gpr[3 + index] = expected[index];
         }
@@ -418,7 +430,7 @@ void test_depth_stencil_stack_range_preflight() {
         CPUContext cpu;
         cpu.pc = kDepthStencilImport;
         cpu.lr = kReturn;
-        cpu.gpr[1] = kStack - 40;
+        cpu.gpr[1] = kStack - 8;
         const auto stop = executor.run(cpu, 1);
 
         test::require(stop.category == StopCategory::guest_fault &&
@@ -462,7 +474,7 @@ void test_polygon_control_reads_overflow_argument() {
         nwii::runtime::ImportTarget{"gx2", "GX2SetPolygonControl"});
     constexpr std::array<uint32_t, 9> expected{
         1, 1, 0, 1, 2, 0, 1, 0, 1};
-    image.memory.write32(kStack + 40, expected[8], 0);
+    image.memory.write32(kStack + 8, expected[8], 0);
 
     CafeRuntime runtime(image);
     Executor executor(image);
@@ -1449,6 +1461,34 @@ void test_init_fetch_shader_emits_exact_latte_program() {
                   "no divisors for a fully per-vertex fetch shader");
 }
 
+void test_init_fetch_shader_packed_normal_format() {
+    constexpr uint32_t kSignedPackedNormal = 0x20B;
+    constexpr uint32_t kFetchWord1TopBytes = 0x16;
+    constexpr uint8_t kData2_10_10_10 = 25;
+    auto image = make_image();
+    image.memory.map(kFetchShader, 0x20, {true, true, false});
+    image.memory.map(kFetchBuffer, 0x40, {true, true, false});
+    image.memory.map(kAttribStreams, 0x20, {true, true, false});
+    image.imports.emplace(
+        kInitFetchShaderImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2InitFetchShaderEx"});
+    write_attrib_stream(image, 0, 0, 0, 0, kSignedPackedNormal, 0, 0,
+                        0x00010203, 3);
+
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    auto cpu = init_fetch_cpu(1);
+    executor.run(cpu, 1);
+
+    // The program is little-endian; the format is bits 22 to 27 of the word.
+    const uint32_t low = image.memory.read8(kFetchBuffer + kFetchWord1TopBytes, 0);
+    const uint32_t high =
+        image.memory.read8(kFetchBuffer + kFetchWord1TopBytes + 1, 0);
+    test::require((((high << 8 | low) >> 6) & 0x3F) == kData2_10_10_10,
+                  "packed normals are fetched as 2_10_10_10");
+}
+
 void test_init_fetch_shader_empty_attrib_set() {
     auto image = make_image();
     image.memory.map(kFetchShader, 0x20, {true, true, false});
@@ -2243,6 +2283,59 @@ void test_display_list_counts_hle_commands() {
         "GX2 display lists replay a command-aligned prefix");
 }
 
+void test_display_lists_copied_out_of_one_buffer_replay() {
+    auto image = make_image();
+    image.memory.map(kDisplayList, 0x200, {true, true, false});
+    image.imports.emplace(
+        kBeginDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2BeginDisplayListEx"});
+    image.imports.emplace(
+        kFlushImport, nwii::runtime::ImportTarget{"gx2", "GX2Flush"});
+    image.imports.emplace(
+        kEndDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2EndDisplayList"});
+    image.imports.emplace(
+        kCallDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2CallDisplayList"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    const auto run = [&executor](uint32_t import, uint32_t first,
+                                 uint32_t second) {
+        CPUContext cpu;
+        cpu.pc = import;
+        cpu.lr = kReturn;
+        cpu.gpr[3] = first;
+        cpu.gpr[4] = second;
+        executor.run(cpu, 1);
+        return cpu.gpr[3];
+    };
+    // Lists of one and of two flushes, joined at the copy's address.
+    constexpr uint32_t copy = kDisplayList + 0x100;
+    uint32_t copied = 0;
+    for (const uint32_t flushes : {1u, 2u}) {
+        run(kBeginDisplayListImport, kDisplayList, 0x100);
+        for (uint32_t i = 0; i < flushes; ++i) {
+            run(kFlushImport, 0, 0);
+        }
+        const uint32_t size = run(kEndDisplayListImport, 0, 0);
+        for (uint32_t offset = 0; offset < size; offset += 4) {
+            image.memory.write32(
+                copy + copied + offset,
+                image.memory.read32(kDisplayList + offset, 0), 0);
+        }
+        copied += size;
+    }
+    run(kBeginDisplayListImport, kDisplayList, 0x100);
+    run(kEndDisplayListImport, 0, 0);
+    const uint32_t before = runtime.gx2().state().flush_count;
+
+    run(kCallDisplayListImport, copy, copied);
+
+    test::require(runtime.gx2().state().flush_count == before + 3,
+                  "copies of display lists outlive the buffer they came from");
+}
+
 void test_display_list_rerecord_reuses_transient_storage() {
     auto image = make_image();
     image.memory.map(kDisplayList, 0x200, {true, true, false});
@@ -2474,6 +2567,58 @@ void test_display_list_payloads_survive_later_replays() {
             image.memory.read32(first + 0x34, 0) == 0x12345678 &&
             runtime.gx2().state().pixel_texture_addresses[3] == first,
         "GX2 display-list payloads remain immutable across later replays");
+}
+
+void test_vertex_texture_and_sampler_bind_directly_and_on_replay() {
+    constexpr uint32_t set_texture = 0xC0007000;
+    constexpr uint32_t set_sampler = 0xC0007008;
+    auto image = make_image();
+    image.memory.map(kDisplayList, 0x200, {true, true, false});
+    image.memory.map(kBoundTexture, 0x9C, {true, true, false});
+    image.memory.map(kSampler, 0x0C, {true, true, false});
+    for (const auto& [address, name] :
+         {std::pair{kBeginDisplayListImport, "GX2BeginDisplayListEx"},
+          std::pair{kEndDisplayListImport, "GX2EndDisplayList"},
+          std::pair{kCallDisplayListImport, "GX2CallDisplayList"},
+          std::pair{set_texture, "GX2SetVertexTexture"},
+          std::pair{set_sampler, "GX2SetVertexSampler"}}) {
+        image.imports.emplace(address,
+                              nwii::runtime::ImportTarget{"gx2", name});
+    }
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    const auto call = [&](uint32_t import, uint32_t first, uint32_t second) {
+        CPUContext cpu;
+        cpu.pc = import;
+        cpu.lr = kReturn;
+        cpu.gpr[3] = first;
+        cpu.gpr[4] = second;
+        executor.run(cpu, 1);
+        return cpu.gpr[3];
+    };
+    const auto& state = runtime.gx2().state();
+
+    call(set_texture, kBoundTexture, 1);
+    call(set_sampler, kSampler, 1);
+    test::require(state.vertex_texture_addresses[1] == kBoundTexture &&
+                      state.vertex_sampler_addresses[1] == kSampler &&
+                      state.pixel_texture_addresses[1] == 0,
+                  "vertex bindings are tracked apart from pixel ones");
+
+    call(kBeginDisplayListImport, kDisplayList, 0x100);
+    call(set_texture, kBoundTexture, 2);
+    call(set_sampler, kSampler, 2);
+    test::require(state.vertex_texture_addresses[2] == 0 &&
+                      state.vertex_sampler_addresses[2] == 0,
+                  "vertex bindings are recorded, not applied");
+    const uint32_t size = call(kEndDisplayListImport, 0, 0);
+    call(kCallDisplayListImport, kDisplayList, size);
+    test::require(state.vertex_texture_addresses[2] != 0 &&
+                      image.memory.read32(
+                          state.vertex_sampler_addresses[2], 0) ==
+                          image.memory.read32(kSampler, 0),
+                  "vertex bindings replay");
 }
 
 void test_call_display_list_validates_guest_commands() {
@@ -3809,6 +3954,495 @@ void test_swap_scan_buffers_advances_status() {
         "GX2SwapScanBuffers advances completed headless presentation");
 }
 
+void set_scan_buffer(Executor& executor, uint32_t import, uint32_t buffer,
+                     uint32_t size, uint32_t mode) {
+    CPUContext cpu;
+    cpu.pc = import;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = buffer;
+    cpu.gpr[4] = size;
+    cpu.gpr[5] = mode;
+    cpu.gpr[6] = 0x1A;
+    cpu.gpr[7] = 2;
+    executor.run(cpu, 1);
+}
+
+void test_get_last_frame_describes_tv_scan_buffer() {
+    auto image = make_image();
+    image.memory.map(kTvBuffer, 0x00FD2000, {true, true, false});
+    image.memory.map(kLastFrameTexture, 0x9C, {true, true, false});
+    image.imports.emplace(
+        kSetTvBufferImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetTVBuffer"});
+    image.imports.emplace(
+        kGetLastFrameImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GetLastFrame"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    set_scan_buffer(executor, kSetTvBufferImport, kTvBuffer, 0x00FD2000, 5);
+
+    CPUContext cpu;
+    cpu.pc = kGetLastFrameImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 1;
+    cpu.gpr[4] = kLastFrameTexture;
+    const auto stop = executor.run(cpu, 1);
+
+    const auto word = [&](uint32_t offset) {
+        return image.memory.read32(kLastFrameTexture + offset, 0);
+    };
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      cpu.gpr[3] == 1,
+                  "GX2GetLastFrame reports a frame for the TV");
+    test::require(word(0x00) == 1 && word(0x04) == 1920 &&
+                      word(0x08) == 1080 && word(0x0C) == 1 &&
+                      word(0x10) == 1 && word(0x14) == 0x1A &&
+                      word(0x18) == 0 && word(0x1C) == 1,
+                  "GX2GetLastFrame describes a 2D RGBA8 texture");
+    test::require(word(0x20) == 1920 * 1080 * 4 && word(0x24) == kTvBuffer &&
+                      word(0x28) == 0 && word(0x2C) == 0 &&
+                      word(0x30) == 16 && word(0x3C) == 1920,
+                  "GX2GetLastFrame points the texture at the scan buffer");
+    test::require(word(0x74) == 0 && word(0x78) == 1 && word(0x7C) == 0 &&
+                      word(0x80) == 1 && word(0x84) == 0x00010203,
+                  "GX2GetLastFrame views mip 0 and slice 0 with identity map");
+    test::require(word(0x88) == (1u | (239u << 8) | (1919u << 19)) &&
+                      word(0x8C) == (1079u | (0x1Au << 26)) &&
+                      word(0x90) == 0x06888000 && word(0x94) == 0 &&
+                      word(0x98) == 0x800000F0,
+                  "GX2GetLastFrame fills the texture register words");
+}
+
+void test_get_last_frame_describes_drc_scan_buffer() {
+    auto image = make_image();
+    image.memory.map(kDrcBuffer, 0x0032A000, {true, true, false});
+    image.memory.map(kLastFrameTexture, 0x9C, {true, true, false});
+    image.imports.emplace(
+        kSetDrcBufferImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDRCBuffer"});
+    image.imports.emplace(
+        kGetLastFrameImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GetLastFrame"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    set_scan_buffer(executor, kSetDrcBufferImport, kDrcBuffer, 0x0032A000, 1);
+
+    CPUContext cpu;
+    cpu.pc = kGetLastFrameImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 4;
+    cpu.gpr[4] = kLastFrameTexture;
+    executor.run(cpu, 1);
+
+    const auto word = [&](uint32_t offset) {
+        return image.memory.read32(kLastFrameTexture + offset, 0);
+    };
+    test::require(cpu.gpr[3] == 1 && word(0x04) == 854 && word(0x08) == 480 &&
+                      word(0x20) == 864 * 480 * 4 &&
+                      word(0x24) == kDrcBuffer && word(0x3C) == 864 &&
+                      word(0x88) == (1u | (107u << 8) | (853u << 19)),
+                  "GX2GetLastFrame describes the GamePad scan buffer");
+}
+
+void test_get_last_frame_without_scan_buffer_writes_nothing() {
+    auto image = make_image();
+    image.memory.map(kLastFrameTexture, 0x9C, {true, true, false});
+    image.imports.emplace(
+        kGetLastFrameImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GetLastFrame"});
+    for (uint32_t offset = 0; offset < 0x9C; offset += 4) {
+        image.memory.write32(kLastFrameTexture + offset, 0xA5A5A5A5, 0);
+    }
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+
+    for (const uint32_t target : {1u, 4u}) {
+        CPUContext cpu;
+        cpu.pc = kGetLastFrameImport;
+        cpu.lr = kReturn;
+        cpu.gpr[3] = target;
+        cpu.gpr[4] = kLastFrameTexture;
+        executor.run(cpu, 1);
+        test::require(cpu.gpr[3] == 0,
+                      "GX2GetLastFrame reports no frame before a buffer is set");
+    }
+    bool untouched = true;
+    for (uint32_t offset = 0; offset < 0x9C; offset += 4) {
+        untouched = untouched &&
+                    image.memory.read32(kLastFrameTexture + offset, 0) ==
+                        0xA5A5A5A5;
+    }
+    test::require(untouched, "GX2GetLastFrame leaves the texture alone");
+}
+
+void test_get_last_frame_rejects_unknown_target() {
+    auto image = make_image();
+    image.memory.map(kLastFrameTexture, 0x9C, {true, true, false});
+    image.imports.emplace(
+        kGetLastFrameImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GetLastFrame"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.pc = kGetLastFrameImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 2;
+    cpu.gpr[4] = kLastFrameTexture;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::guest_fault &&
+                      stop.fault_address == 2,
+                  "GX2GetLastFrame faults on an unknown scan target");
+}
+
+void test_get_last_frame_texture_fault_is_atomic() {
+    auto image = make_image();
+    image.memory.map(kTvBuffer, 0x00FD2000, {true, true, false});
+    image.memory.map(kLastFrameTexture, 0x20, {true, true, false});
+    image.imports.emplace(
+        kSetTvBufferImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetTVBuffer"});
+    image.imports.emplace(
+        kGetLastFrameImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GetLastFrame"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    set_scan_buffer(executor, kSetTvBufferImport, kTvBuffer, 0x00FD2000, 5);
+
+    CPUContext cpu;
+    cpu.pc = kGetLastFrameImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 1;
+    cpu.gpr[4] = kLastFrameTexture;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::guest_fault &&
+                      image.memory.read32(kLastFrameTexture + 0x04, 0) == 0,
+                  "GX2GetLastFrame faults before writing a short texture");
+}
+
+void test_cpu_time_to_gpu_time_inverts_gpu_to_cpu() {
+    auto image = make_image();
+    image.imports.emplace(
+        kGpuTimeImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2GPUTimeToCPUTime"});
+    image.imports.emplace(
+        kCpuTimeToGpuTimeImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2CPUTimeToGPUTime"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 0x11223344;
+    cpu.gpr[4] = 0x55667788;
+
+    cpu.pc = kGpuTimeImport;
+    executor.run(cpu, 1);
+    cpu.pc = kCpuTimeToGpuTimeImport;
+    cpu.instruction_count = 0;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      cpu.gpr[3] == 0x11223344 && cpu.gpr[4] == 0x55667788,
+                  "GX2CPUTimeToGPUTime undoes GX2GPUTimeToCPUTime");
+}
+
+void test_depth_only_control_clears_stencil_fields() {
+    auto image = make_image();
+    image.imports.emplace(
+        kDepthStencilImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDepthStencilControl"});
+    image.imports.emplace(
+        kDepthOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDepthOnlyControl"});
+    image.memory.map(kStack, 0x100, {true, true, false});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext full;
+    full.pc = kDepthStencilImport;
+    full.lr = kReturn;
+    full.gpr[1] = kStack;
+    for (uint32_t index = 0; index < 8; ++index) {
+        full.gpr[3 + index] = 1;
+    }
+    executor.run(full, 1);
+
+    CPUContext cpu;
+    cpu.pc = kDepthOnlyImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 1;
+    cpu.gpr[4] = 0;
+    cpu.gpr[5] = 3;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      runtime.gx2().state().depth_stencil.valid &&
+                      runtime.gx2().state().depth_stencil.args ==
+                          std::array<uint32_t, 13>{1, 0, 3, 0, 0, 0, 0, 0, 0,
+                                                   0, 0, 0, 0},
+                  "GX2SetDepthOnlyControl sets depth and ends stencil use");
+}
+
+void test_cull_only_control_clears_mode_and_offsets() {
+    auto image = make_image();
+    image.imports.emplace(
+        kPolygonControlImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetPolygonControl"});
+    image.imports.emplace(
+        kCullOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetCullOnlyControl"});
+    image.memory.map(kStack, 0x100, {true, true, false});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext full;
+    full.pc = kPolygonControlImport;
+    full.lr = kReturn;
+    full.gpr[1] = kStack;
+    for (uint32_t index = 0; index < 8; ++index) {
+        full.gpr[3 + index] = 1;
+    }
+    image.memory.write32(kStack + 8, 1, 0);
+    executor.run(full, 1);
+
+    CPUContext cpu;
+    cpu.pc = kCullOnlyImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 0;
+    cpu.gpr[4] = 1;
+    cpu.gpr[5] = 0;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      runtime.gx2().state().polygon_control.valid &&
+                      runtime.gx2().state().polygon_control.args ==
+                          std::array<uint32_t, 9>{0, 1, 0, 0, 0, 0, 0, 0, 0},
+                  "GX2SetCullOnlyControl sets culling and clears the rest");
+}
+
+void test_primitive_restart_index_records_index() {
+    auto image = make_image();
+    image.imports.emplace(
+        kPrimitiveRestartImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetPrimitiveRestartIndex"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.pc = kPrimitiveRestartImport;
+    cpu.lr = kReturn;
+    cpu.gpr[3] = 0xFFFF;
+    const auto stop = executor.run(cpu, 1);
+
+    test::require(stop.category == StopCategory::instruction_budget &&
+                      runtime.gx2().state().primitive_restart_index.valid &&
+                      runtime.gx2().state().primitive_restart_index.args ==
+                          std::array<uint32_t, 1>{0xFFFF},
+                  "GX2SetPrimitiveRestartIndex records the index");
+}
+
+void test_screen_gamma_records_float_argument() {
+    auto image = make_image();
+    image.imports.emplace(
+        kTvGammaImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetTVGamma"});
+    image.imports.emplace(
+        kDrcGammaImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDRCGamma"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.lr = kReturn;
+    cpu.pc = kTvGammaImport;
+    cpu.fpr[1][0] = std::bit_cast<uint64_t>(2.2);
+    executor.run(cpu, 1);
+    cpu.pc = kDrcGammaImport;
+    cpu.fpr[1][0] = std::bit_cast<uint64_t>(1.5);
+    cpu.instruction_count = 0;
+    executor.run(cpu, 1);
+
+    const auto& state = runtime.gx2().state();
+    test::require(state.tv_gamma.valid &&
+                      state.tv_gamma.args ==
+                          std::array<uint32_t, 1>{
+                              std::bit_cast<uint32_t>(2.2f)} &&
+                      state.drc_gamma.valid &&
+                      state.drc_gamma.args ==
+                          std::array<uint32_t, 1>{
+                              std::bit_cast<uint32_t>(1.5f)},
+                  "GX2SetTVGamma and GX2SetDRCGamma keep separate gammas");
+}
+
+void test_conditional_render_begins_and_ends() {
+    auto image = make_image();
+    image.imports.emplace(
+        kBeginConditionalRenderImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2QueryBeginConditionalRender"});
+    image.imports.emplace(
+        kEndConditionalRenderImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2QueryEndConditionalRender"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext begin;
+    begin.pc = kBeginConditionalRenderImport;
+    begin.lr = kReturn;
+    begin.gpr[3] = 0;
+    begin.gpr[4] = 0x2F100000;
+    begin.gpr[5] = 1;
+    begin.gpr[6] = 0;
+    executor.run(begin, 1);
+
+    const auto& state = runtime.gx2().state();
+    test::require(state.conditional_render.valid &&
+                      state.conditional_render.args ==
+                          std::array<uint32_t, 4>{0, 0x2F100000, 1, 0},
+                  "GX2QueryBeginConditionalRender records the predicate");
+
+    CPUContext end;
+    end.pc = kEndConditionalRenderImport;
+    end.lr = kReturn;
+    executor.run(end, 1);
+    test::require(!state.conditional_render.valid,
+                  "GX2QueryEndConditionalRender stops the predicate");
+}
+
+void test_set_default_state_restores_defaults() {
+    auto image = make_image();
+    image.imports.emplace(
+        kSetDefaultStateImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDefaultState"});
+    image.imports.emplace(
+        kPrimitiveRestartImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetPrimitiveRestartIndex"});
+    image.imports.emplace(
+        kCullOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetCullOnlyControl"});
+    image.imports.emplace(
+        kDepthOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDepthOnlyControl"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.lr = kReturn;
+    cpu.pc = kPrimitiveRestartImport;
+    cpu.gpr[3] = 7;
+    executor.run(cpu, 1);
+    cpu.pc = kCullOnlyImport;
+    cpu.gpr[3] = 1;
+    cpu.gpr[4] = 1;
+    cpu.gpr[5] = 1;
+    cpu.instruction_count = 0;
+    executor.run(cpu, 1);
+    cpu.pc = kDepthOnlyImport;
+    cpu.instruction_count = 0;
+    executor.run(cpu, 1);
+
+    cpu.pc = kSetDefaultStateImport;
+    cpu.instruction_count = 0;
+    const auto stop = executor.run(cpu, 1);
+
+    const auto& state = runtime.gx2().state();
+    test::require(
+        stop.category == StopCategory::instruction_budget &&
+            state.primitive_restart_index.args ==
+                std::array<uint32_t, 1>{0xFFFFFFFFu} &&
+            state.polygon_control.args ==
+                std::array<uint32_t, 9>{0, 0, 0, 0, 2, 2, 0, 0, 0} &&
+            state.depth_stencil.args ==
+                std::array<uint32_t, 13>{1, 1, 1, 0, 0, 7, 2, 2, 2, 7, 2, 2,
+                                         2} &&
+            state.color_control.args ==
+                std::array<uint32_t, 4>{0xCC, 0, 0, 1} &&
+            state.target_channel_masks.valid,
+        "GX2SetDefaultState restores every default render state");
+}
+
+void test_state_setters_replay_from_display_list() {
+    auto image = make_image();
+    image.memory.map(kDisplayList, 0x200, {true, true, false});
+    image.imports.emplace(
+        kBeginDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2BeginDisplayListEx"});
+    image.imports.emplace(
+        kCullOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetCullOnlyControl"});
+    image.imports.emplace(
+        kDepthOnlyImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetDepthOnlyControl"});
+    image.imports.emplace(
+        kTvGammaImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetTVGamma"});
+    image.imports.emplace(
+        kEndDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2EndDisplayList"});
+    image.imports.emplace(
+        kCallDisplayListImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2CallDisplayList"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext begin;
+    begin.pc = kBeginDisplayListImport;
+    begin.lr = kReturn;
+    begin.gpr[3] = kDisplayList;
+    begin.gpr[4] = 0x200;
+    executor.run(begin, 1);
+    CPUContext cull;
+    cull.pc = kCullOnlyImport;
+    cull.lr = kReturn;
+    cull.gpr[3] = 1;
+    cull.gpr[4] = 0;
+    cull.gpr[5] = 1;
+    executor.run(cull, 1);
+    CPUContext depth;
+    depth.pc = kDepthOnlyImport;
+    depth.lr = kReturn;
+    depth.gpr[3] = 1;
+    depth.gpr[4] = 1;
+    depth.gpr[5] = 2;
+    executor.run(depth, 1);
+    CPUContext gamma;
+    gamma.pc = kTvGammaImport;
+    gamma.lr = kReturn;
+    gamma.fpr[1][0] = std::bit_cast<uint64_t>(0.5);
+    executor.run(gamma, 1);
+    CPUContext end;
+    end.pc = kEndDisplayListImport;
+    end.lr = kReturn;
+    executor.run(end, 1);
+
+    const auto& state = runtime.gx2().state();
+    test::require(!state.polygon_control.valid && !state.depth_stencil.valid &&
+                      !state.tv_gamma.valid,
+                  "recorded state setters do not run while recording");
+    CPUContext call;
+    call.pc = kCallDisplayListImport;
+    call.lr = kReturn;
+    call.gpr[3] = kDisplayList;
+    call.gpr[4] = end.gpr[3];
+    executor.run(call, 1);
+
+    test::require(
+        state.polygon_control.args ==
+                std::array<uint32_t, 9>{1, 0, 1, 0, 0, 0, 0, 0, 0} &&
+            state.depth_stencil.args ==
+                std::array<uint32_t, 13>{1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                         0} &&
+            state.tv_gamma.args ==
+                std::array<uint32_t, 1>{std::bit_cast<uint32_t>(0.5f)},
+        "recorded state setters take effect when the list is called");
+}
+
 } // namespace
 
 int main() {
@@ -3849,6 +4483,7 @@ int main() {
     test_invalidate_unmapped_buffer_faults_atomically();
     test_calc_fetch_shader_size_matches_latte_formula();
     test_init_fetch_shader_emits_exact_latte_program();
+    test_init_fetch_shader_packed_normal_format();
     test_init_fetch_shader_empty_attrib_set();
     test_init_fetch_shader_struct_fault_is_atomic();
     test_init_fetch_shader_buffer_fault_is_atomic();
@@ -3875,11 +4510,13 @@ int main() {
     test_set_pixel_shader_tracks_shader();
     test_set_fetch_shader_tracks_shader();
     test_set_pixel_sampler_tracks_slot_and_rejects_invalid_id();
+    test_vertex_texture_and_sampler_bind_directly_and_on_replay();
     test_get_current_display_list_returns_active_buffer();
     test_nested_display_list_restores_outer_buffer();
     test_calc_surface_struct_fault_is_atomic();
     test_end_display_list_returns_size_and_clears_active_buffer();
     test_display_list_counts_hle_commands();
+    test_display_lists_copied_out_of_one_buffer_replay();
     test_display_list_rerecord_reuses_transient_storage();
     test_display_list_captures_transient_index_data();
     test_display_list_payloads_survive_later_replays();
@@ -3918,5 +4555,18 @@ int main() {
     test_set_context_state_tracks_bound_shadow_state();
     test_flush_submits_pending_command_state();
     test_draw_done_flushes_and_reports_completion();
+    test_get_last_frame_describes_tv_scan_buffer();
+    test_get_last_frame_describes_drc_scan_buffer();
+    test_get_last_frame_without_scan_buffer_writes_nothing();
+    test_get_last_frame_rejects_unknown_target();
+    test_get_last_frame_texture_fault_is_atomic();
+    test_cpu_time_to_gpu_time_inverts_gpu_to_cpu();
+    test_depth_only_control_clears_stencil_fields();
+    test_cull_only_control_clears_mode_and_offsets();
+    test_primitive_restart_index_records_index();
+    test_screen_gamma_records_float_argument();
+    test_conditional_render_begins_and_ends();
+    test_set_default_state_restores_defaults();
+    test_state_setters_replay_from_display_list();
     return 0;
 }

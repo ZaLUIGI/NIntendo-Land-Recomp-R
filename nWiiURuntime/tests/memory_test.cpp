@@ -289,6 +289,25 @@ int main() {
     test::require(partial_storage.bytes[4] == 0xCA && flat_storage[4] == 0x00,
                   "short flat mapping is refused and falls back to callbacks");
 
+    GuestMemory flat_space;
+    flat_space.map(0x1000, 0x2000, {true, true, false});
+    flat_space.write32(0x1FFE, 0x12345678u, 0);
+    flat_space.use_flat_space();
+    test::require(flat_space.read32(0x1FFE, 0) == 0x12345678u,
+                  "a flat space keeps the bytes already written");
+    flat_space.map(0xFFFFF000u, 0x1000, {true, true, false});
+    flat_space.write8(0xFFFFFFFFu, 0x5A, 0);
+    test::require(flat_space.read32(0xFFFFFFFCu, 0) == 0x5Au,
+                  "a mapping added later reaches the last guest address");
+    bool flat_fault = false;
+    try {
+        std::array<uint8_t, 8> bytes{};
+        flat_space.read_bytes(0x2FFC, bytes, 0);
+    } catch (const GuestFault&) {
+        flat_fault = true;
+    }
+    test::require(flat_fault, "a checked read past a flat mapping faults");
+
     const nwii::runtime::CPUContext context;
     test::require(context.gpr == std::array<uint32_t, 32>{}, "zero GPRs");
     test::require(

@@ -19,6 +19,10 @@ namespace nwii::runtime {
 //
 // A name this table does not know is a load-time error. The alternative is a
 // hook that silently never fires, which costs a full rebuild to notice.
+//
+// A routine that replaces guest code finishes by setting `pc`, usually to
+// `lr`. One that leaves `pc` where it was only looks or adjusts, and the guest
+// code at the address runs after it.
 NativeThunk find_native_hook(std::string_view name);
 
 // Every name find_native_hook accepts, sorted. `nwiiu-run --list-hooks` prints

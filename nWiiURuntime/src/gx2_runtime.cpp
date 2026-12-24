@@ -2,6 +2,8 @@
 
 #include "runtime/cafe_abi.h"
 #include "runtime/cafe_runtime.h"
+#include "runtime/gx2_commands.h"
+#include "runtime/gx2_surface_copy.h"
 #include "runtime/execution_image.h"
 #include "runtime/latte_surface.h"
 #include "runtime/memory.h"
@@ -29,6 +31,26 @@ constexpr uint32_t kDefaultAppIoStackSize = 0x1000;
 constexpr uint32_t kContextStateSize = 0xA100;
 constexpr uint32_t kColorBufferSize = 0x9C;
 constexpr uint32_t kTextureSize = 0x9C;
+constexpr uint32_t kTextureDimension = 0x00;
+constexpr uint32_t kTextureWidth = 0x04;
+constexpr uint32_t kTextureHeight = 0x08;
+constexpr uint32_t kTextureDepth = 0x0C;
+constexpr uint32_t kTextureMipLevels = 0x10;
+constexpr uint32_t kTextureFormat = 0x14;
+constexpr uint32_t kTextureUse = 0x1C;
+constexpr uint32_t kTextureImageSize = 0x20;
+constexpr uint32_t kTextureImage = 0x24;
+constexpr uint32_t kTextureTileMode = 0x30;
+constexpr uint32_t kTexturePitch = 0x3C;
+constexpr uint32_t kTextureViewNumMips = 0x78;
+constexpr uint32_t kTextureViewNumSlices = 0x80;
+constexpr uint32_t kTextureComponentMap = 0x84;
+constexpr uint32_t kScanTargetTv = 1;
+constexpr uint32_t kScanTargetDrc = 4;
+constexpr uint32_t kTileModeLinearSpecial = 16;
+constexpr uint32_t kSurfaceFormatRgba8 = 0x1A;
+constexpr uint32_t kSurfaceUseTexture = 1;
+constexpr uint32_t kIdentityComponentMap = 0x00010203;
 constexpr uint32_t kDepthBufferSize = 0xAC;
 constexpr uint32_t kContextProfilingOffset = 0x9800;
 constexpr uint32_t kContextDisplayListSizeOffset = 0x9804;
@@ -204,9 +226,13 @@ void bind_attrib_buffer(GuestMemory& memory, const CPUContext& cpu,
     const uint32_t size = cpu.gpr[4];
     const uint32_t stride = cpu.gpr[5];
     const uint32_t address = cpu.gpr[6];
-    if (index >= buffers.size() || size == 0) {
+    if (index >= buffers.size()) {
         throw GuestFault("invalid GX2 attribute buffer", address, size, cpu.pc,
                          MemoryAccess::read);
+    }
+    if (size == 0) {
+        buffers[index] = {};
+        return;
     }
     memory.validate_range(address, size, cpu.pc, MemoryAccess::read);
     buffers[index] = {true, address, size, stride};
@@ -236,6 +262,9 @@ void clear_range(GuestMemory& memory, uint32_t address, uint32_t size,
         memory.write8(address + offset, 0, pc);
     }
 }
+// The ninth integer argument follows the caller's back chain and saved LR.
+constexpr uint32_t kStackArgumentOffset = 8;
+
 template <size_t Count>
 std::array<uint32_t, Count> integer_arguments(const CPUContext& cpu,
                                               GuestMemory& memory) {
@@ -247,7 +276,7 @@ std::array<uint32_t, Count> integer_arguments(const CPUContext& cpu,
     if constexpr (Count > 8) {
         constexpr uint32_t stack_bytes = (Count - 8) * sizeof(uint32_t);
         const auto stack_address =
-            static_cast<uint64_t>(cpu.gpr[1]) + 8 + 8 * sizeof(uint32_t);
+            static_cast<uint64_t>(cpu.gpr[1]) + kStackArgumentOffset;
         if (stack_address + stack_bytes > 0x100000000ull) {
             throw GuestFault("invalid Cafe stack argument area", cpu.gpr[1],
                              stack_bytes, cpu.pc, MemoryAccess::read);
@@ -287,6 +316,7 @@ void apply_default_state(Gx2State& state) {
     state.target_channel_masks =
         {true, {0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF}};
     state.alpha_to_mask = {true, {0, 0}};
+    state.primitive_restart_index = {true, {0xFFFFFFFFu}};
     state.default_state_initialized = true;
 }
 
@@ -351,7 +381,7 @@ uint32_t attrib_data_format(uint32_t format, uint32_t pc) {
     case 0x08: return 16;  // FMT_16_16_FLOAT
     case 0x09: return 22;  // FMT_10_11_11_FLOAT
     case 0x0A: return 26;  // FMT_8_8_8_8
-    case 0x0B: return 27;  // FMT_10_10_10_2
+    case 0x0B: return 25;  // FMT_2_10_10_10
     case 0x0C: return 29;  // FMT_32_32
     case 0x0D: return 30;  // FMT_32_32_FLOAT
     case 0x0E: return 31;  // FMT_16_16_16_16
@@ -733,122 +763,6 @@ void calc_surface_size_and_alignment(GuestMemory& memory, CPUContext& cpu) {
                    layout.mip_level_offsets[index], pc);
     }
 }
-void copy_surface(GuestMemory& memory, CPUContext& cpu) {
-    constexpr uint32_t surface_size = 0x74;
-    constexpr uint32_t tiled_1d_thin1 = 2;
-    constexpr uint32_t tiled_2d_thin1 = 4;
-    const uint32_t source = cpu.gpr[3];
-    const uint32_t destination = cpu.gpr[6];
-    const uint32_t pc = cpu.pc;
-    memory.validate_range(source, surface_size, pc, MemoryAccess::read);
-    memory.validate_range(destination, surface_size, pc, MemoryAccess::read);
-
-    const uint32_t source_width = read_be32(memory, source + 0x04, pc);
-    const uint32_t source_height = read_be32(memory, source + 0x08, pc);
-    const uint32_t destination_width =
-        read_be32(memory, destination + 0x04, pc);
-    const uint32_t destination_height =
-        read_be32(memory, destination + 0x08, pc);
-    const uint32_t source_format = read_be32(memory, source + 0x14, pc);
-    const uint32_t destination_format =
-        read_be32(memory, destination + 0x14, pc);
-    const uint32_t source_aa = read_be32(memory, source + 0x18, pc);
-    const uint32_t destination_aa =
-        read_be32(memory, destination + 0x18, pc);
-    const uint32_t source_image_size = read_be32(memory, source + 0x20, pc);
-    const uint32_t destination_image_size =
-        read_be32(memory, destination + 0x20, pc);
-    const uint32_t source_image = read_be32(memory, source + 0x24, pc);
-    const uint32_t destination_image =
-        read_be32(memory, destination + 0x24, pc);
-    const uint32_t source_mode = read_be32(memory, source + 0x30, pc);
-    const uint32_t destination_mode =
-        read_be32(memory, destination + 0x30, pc);
-    const uint32_t source_swizzle = read_be32(memory, source + 0x34, pc);
-    const uint32_t destination_swizzle =
-        read_be32(memory, destination + 0x34, pc);
-    const uint32_t source_pitch = read_be32(memory, source + 0x3C, pc);
-    const uint32_t destination_pitch =
-        read_be32(memory, destination + 0x3C, pc);
-
-    uint32_t bytes_per_element = 0;
-    switch (source_format & 0x3Fu) {
-    case 0x07:
-        bytes_per_element = 2;
-        break;
-    case 0x0E:
-        bytes_per_element = 4;
-        break;
-    case 0x1A:
-        bytes_per_element = 4;
-        break;
-    }
-
-    const auto supported_mode = supported_surface_mode;
-    if (cpu.gpr[4] != 0 || cpu.gpr[5] != 0 || cpu.gpr[7] != 0 ||
-        cpu.gpr[8] != 0 || bytes_per_element == 0 ||
-        destination_format != source_format || source_aa != 0 ||
-        destination_aa != 0 || source_width == 0 || source_height == 0 ||
-        destination_width == 0 || destination_height == 0 ||
-        !supported_mode(source_mode) || !supported_mode(destination_mode)) {
-        throw GuestFault("unsupported GX2CopySurface layout", source,
-                         surface_size, pc, MemoryAccess::read);
-    }
-
-    const auto required_size = [bytes_per_element](
-                                   uint32_t pitch, uint32_t height,
-                                   uint32_t mode) -> uint64_t {
-        if (pitch == 0 ||
-            (mode == tiled_1d_thin1 && (pitch & 7u) != 0) ||
-            (mode == tiled_2d_thin1 && (pitch & 31u) != 0)) {
-            return std::numeric_limits<uint64_t>::max();
-        }
-        const uint64_t stored_height =
-            mode == tiled_1d_thin1
-                ? (static_cast<uint64_t>(height) + 7u) & ~uint64_t{7}
-            : mode == tiled_2d_thin1
-                ? (static_cast<uint64_t>(height) + 15u) & ~uint64_t{15}
-                : height;
-        return static_cast<uint64_t>(pitch) * stored_height *
-               bytes_per_element;
-    };
-    if (source_pitch < source_width ||
-        destination_pitch < destination_width ||
-        required_size(source_pitch, source_height, source_mode) >
-            source_image_size ||
-        required_size(destination_pitch, destination_height,
-                      destination_mode) > destination_image_size) {
-        throw GuestFault("invalid GX2CopySurface image size", source,
-                         surface_size, pc, MemoryAccess::read);
-    }
-    memory.validate_range(source_image, source_image_size, pc,
-                          MemoryAccess::read);
-    memory.validate_range(destination_image, destination_image_size, pc,
-                          MemoryAccess::write);
-
-    for (uint32_t y = 0; y < destination_height; ++y) {
-        const uint32_t source_y = static_cast<uint32_t>(
-            static_cast<uint64_t>(source_height) * y / destination_height);
-        for (uint32_t x = 0; x < destination_width; ++x) {
-            const uint32_t source_x = static_cast<uint32_t>(
-                static_cast<uint64_t>(source_width) * x / destination_width);
-            const uint32_t source_offset = surface_pixel_offset(
-                source_x, source_y, source_pitch, source_mode, source_swizzle,
-                bytes_per_element);
-            const uint32_t destination_offset = surface_pixel_offset(
-                x, y, destination_pitch, destination_mode,
-                destination_swizzle, bytes_per_element);
-            for (uint32_t byte = 0; byte < bytes_per_element; ++byte) {
-                memory.write8(destination_image + destination_offset + byte,
-                              memory.read8(source_image + source_offset + byte,
-                                           pc),
-                              pc);
-            }
-        }
-    }
-}
-
-
 // Source: Decaf gx2_texture.cpp GX2InitTextureRegs + latte_registers_sq.h
 // SQ_TEX_RESOURCE_WORD{0,1,4,5,6}_N bit layouts / latte_enum_sq.h enum values.
 // Packs the five deterministic Latte texture-resource register words from the
@@ -982,6 +896,42 @@ void init_texture_regs(GuestMemory& memory, CPUContext& cpu) {
     write_be32(memory, address + 0x98, word6, pc);
 }
 
+// Describes the scan buffer in place as a 2D texture; false while the target
+// has not been given a buffer.
+bool describe_last_frame(GuestMemory& memory, const Gx2ScanBufferState& scan,
+                         const CPUContext& cpu) {
+    const uint32_t texture = cpu.gpr[4];
+    const uint32_t pc = cpu.pc;
+    memory.validate_range(texture, kTextureSize, pc, MemoryAccess::write);
+    if (!scan.valid) {
+        return false;
+    }
+    for (uint32_t offset = 0; offset < kTextureSize; offset += 4) {
+        write_be32(memory, texture + offset, 0, pc);
+    }
+    write_be32(memory, texture + kTextureDimension, 1, pc);
+    write_be32(memory, texture + kTextureWidth, scan.width, pc);
+    write_be32(memory, texture + kTextureHeight, scan.height, pc);
+    write_be32(memory, texture + kTextureDepth, 1, pc);
+    write_be32(memory, texture + kTextureMipLevels, 1, pc);
+    write_be32(memory, texture + kTextureFormat, kSurfaceFormatRgba8, pc);
+    write_be32(memory, texture + kTextureUse, kSurfaceUseTexture, pc);
+    write_be32(memory, texture + kTextureImageSize,
+               scan.pitch * scan.height * 4, pc);
+    write_be32(memory, texture + kTextureImage, scan.address, pc);
+    write_be32(memory, texture + kTextureTileMode, kTileModeLinearSpecial,
+               pc);
+    write_be32(memory, texture + kTexturePitch, scan.pitch, pc);
+    write_be32(memory, texture + kTextureViewNumMips, 1, pc);
+    write_be32(memory, texture + kTextureViewNumSlices, 1, pc);
+    write_be32(memory, texture + kTextureComponentMap, kIdentityComponentMap,
+               pc);
+    CPUContext regs = cpu;
+    regs.gpr[3] = texture;
+    init_texture_regs(memory, regs);
+    return true;
+}
+
 // Source: Decaf gx2_sampler.cpp GX2InitSamplerClamping + latte_registers_sq.h
 // SQ_TEX_SAMPLER_WORD0_N. Replaces the CLAMP_X/Y/Z fields (bits 0-2/3-5/6-8) of
 // the existing GX2Sampler word0 with the three clamp-mode arguments, preserving
@@ -1057,9 +1007,9 @@ void init_sampler_lod(GuestMemory& memory, CPUContext& cpu) {
     float lod_bias = std::min(std::max(fp(3), -32.0f), 32.0f);
 
     const uint32_t min_lod =
-        static_cast<uint32_t>(lod_min * 64.0f) & 0x3FFu;
+        std::min(static_cast<uint32_t>(lod_min * 64.0f), 0x3FFu);
     const uint32_t max_lod =
-        static_cast<uint32_t>(lod_max * 64.0f) & 0x3FFu;
+        std::min(static_cast<uint32_t>(lod_max * 64.0f), 0x3FFu);
     const uint32_t lod_bias_bits =
         static_cast<uint32_t>(static_cast<int32_t>(lod_bias * 64.0f)) & 0xFFFu;
 
@@ -1295,11 +1245,7 @@ uint32_t Gx2Runtime::register_display_list_handler(std::string name,
         : name == "GX2SetPolygonControl"    ? 1
                                              : 0);
     display_list_payload_bytes_.push_back(
-        name == "GX2SetPixelTexture" ||
-                name == "GX2SetColorBuffer" ||
-                name == "GX2SetColorBufferRegs"
-            ? kTextureSize
-            : 0);
+        gx2_command_struct_size(name));
     display_list_handler_names_.push_back(std::move(name));
     display_list_handlers_.push_back(std::move(handler));
     return static_cast<uint32_t>(display_list_handlers_.size());
@@ -1328,7 +1274,7 @@ bool Gx2Runtime::record_display_list_command(uint32_t command,
         recorded.gpr[index] = cpu.gpr[3 + index];
         recorded.fpr[index] = cpu.fpr[1 + index][0];
     }
-    const uint32_t stack = cpu.gpr[1] + 40;
+    const uint32_t stack = cpu.gpr[1] + kStackArgumentOffset;
     for (uint32_t index = 0; index < stack_words; ++index) {
         recorded.stack[index] =
             memory_.read32(stack + index * 4, cpu.pc);
@@ -1381,13 +1327,49 @@ bool Gx2Runtime::record_display_list_command(uint32_t command,
     return true;
 }
 
-void Gx2Runtime::replay_display_list(uint32_t address, uint32_t size,
+void Gx2Runtime::reserve_replay_data(RecordedDisplayList& display_list,
                                      uint32_t pc) {
-    const auto found = recorded_display_lists_.find(address);
-    if (found == recorded_display_lists_.end()) {
+    uint64_t required = 0;
+    for (const auto& command : display_list.commands) {
+        if (!command.data.empty()) {
+            required = (required + 15) & ~uint64_t{15};
+            required += command.data.size();
+        }
+    }
+    if (required <= display_list.replay_capacity) {
         return;
     }
-    const auto& display_list = found->second;
+    replay_data_cursor_ = (replay_data_cursor_ + 15) & ~uint32_t{15};
+    if (required > kDisplayListReplayScratchSize - replay_data_cursor_) {
+        throw GuestFault("GX2 display list replay arena exhausted",
+                         kDisplayListReplayScratch + replay_data_cursor_,
+                         required, pc, MemoryAccess::write);
+    }
+    display_list.replay_address =
+        kDisplayListReplayScratch + replay_data_cursor_;
+    display_list.replay_capacity = static_cast<uint32_t>(required);
+    replay_data_cursor_ += display_list.replay_capacity;
+}
+
+// The game may join copied lists, so one call can run several.
+void Gx2Runtime::call_display_list(uint32_t address, uint32_t size,
+                                   uint32_t pc) {
+    while (size != 0) {
+        auto* display_list = recorded_display_lists_.called(
+            memory_.read32(address, pc), address);
+        if (display_list == nullptr || display_list->size == 0) {
+            return;
+        }
+        const uint32_t part = std::min(size, display_list->size);
+        reserve_replay_data(*display_list, pc);
+        replay_display_list(*display_list, part, pc);
+        address += part;
+        size -= part;
+    }
+}
+
+void Gx2Runtime::replay_display_list(RecordedDisplayList& display_list,
+                                     uint32_t size, uint32_t pc) {
     uint32_t replay_data_offset = 0;
 
     for (const auto& recorded : display_list.commands) {
@@ -1396,7 +1378,8 @@ void Gx2Runtime::replay_display_list(uint32_t address, uint32_t size,
         if (size < display_list.size) {
             if (command_size > size) {
                 throw GuestFault("GX2 display list ends within an HLE command",
-                                 address, size, pc, MemoryAccess::read);
+                                 display_list.address, size, pc,
+                                 MemoryAccess::read);
             }
             size -= command_size;
         }
@@ -1413,7 +1396,7 @@ void Gx2Runtime::replay_display_list(uint32_t address, uint32_t size,
                 memory_.write32(kDisplayListReplayScratch + index * 4,
                                 recorded.stack[index], pc);
             }
-            replay.gpr[1] = kDisplayListReplayScratch - 40;
+            replay.gpr[1] = kDisplayListReplayScratch - kStackArgumentOffset;
         }
         if (!recorded.data.empty()) {
             replay_data_offset =
@@ -1476,6 +1459,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                              sample_gpu_cycle);
     runtime.register_handler(
         "gx2", "GX2GPUTimeToCPUTime",
+        [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
+    runtime.register_handler(
+        "gx2", "GX2CPUTimeToGPUTime",
         [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
     runtime.register_handler(
         "gx2", "GX2Flush", [this](CPUContext&, GuestMemory&) {
@@ -1554,19 +1540,19 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             state_ = pending;
             return HleAction::return_to_lr;
         });
-    const auto call_display_list = [this](CPUContext& cpu, GuestMemory&) {
+    const auto call_handler = [this](CPUContext& cpu, GuestMemory&) {
         memory_.validate_range(cpu.gpr[3], cpu.gpr[4], cpu.pc,
                                MemoryAccess::read);
         if (std::getenv("NWIIU_DL_TRACE") != nullptr) {
             std::fprintf(stderr, "DLCALL address=%08X size=%u\n", cpu.gpr[3],
                          cpu.gpr[4]);
         }
-        replay_display_list(cpu.gpr[3], cpu.gpr[4], cpu.pc);
+        call_display_list(cpu.gpr[3], cpu.gpr[4], cpu.pc);
         return HleAction::return_to_lr;
     };
-    runtime.register_handler("gx2", "GX2CallDisplayList", call_display_list);
+    runtime.register_handler("gx2", "GX2CallDisplayList", call_handler);
     runtime.register_handler("gx2", "GX2DirectCallDisplayList",
-                             call_display_list);
+                             call_handler);
     runtime.register_handler(
         "gx2", "GX2BeginDisplayListEx",
         [this](CPUContext& cpu, GuestMemory&) {
@@ -1653,45 +1639,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             const uint32_t core =
                 machine_ == nullptr ? 0 : machine_->current_core_id();
             auto& commands = recording_display_lists_[core];
-            uint64_t payload_size = 0;
-            for (const auto& command : commands) {
-                if (!command.data.empty()) {
-                    payload_size = (payload_size + 15) & ~uint64_t{15};
-                    payload_size += command.data.size();
-                }
+            const uint32_t id = recorded_display_lists_.store(
+                display_list.address, size, std::move(commands));
+            for (uint32_t offset = 0; offset < size;
+                 offset += kDisplayListCommandTokenSize) {
+                memory_.write32(display_list.address + offset, id, cpu.pc);
             }
-            if (payload_size > kDisplayListReplayScratchSize - 0x1000) {
-                throw GuestFault("GX2 display list payload is too large",
-                                 kDisplayListReplayScratch + 0x1000,
-                                 payload_size, cpu.pc, MemoryAccess::write);
-            }
-            uint32_t replay_address = 0;
-            uint32_t replay_capacity = 0;
-            const auto previous =
-                recorded_display_lists_.find(display_list.address);
-            if (previous != recorded_display_lists_.end()) {
-                replay_address = previous->second.replay_address;
-                replay_capacity = previous->second.replay_capacity;
-            }
-            const uint32_t required = static_cast<uint32_t>(payload_size);
-            if (required > replay_capacity) {
-                replay_data_cursor_ =
-                    (replay_data_cursor_ + 15) & ~uint32_t{15};
-                if (required >
-                    kDisplayListReplayScratchSize - replay_data_cursor_) {
-                    throw GuestFault("GX2 display list replay arena exhausted",
-                                     kDisplayListReplayScratch +
-                                         replay_data_cursor_,
-                                     required, cpu.pc, MemoryAccess::write);
-                }
-                replay_address =
-                    kDisplayListReplayScratch + replay_data_cursor_;
-                replay_capacity = required;
-                replay_data_cursor_ += required;
-            }
-            recorded_display_lists_[display_list.address] = {
-                size, display_list.capacity, replay_address, replay_capacity,
-                std::move(commands)};
             if (std::getenv("NWIIU_DL_TRACE") != nullptr) {
                 std::fprintf(stderr, "DLEND size=%u\n", size);
             }
@@ -1755,6 +1708,19 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
+        "gx2", "GX2SetVertexSampler",
+        [this](CPUContext& cpu, GuestMemory&) {
+            const uint32_t id = cpu.gpr[4];
+            if (id >= state_.vertex_sampler_addresses.size()) {
+                throw GuestFault("invalid GX2 vertex sampler id", id, 4,
+                                 cpu.pc, MemoryAccess::read);
+            }
+            memory_.validate_range(cpu.gpr[3], 0x0C, cpu.pc,
+                                   MemoryAccess::read);
+            state_.vertex_sampler_addresses[id] = cpu.gpr[3];
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
         "gx2", "GX2CalcColorBufferAuxInfo",
         [this](CPUContext& cpu, GuestMemory&) {
             memory_.validate_range(cpu.gpr[3], kColorBufferSize, cpu.pc,
@@ -1793,7 +1759,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "gx2", "GX2CopySurface", [this](CPUContext& cpu, GuestMemory&) {
-            copy_surface(memory_, cpu);
+            copy_guest_surface(memory_, {cpu.gpr[3], cpu.gpr[4], cpu.gpr[5]},
+                               {cpu.gpr[6], cpu.gpr[7], cpu.gpr[8]}, cpu.pc);
+            state_.last_surface_copy = {true,
+                                        {cpu.gpr[3], cpu.gpr[4], cpu.gpr[5],
+                                         cpu.gpr[6], cpu.gpr[7], cpu.gpr[8]}};
+            notify(Gx2Event::copy_surface);
             return HleAction::return_to_lr;
         });
     for (const char* symbol :
@@ -1944,13 +1915,28 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             if (read_be32(memory_, cpu.gpr[3] + 0x7C, cpu.pc) == 0) {
                 write_be32(memory_, cpu.gpr[3] + 0x7C, 1, cpu.pc);
             }
-            copy_color_buffer_to_scan(
-                cpu.gpr[3],
-                target == 1 ? state_.tv_scan_buffer : state_.drc_scan_buffer,
-                cpu.pc);
+            if (!gpu_surfaces_) {
+                copy_color_buffer_to_scan(cpu.gpr[3],
+                                          target == 1 ? state_.tv_scan_buffer
+                                                      : state_.drc_scan_buffer,
+                                          cpu.pc);
+            }
             state_.last_scan_copy = {true, {cpu.gpr[3], target}};
             ++state_.scan_copy_count;
             notify(Gx2Event::copy_scan_buffer);
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2GetLastFrame", [this](CPUContext& cpu, GuestMemory&) {
+            const uint32_t target = cpu.gpr[3];
+            if (target != kScanTargetTv && target != kScanTargetDrc) {
+                throw GuestFault("invalid GX2 scan target", target, 4, cpu.pc,
+                                 MemoryAccess::read);
+            }
+            const auto& scan = target == kScanTargetTv
+                                   ? state_.tv_scan_buffer
+                                   : state_.drc_scan_buffer;
+            cpu.gpr[3] = describe_last_frame(memory_, scan, cpu) ? 1 : 0;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2104,6 +2090,56 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
+        "gx2", "GX2SetDepthOnlyControl",
+        [this](CPUContext& cpu, GuestMemory& memory) {
+            const auto args = integer_arguments<3>(cpu, memory);
+            // The whole register is rewritten, so stencil testing ends.
+            state_.depth_stencil = {true, {args[0], args[1], args[2]}};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetCullOnlyControl",
+        [this](CPUContext& cpu, GuestMemory& memory) {
+            const auto args = integer_arguments<3>(cpu, memory);
+            // The whole register is rewritten: polygon mode and offsets clear.
+            state_.polygon_control = {true, {args[0], args[1], args[2]}};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetPrimitiveRestartIndex",
+        [this](CPUContext& cpu, GuestMemory&) {
+            state_.primitive_restart_index = {true, {cpu.gpr[3]}};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetTVGamma", [this](CPUContext& cpu, GuestMemory&) {
+            state_.tv_gamma = {true, float_arguments<1>(cpu)};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetDRCGamma", [this](CPUContext& cpu, GuestMemory&) {
+            state_.drc_gamma = {true, float_arguments<1>(cpu)};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2QueryBeginConditionalRender",
+        [this](CPUContext& cpu, GuestMemory& memory) {
+            state_.conditional_render = {
+                true, integer_arguments<4>(cpu, memory)};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2QueryEndConditionalRender",
+        [this](CPUContext&, GuestMemory&) {
+            state_.conditional_render = {};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetDefaultState", [this](CPUContext&, GuestMemory&) {
+            apply_default_state(state_);
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
         "gx2", "GX2SetStencilMask",
         [this](CPUContext& cpu, GuestMemory&) {
             const auto args = integer_arguments<6>(cpu, memory_);
@@ -2115,13 +2151,6 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         [this](CPUContext& cpu, GuestMemory&) {
             const auto args = integer_arguments<9>(cpu, memory_);
             state_.polygon_control = {true, args};
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "gx2", "GX2SetPolygonOffsetReg",
-        [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], 5 * sizeof(uint32_t), cpu.pc,
-                                   MemoryAccess::read);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2195,6 +2224,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2SetPixelTexture",
         [this](CPUContext& cpu, GuestMemory&) {
             bind_texture(memory_, cpu, state_.pixel_texture_addresses);
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetVertexTexture",
+        [this](CPUContext& cpu, GuestMemory&) {
+            bind_texture(memory_, cpu, state_.vertex_texture_addresses);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2394,7 +2429,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             memory_.validate_range(cpu.gpr[3], kColorBufferSize, cpu.pc,
                                    MemoryAccess::read);
             const auto color = float_arguments<4>(cpu);
-            clear_color_surface(memory_, cpu.gpr[3], color, cpu.pc);
+            if (!gpu_surfaces_) {
+                clear_color_surface(memory_, cpu.gpr[3], color, cpu.pc);
+            }
             state_.last_color_clear =
                 {true, {cpu.gpr[3], color[0], color[1], color[2], color[3]}};
             ++state_.color_clear_count;
@@ -2409,9 +2446,11 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             memory_.validate_range(cpu.gpr[4], kDepthBufferSize, cpu.pc,
                                    MemoryAccess::read);
             const auto values = float_arguments<5>(cpu);
-            clear_color_surface(
-                memory_, cpu.gpr[3],
-                {values[0], values[1], values[2], values[3]}, cpu.pc);
+            if (!gpu_surfaces_) {
+                clear_color_surface(
+                    memory_, cpu.gpr[3],
+                    {values[0], values[1], values[2], values[3]}, cpu.pc);
+            }
             state_.last_color_clear =
                 {true,
                  {cpu.gpr[3], values[0], values[1], values[2], values[3]}};
@@ -2421,6 +2460,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 {true, {cpu.gpr[4], values[4], cpu.gpr[5] & 0xFFu,
                         cpu.gpr[6]}};
             ++state_.depth_stencil_clear_count;
+            notify(Gx2Event::clear_depth_stencil);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2432,6 +2472,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 {true, {cpu.gpr[3], float_arguments<1>(cpu)[0],
                         cpu.gpr[4] & 0xFFu, cpu.gpr[5]}};
             ++state_.depth_stencil_clear_count;
+            notify(Gx2Event::clear_depth_stencil);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2665,17 +2706,15 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             state_ = pending;
             return HleAction::return_to_lr;
         });
+    register_register_setters(runtime);
     for (const char* symbol :
-         {"GX2SetAlphaTestReg", "GX2SetBlendConstantColorReg",
-          "GX2SetBlendControlReg", "GX2SetColorControlReg",
-          "GX2SetDepthStencilControlReg", "GX2SetGeometrySampler",
+         {"GX2SetGeometrySampler",
           "GX2SetGeometrySamplerBorderColor", "GX2SetGeometryShader",
           "GX2SetGeometryShaderInputRingBuffer",
           "GX2SetGeometryShaderOutputRingBuffer", "GX2SetGeometryTexture",
           "GX2SetLineWidth", "GX2SetPixelSamplerBorderColor",
-          "GX2SetPointSize", "GX2SetPolygonControlReg",
-          "GX2SetRasterizerClipControl", "GX2SetVertexSampler",
-          "GX2SetVertexSamplerBorderColor", "GX2SetVertexTexture"}) {
+          "GX2SetPointSize", "GX2SetRasterizerClipControl",
+          "GX2SetVertexSamplerBorderColor"}) {
         runtime.register_handler(
             "gx2", symbol,
             [](CPUContext&, GuestMemory&) {

@@ -1,7 +1,19 @@
 #pragma once
 
+#include "runtime/cafe_camera.h"
 #include "runtime/cafe_coreinit.h"
+#include "runtime/cafe_driver_registry.h"
+#include "runtime/cafe_kpad_settings.h"
+#include "runtime/cafe_locked_cache.h"
+#include "runtime/cafe_mic.h"
 #include "runtime/cafe_olv.h"
+#include "runtime/cafe_register_bus.h"
+#include "runtime/cafe_serial_interface.h"
+#include "runtime/cafe_system_info.h"
+#include "runtime/cafe_vpad_settings.h"
+#include "runtime/cafe_wpad.h"
+#include "runtime/cafe_zlib.h"
+#include "runtime/cafe_video_interface.h"
 #include "runtime/cafe_filesystem.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/executor.h"
@@ -14,6 +26,7 @@
 #include <map>
 #include <optional>
 #include <ostream>
+#include <set>
 #include <string>
 
 namespace nwii::runtime {
@@ -64,6 +77,8 @@ public:
     uint64_t current_time_ticks() const;
     void queue_callback(uint32_t function, uint32_t argument,
                         bool external = false);
+    // Runs `function(alarm, thread)` on whichever thread is available.
+    void queue_alarm_callback(uint32_t function, uint32_t alarm);
     bool return_from_callback();
     void clear_active_callback() {
         pending_callbacks_.clear();
@@ -72,6 +87,7 @@ public:
         callback_saved_context_.reset();
         active_callback_.reset();
         callback_thread_address_ = 0;
+        borrowed_wait_.reset();
     }
     void block_current(uint32_t wait_object);
     void exit_current(int32_t value);
@@ -79,6 +95,16 @@ public:
     void wake_thread(uint32_t thread_address);
     void wake_waiters(uint32_t wait_object);
     void sleep_current(uint64_t delta_ticks);
+    // Waits on `wait_object` like block_current, but wakes the thread by
+    // itself once `delta_ticks` have passed.
+    void block_current_until(uint32_t wait_object, uint64_t delta_ticks);
+    // True once, after the thread's timed wait ended at its deadline.
+    bool take_wait_timeout(uint32_t thread_address);
+    bool thread_has_ended(uint32_t thread_address) const;
+    // Arming an alarm that is already armed replaces its time.
+    void arm_alarm(uint32_t alarm, uint64_t fire_tick, uint64_t period,
+                   uint32_t callback);
+    bool disarm_alarm(uint32_t alarm);
     void dump_threads(std::ostream& output) const;
 
 private:
@@ -94,12 +120,28 @@ private:
         uint64_t enqueue_sequence{};
         uint64_t wake_tick{};
         bool sleeping{};
+        bool wait_timed_out{};
         uint8_t pinned_core{0xFF};
     };
     struct PendingCallback {
         uint32_t function;
         uint32_t argument;
         uint32_t owner_thread;
+        bool alarm;
+    };
+    struct ArmedAlarm {
+        uint64_t fire_tick;
+        uint64_t period;
+        uint32_t callback;
+    };
+    // A waiting thread lent to a callback keeps its wait to resume after it.
+    struct BorrowedWait {
+        uint32_t thread;
+        ThreadState state;
+        uint32_t wait_object;
+        bool sleeping;
+        uint64_t wake_tick;
+        bool woken;
     };
 
 
@@ -108,15 +150,33 @@ private:
     Thread* select_ready(uint32_t excluded_thread = 0);
     void enqueue(Thread& thread);
     void begin_callback(Thread& thread);
+    Thread* borrow_waiting_thread();
+    bool note_borrowed_wake(uint32_t thread_address);
+    void restore_borrowed_wait(Thread& thread);
+    void wake_at_deadline(Thread& thread);
+    void fire_due_alarms(uint64_t now);
+    bool alarm_can_wake(uint32_t alarm) const;
     void wake_elapsed_sleepers();
-    bool wake_earliest_sleeper();
+    bool advance_to_next_deadline();
     ExecutionStop scheduler_stop(StopCategory category, const char* reason,
                                  uint64_t instruction_count) const;
 
     ExecutionImage& image_;
     CafeCoreinit coreinit_;
     CafeFilesystem filesystem_;
+    CafeLockedCache locked_cache_;
     CafeOlv olv_;
+    CafeSerialInterface serial_interface_;
+    CafeDriverRegistry driver_registry_;
+    CafeKpadSettings kpad_settings_;
+    CafeSystemInfo system_info_;
+    CafeVpadSettings vpad_settings_;
+    CafeWpad wpad_;
+    CafeCamera camera_;
+    CafeMic mic_;
+    CafeZlib zlib_;
+    CafeVideoInterface video_interface_;
+    CafeRegisterBus register_bus_{serial_interface_, video_interface_};
     CafeRuntime cafe_runtime_;
     Executor executor_;
     std::deque<Thread> threads_;
@@ -134,5 +194,8 @@ private:
     std::optional<PendingCallback> active_callback_;
     uint32_t callback_thread_address_{};
     uint32_t callback_return_address_{};
+    std::map<uint32_t, ArmedAlarm> armed_alarms_;
+    std::set<std::pair<uint64_t, uint32_t>> alarm_order_;
+    std::optional<BorrowedWait> borrowed_wait_;
 };
 } // namespace nwii::runtime

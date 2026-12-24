@@ -11,6 +11,8 @@
 namespace nwii::runtime::ppc {
 namespace {
 constexpr uint32_t kXerSo = uint32_t{1} << 31;
+constexpr uint32_t kFpscrCompareShift = 12;
+constexpr uint32_t kFpscrCompareMask = uint32_t{0xF} << kFpscrCompareShift;
 constexpr uint32_t kXerCa = uint32_t{1} << 29;
 constexpr uint32_t kXerOv = uint32_t{1} << 30;
 
@@ -167,6 +169,61 @@ inline void set_double(CPUContext& cpu, uint32_t reg, double value) {
     cpu.fpr[reg][0] = std::bit_cast<uint64_t>(value);
 }
 
+// Singles are widened and narrowed by moving bits, as the CPU does. A native
+// conversion would quiet a signalling NaN and, with flush-to-zero on, drop a
+// denormal, and games pass arbitrary words through float registers when they
+// swap byte order.
+inline uint64_t double_bits_from_single(uint32_t word) {
+    const uint64_t sign = uint64_t{word >> 31} << 63;
+    const uint32_t exponent = (word >> 23) & 0xFF;
+    uint64_t fraction = word & 0x007FFFFF;
+    if (exponent == 0 && fraction != 0) {
+        uint64_t normal_exponent = 1023 - 126;
+        do {
+            fraction <<= 1;
+            --normal_exponent;
+        } while ((fraction & 0x00800000) == 0);
+        return sign | (normal_exponent << 52) | ((fraction & 0x007FFFFF) << 29);
+    }
+    uint64_t wide_exponent = 0;
+    if (exponent == 0xFF) {
+        wide_exponent = 0x7FF;
+    } else if (exponent != 0) {
+        wide_exponent = exponent + (1023 - 127);
+    }
+    return sign | (wide_exponent << 52) | (fraction << 29);
+}
+
+inline uint32_t single_bits_from_double(uint64_t bits) {
+    constexpr uint32_t kSmallestNormal = 897;
+    constexpr uint32_t kSmallestDenormal = 874;
+    const uint32_t exponent = (bits >> 52) & 0x7FF;
+    const uint32_t high = static_cast<uint32_t>(bits >> 32);
+    if (exponent >= kSmallestDenormal && exponent < kSmallestNormal) {
+        const uint32_t fraction =
+            0x80000000 |
+            static_cast<uint32_t>((bits & 0x000FFFFFFFFFFFFF) >> 21);
+        return (high & 0x80000000) |
+               (fraction >> (kSmallestNormal + 8 - exponent));
+    }
+    return (high & 0xC0000000) |
+           (static_cast<uint32_t>(bits >> 29) & 0x3FFFFFFF);
+}
+
+inline void load_single(CPUContext& cpu, uint32_t reg, uint32_t word) {
+    const uint64_t bits = double_bits_from_single(word);
+    cpu.fpr[reg][0] = bits;
+    cpu.fpr[reg][1] = bits;
+}
+
+// A single-precision multiply uses only 25 bits of its second operand's
+// mantissa; the CPU rounds the rest away first.
+inline double single_multiplier(uint64_t bits) {
+    constexpr uint64_t kKept = 0xFFFFFFFFF8000000;
+    constexpr uint64_t kRoundingBit = 0x0000000008000000;
+    return std::bit_cast<double>((bits & kKept) + (bits & kRoundingBit));
+}
+
 // Single-precision scalar arithmetic on Gekko/Broadway/Espresso writes the
 // result to BOTH paired-single lanes, not just ps0. Leaving ps1 stale is
 // invisible until a later paired-single op reads it, at which point vector
@@ -183,6 +240,16 @@ inline void set_cr_field(CPUContext& cpu, uint32_t field, bool less, bool greate
                                          (greater ? 4 : 0) |
                                          (equal ? 2 : 0) |
                                          (low_bit ? 1 : 0));
+}
+
+// A float compare leaves its result in FPSCR as well as in the CR field.
+inline void set_float_compare(CPUContext& cpu, uint32_t field, double a,
+                              double b) {
+    const bool unordered = std::isnan(a) || std::isnan(b);
+    set_cr_field(cpu, field, !unordered && a < b, !unordered && a > b,
+                 !unordered && a == b, unordered);
+    cpu.fpscr = (cpu.fpscr & ~kFpscrCompareMask) |
+                (uint32_t{cpu.cr[field]} << kFpscrCompareShift);
 }
 
 inline void set_integer_cr(CPUContext& cpu, uint32_t field, uint32_t value) {
@@ -1066,23 +1133,20 @@ inline void stfiwx(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t 
 inline void stfsx(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t ra,
            uint32_t rb) {
     const uint32_t address = indexed_address(cpu, ra, rb);
-    const float value = static_cast<float>(raw_double(cpu, frs));
-    memory.write32(address, std::bit_cast<uint32_t>(value), cpu.pc);
+    memory.write32(address, single_bits_from_double(cpu.fpr[frs][0]), cpu.pc);
     cpu.pc += 4;
 }
 inline void lfsx(CPUContext& cpu, GuestMemory& memory, uint32_t frt, uint32_t ra,
           uint32_t rb) {
     const uint32_t address = indexed_address(cpu, ra, rb);
-    const float value = std::bit_cast<float>(memory.read32(address, cpu.pc));
-    set_single(cpu, frt, static_cast<double>(value));
+    load_single(cpu, frt, memory.read32(address, cpu.pc));
     cpu.pc += 4;
 }
 inline void lfsux(CPUContext& cpu, GuestMemory& memory, uint32_t frt, uint32_t ra,
            uint32_t rb) {
     require_update_form(cpu, frt, ra, false);
     const uint32_t address = cpu.gpr[ra] + cpu.gpr[rb];
-    const float value = std::bit_cast<float>(memory.read32(address, cpu.pc));
-    set_single(cpu, frt, static_cast<double>(value));
+    load_single(cpu, frt, memory.read32(address, cpu.pc));
     cpu.gpr[ra] = address;
     cpu.pc += 4;
 }
@@ -1090,8 +1154,7 @@ inline void stfsux(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t 
             uint32_t rb) {
     require_update_form(cpu, frs, ra, false);
     const uint32_t address = cpu.gpr[ra] + cpu.gpr[rb];
-    const float value = static_cast<float>(raw_double(cpu, frs));
-    memory.write32(address, std::bit_cast<uint32_t>(value), cpu.pc);
+    memory.write32(address, single_bits_from_double(cpu.fpr[frs][0]), cpu.pc);
     cpu.gpr[ra] = address;
     cpu.pc += 4;
 }
@@ -1101,16 +1164,14 @@ inline void stfsux(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t 
 inline void lfs(CPUContext& cpu, GuestMemory& memory, uint32_t frt, uint32_t ra,
          int32_t displacement) {
     const uint32_t address = effective_address(cpu, ra, displacement);
-    const float value = std::bit_cast<float>(memory.read32(address, cpu.pc));
-    set_single(cpu, frt, static_cast<double>(value));
+    load_single(cpu, frt, memory.read32(address, cpu.pc));
     cpu.pc += 4;
 }
 inline void lfsu(CPUContext& cpu, GuestMemory& memory, uint32_t frt, uint32_t ra,
            int32_t displacement) {
     require_update_form(cpu, frt, ra, false);
     const uint32_t address = cpu.gpr[ra] + static_cast<uint32_t>(displacement);
-    const float value = std::bit_cast<float>(memory.read32(address, cpu.pc));
-    set_single(cpu, frt, static_cast<double>(value));
+    load_single(cpu, frt, memory.read32(address, cpu.pc));
     cpu.gpr[ra] = address;
     cpu.pc += 4;
 }
@@ -1126,8 +1187,7 @@ inline void lfd(CPUContext& cpu, GuestMemory& memory, uint32_t frt, uint32_t ra,
 inline void stfs(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t ra,
           int32_t displacement) {
     const uint32_t address = effective_address(cpu, ra, displacement);
-    const float value = static_cast<float>(raw_double(cpu, frs));
-    memory.write32(address, std::bit_cast<uint32_t>(value), cpu.pc);
+    memory.write32(address, single_bits_from_double(cpu.fpr[frs][0]), cpu.pc);
     cpu.pc += 4;
 }
 
@@ -1135,8 +1195,7 @@ inline void stfsu(CPUContext& cpu, GuestMemory& memory, uint32_t frs, uint32_t r
            int32_t displacement) {
     require_update_form(cpu, frs, ra, false);
     const uint32_t address = cpu.gpr[ra] + static_cast<uint32_t>(displacement);
-    const float value = static_cast<float>(raw_double(cpu, frs));
-    memory.write32(address, std::bit_cast<uint32_t>(value), cpu.pc);
+    memory.write32(address, single_bits_from_double(cpu.fpr[frs][0]), cpu.pc);
     cpu.gpr[ra] = address;
     cpu.pc += 4;
 }
@@ -1175,8 +1234,9 @@ inline void fadds(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb) {
 }
 inline void fmuls(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) {
     set_single(cpu, frt, static_cast<double>(
-                             static_cast<float>(raw_double(cpu, fra) *
-                                                raw_double(cpu, frc))));
+                             static_cast<float>(
+                                 raw_double(cpu, fra) *
+                                 single_multiplier(cpu.fpr[frc][0]))));
     cpu.pc += 4;
 }
 inline void fmul(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) {
@@ -1188,7 +1248,8 @@ inline void fmadds(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb,
             uint32_t frc) {
     set_single(cpu, frt,
                static_cast<double>(static_cast<float>(
-                   std::fma(raw_double(cpu, fra), raw_double(cpu, frc),
+                   std::fma(raw_double(cpu, fra),
+                            single_multiplier(cpu.fpr[frc][0]),
                             raw_double(cpu, frb)))));
     cpu.pc += 4;
 }
@@ -1218,7 +1279,8 @@ inline void fnmsubs(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb,
              uint32_t frc) {
     set_single(cpu, frt,
                static_cast<double>(static_cast<float>(
-                   -std::fma(raw_double(cpu, fra), raw_double(cpu, frc),
+                   -std::fma(raw_double(cpu, fra),
+                            single_multiplier(cpu.fpr[frc][0]),
                              -raw_double(cpu, frb)))));
     cpu.pc += 4;
 }
@@ -1227,7 +1289,8 @@ inline void fmsubs(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb,
             uint32_t frc) {
     set_single(cpu, frt,
                static_cast<double>(static_cast<float>(
-                   std::fma(raw_double(cpu, fra), raw_double(cpu, frc),
+                   std::fma(raw_double(cpu, fra),
+                            single_multiplier(cpu.fpr[frc][0]),
                             -raw_double(cpu, frb)))));
     cpu.pc += 4;
 }
@@ -1263,11 +1326,29 @@ inline void frsp(CPUContext& cpu, uint32_t frt, uint32_t frb) {
     cpu.pc += 4;
 }
 
+// Values out of range saturate, and a NaN gives the most negative integer.
+inline uint32_t saturated_int32(double rounded) {
+    if (rounded >= 2147483648.0) {
+        return 0x7FFFFFFF;
+    }
+    if (!(rounded >= -2147483648.0)) {
+        return 0x80000000;
+    }
+    return std::bit_cast<uint32_t>(static_cast<int32_t>(rounded));
+}
+
+// The architecture leaves the upper word undefined; these are the bits the
+// console's CPU puts there.
+inline uint64_t integer_in_float_register(double source, uint32_t integer) {
+    const uint64_t negative_zero =
+        integer == 0 && std::signbit(source) ? uint64_t{1} << 32 : 0;
+    return 0xFFF8000000000000 | negative_zero | integer;
+}
+
 inline void fctiw(CPUContext& cpu, uint32_t frt, uint32_t frb) {
     const double value = raw_double(cpu, frb);
-    uint32_t result = 0x80000000;
+    double rounded = value;
     if (std::isfinite(value)) {
-        double rounded{};
         switch (cpu.fpscr & 3) {
         case 0: {
             const double lower = std::floor(value);
@@ -1290,26 +1371,16 @@ inline void fctiw(CPUContext& cpu, uint32_t frt, uint32_t frb) {
             rounded = std::floor(value);
             break;
         }
-        if (rounded >=
-                static_cast<double>(std::numeric_limits<int32_t>::min()) &&
-            rounded < 2147483648.0) {
-            result = std::bit_cast<uint32_t>(static_cast<int32_t>(rounded));
-        }
     }
-    cpu.fpr[frt][0] = result;
+    cpu.fpr[frt][0] =
+        integer_in_float_register(value, saturated_int32(rounded));
     cpu.pc += 4;
 }
 
 inline void fctiwz(CPUContext& cpu, uint32_t frt, uint32_t frb) {
     const double value = raw_double(cpu, frb);
-    uint32_t result = 0x80000000;
-    if (std::isfinite(value) &&
-        value >= static_cast<double>(std::numeric_limits<int32_t>::min()) &&
-        value < 2147483648.0) {
-        result = std::bit_cast<uint32_t>(
-            static_cast<int32_t>(std::trunc(value)));
-    }
-    cpu.fpr[frt][0] = result;
+    cpu.fpr[frt][0] = integer_in_float_register(
+        value, saturated_int32(std::trunc(value)));
     cpu.pc += 4;
 }
 
@@ -1336,11 +1407,7 @@ inline void frsqrte(CPUContext& cpu, uint32_t frt, uint32_t frb) {
 }
 
 inline void fcmpu(CPUContext& cpu, uint32_t bf, uint32_t fra, uint32_t frb) {
-    const double a = raw_double(cpu, fra);
-    const double b = raw_double(cpu, frb);
-    const bool unordered = std::isnan(a) || std::isnan(b);
-    set_cr_field(cpu, bf, !unordered && a < b, !unordered && a > b,
-                 !unordered && a == b, unordered);
+    set_float_compare(cpu, bf, raw_double(cpu, fra), raw_double(cpu, frb));
     cpu.pc += 4;
 }
 
@@ -1389,20 +1456,24 @@ inline void ps_neg(CPUContext& cpu, uint32_t frt, uint32_t frb) {
     cpu.pc += 4;
 }
 
+inline void ps_mr(CPUContext& cpu, uint32_t frt, uint32_t frb) {
+    cpu.fpr[frt] = cpu.fpr[frb];
+    cpu.pc += 4;
+}
+
 inline void ps_muls0(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) {
-    const float scalar =
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[frc][0]));
-    const float lane0 =
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][0])) * scalar;
-    const float lane1 =
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][1])) * scalar;
+    const double scalar = single_multiplier(cpu.fpr[frc][0]);
+    const float lane0 = static_cast<float>(
+        std::bit_cast<double>(cpu.fpr[fra][0]) * scalar);
+    const float lane1 = static_cast<float>(
+        std::bit_cast<double>(cpu.fpr[fra][1]) * scalar);
     cpu.fpr[frt][0] = std::bit_cast<uint64_t>(static_cast<double>(lane0));
     cpu.fpr[frt][1] = std::bit_cast<uint64_t>(static_cast<double>(lane1));
     cpu.pc += 4;
 }
 
 inline void ps_muls1(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) {
-    const double scalar = std::bit_cast<double>(cpu.fpr[frc][1]);
+    const double scalar = single_multiplier(cpu.fpr[frc][1]);
     const float lane0 = static_cast<float>(
         std::bit_cast<double>(cpu.fpr[fra][0]) * scalar);
     const float lane1 = static_cast<float>(
@@ -1413,12 +1484,12 @@ inline void ps_muls1(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) 
 }
 
 inline void ps_mul(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc) {
-    const float lane0 =
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][0])) *
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[frc][0]));
-    const float lane1 =
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][1])) *
-        static_cast<float>(std::bit_cast<double>(cpu.fpr[frc][1]));
+    const float lane0 = static_cast<float>(
+        std::bit_cast<double>(cpu.fpr[fra][0]) *
+        single_multiplier(cpu.fpr[frc][0]));
+    const float lane1 = static_cast<float>(
+        std::bit_cast<double>(cpu.fpr[fra][1]) *
+        single_multiplier(cpu.fpr[frc][1]));
     cpu.fpr[frt][0] = std::bit_cast<uint64_t>(static_cast<double>(lane0));
     cpu.fpr[frt][1] = std::bit_cast<uint64_t>(static_cast<double>(lane1));
     cpu.pc += 4;
@@ -1428,11 +1499,11 @@ inline void ps_madd(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
              uint32_t frb) {
     const float lane0 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][0]),
-                 std::bit_cast<double>(cpu.fpr[frc][0]),
+                 single_multiplier(cpu.fpr[frc][0]),
                  std::bit_cast<double>(cpu.fpr[frb][0])));
     const float lane1 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][1]),
-                 std::bit_cast<double>(cpu.fpr[frc][1]),
+                 single_multiplier(cpu.fpr[frc][1]),
                  std::bit_cast<double>(cpu.fpr[frb][1])));
     cpu.fpr[frt][0] = std::bit_cast<uint64_t>(static_cast<double>(lane0));
     cpu.fpr[frt][1] = std::bit_cast<uint64_t>(static_cast<double>(lane1));
@@ -1441,7 +1512,7 @@ inline void ps_madd(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
 
 inline void ps_madds0(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
                uint32_t frb) {
-    const double scalar = std::bit_cast<double>(cpu.fpr[frc][0]);
+    const double scalar = single_multiplier(cpu.fpr[frc][0]);
     const float lane0 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][0]), scalar,
                  std::bit_cast<double>(cpu.fpr[frb][0])));
@@ -1455,7 +1526,7 @@ inline void ps_madds0(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
 
 inline void ps_madds1(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
                uint32_t frb) {
-    const double scalar = std::bit_cast<double>(cpu.fpr[frc][1]);
+    const double scalar = single_multiplier(cpu.fpr[frc][1]);
     const float lane0 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][0]), scalar,
                  std::bit_cast<double>(cpu.fpr[frb][0])));
@@ -1515,15 +1586,27 @@ inline void ps_sub(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb) {
     cpu.pc += 4;
 }
 
+inline void ps_div(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frb) {
+    const float lane0 =
+        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][0])) /
+        static_cast<float>(std::bit_cast<double>(cpu.fpr[frb][0]));
+    const float lane1 =
+        static_cast<float>(std::bit_cast<double>(cpu.fpr[fra][1])) /
+        static_cast<float>(std::bit_cast<double>(cpu.fpr[frb][1]));
+    cpu.fpr[frt][0] = std::bit_cast<uint64_t>(static_cast<double>(lane0));
+    cpu.fpr[frt][1] = std::bit_cast<uint64_t>(static_cast<double>(lane1));
+    cpu.pc += 4;
+}
+
 inline void ps_msub(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
              uint32_t frb) {
     const float lane0 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][0]),
-                 std::bit_cast<double>(cpu.fpr[frc][0]),
+                 single_multiplier(cpu.fpr[frc][0]),
                  -std::bit_cast<double>(cpu.fpr[frb][0])));
     const float lane1 = static_cast<float>(
         std::fma(std::bit_cast<double>(cpu.fpr[fra][1]),
-                 std::bit_cast<double>(cpu.fpr[frc][1]),
+                 single_multiplier(cpu.fpr[frc][1]),
                  -std::bit_cast<double>(cpu.fpr[frb][1])));
     cpu.fpr[frt][0] = std::bit_cast<uint64_t>(static_cast<double>(lane0));
     cpu.fpr[frt][1] = std::bit_cast<uint64_t>(static_cast<double>(lane1));
@@ -1542,11 +1625,8 @@ inline void ps_sel(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
 }
 
 inline void ps_cmpo0(CPUContext& cpu, uint32_t bf, uint32_t fra, uint32_t frb) {
-    const double a = std::bit_cast<double>(cpu.fpr[fra][0]);
-    const double b = std::bit_cast<double>(cpu.fpr[frb][0]);
-    const bool unordered = std::isnan(a) || std::isnan(b);
-    set_cr_field(cpu, bf, !unordered && a < b, !unordered && a > b,
-                 !unordered && a == b, unordered);
+    set_float_compare(cpu, bf, std::bit_cast<double>(cpu.fpr[fra][0]),
+                      std::bit_cast<double>(cpu.fpr[frb][0]));
     cpu.pc += 4;
 }
 inline void ps_rsqrte(CPUContext& cpu, uint32_t frt, uint32_t frb) {
@@ -1564,7 +1644,7 @@ inline void ps_nmsub(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
     for (uint32_t lane = 0; lane < 2; ++lane) {
         const float result = static_cast<float>(
             -std::fma(std::bit_cast<double>(cpu.fpr[fra][lane]),
-                      std::bit_cast<double>(cpu.fpr[frc][lane]),
+                      single_multiplier(cpu.fpr[frc][lane]),
                       -std::bit_cast<double>(cpu.fpr[frb][lane])));
         cpu.fpr[frt][lane] =
             std::bit_cast<uint64_t>(static_cast<double>(result));
@@ -1577,7 +1657,7 @@ inline void ps_nmadd(CPUContext& cpu, uint32_t frt, uint32_t fra, uint32_t frc,
     for (uint32_t lane = 0; lane < 2; ++lane) {
         const float result = static_cast<float>(
             -std::fma(std::bit_cast<double>(cpu.fpr[fra][lane]),
-                      std::bit_cast<double>(cpu.fpr[frc][lane]),
+                      single_multiplier(cpu.fpr[frc][lane]),
                       std::bit_cast<double>(cpu.fpr[frb][lane])));
         cpu.fpr[frt][lane] =
             std::bit_cast<uint64_t>(static_cast<double>(result));
@@ -1603,8 +1683,8 @@ static uint32_t psq_width(const CPUContext& cpu, uint32_t gqr,
 static double psq_read(const CPUContext& cpu, GuestMemory& memory,
                        uint32_t address, uint32_t gqr) {
     if (gqr == 0) {
-        return static_cast<double>(
-            std::bit_cast<float>(memory.read32(address, cpu.pc)));
+        return std::bit_cast<double>(
+            double_bits_from_single(memory.read32(address, cpu.pc)));
     }
     if (gqr == 2) {
         return memory.read8(address, cpu.pc);
@@ -1621,8 +1701,9 @@ static double psq_read(const CPUContext& cpu, GuestMemory& memory,
 static void psq_write(const CPUContext& cpu, GuestMemory& memory,
                       uint32_t address, uint32_t gqr, double value) {
     if (gqr == 0) {
-        const float converted = static_cast<float>(value);
-        memory.write32(address, std::bit_cast<uint32_t>(converted), cpu.pc);
+        memory.write32(
+            address, single_bits_from_double(std::bit_cast<uint64_t>(value)),
+            cpu.pc);
         return;
     }
     value = static_cast<float>(value);

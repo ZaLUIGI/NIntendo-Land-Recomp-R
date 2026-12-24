@@ -2,8 +2,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <cstdio>
-#include <cstdlib>
 #include <limits>
 #include <utility>
 
@@ -19,12 +17,6 @@ bool permits(MemoryPermissions permissions, MemoryAccess access) {
         return permissions.executable;
     }
     return false;
-}
-bool overlaps_matrix_trace(uint32_t address, uint64_t size) {
-    const uint64_t end = static_cast<uint64_t>(address) + size;
-    return (address < 0x3B77A5C0u && end > 0x3B77A590u) ||
-           (address < 0x17F80434u && end > 0x17F80404u) ||
-           (address < 0x17F80708u && end > 0x17F806D8u);
 }
 }
 
@@ -84,6 +76,9 @@ void GuestMemory::map(uint32_t address, uint32_t size,
         }
     }
 
+    if (flat_space_ != nullptr) {
+        flat_space_->commit(address, size);
+    }
     mappings_.insert(next, Mapping{address, size, permissions});
     for (std::size_t copied = 0; copied < initial.size();) {
         const uint32_t current = address + static_cast<uint32_t>(copied);
@@ -92,6 +87,23 @@ void GuestMemory::map(uint32_t address, uint32_t size,
         std::copy_n(initial.data() + copied, count, page(current));
         copied += count;
     }
+}
+
+void GuestMemory::use_flat_space() {
+    if (external() || flat_space_ != nullptr) {
+        throw std::logic_error("guest memory already has a host mapping");
+    }
+    auto space = std::make_unique<FlatGuestSpace>();
+    for (const auto& mapping : mappings_) {
+        space->commit(mapping.address, mapping.size);
+    }
+    for (const auto& [number, bytes] : pages_) {
+        std::memcpy(space->base() + (static_cast<uint64_t>(number) << 12),
+                    bytes.data(), bytes.size());
+    }
+    pages_.clear();
+    flat_space_ = std::move(space);
+    flat_base_ = flat_space_->base();
 }
 
 uint64_t GuestMemory::mapped_bytes() const {
@@ -211,6 +223,9 @@ void GuestMemory::validate_range(uint32_t address, uint32_t size, uint32_t pc,
 }
 
 const uint8_t* GuestMemory::page(uint32_t address) const {
+    if (flat_space_ != nullptr) {
+        return flat_base_ + address;
+    }
     const auto found = pages_.find(address >> 12);
     if (found == pages_.end()) {
         return nullptr;
@@ -219,6 +234,9 @@ const uint8_t* GuestMemory::page(uint32_t address) const {
 }
 
 uint8_t* GuestMemory::page(uint32_t address) {
+    if (flat_space_ != nullptr) {
+        return mutable_flat() + address;
+    }
     auto [found, inserted] = pages_.try_emplace(address >> 12);
     if (inserted) {
         found->second.fill(0);
@@ -309,11 +327,6 @@ void GuestMemory::write8_slow(uint32_t address, uint8_t value, uint32_t pc) {
         return;
     }
     check(address, 1, pc, MemoryAccess::write);
-    if ((address == 0x39DE6FE0u || address == 0x39DE7000u) &&
-        std::getenv("NWIIU_POOL_TRACE") != nullptr) {
-        std::fprintf(stderr, "POOLBYTE pc=%08X address=%08X value=%02X\n",
-                     pc, address, value);
-    }
     page(address)[0] = value;
 }
 
@@ -323,12 +336,6 @@ void GuestMemory::write16_slow(uint32_t address, uint16_t value, uint32_t pc) {
         return;
     }
     check(address, 2, pc, MemoryAccess::write);
-    if (std::getenv("NWIIU_POOL_TRACE") != nullptr &&
-        ((address <= 0x39DE6FE0u && 0x39DE6FE0u - address < 2) ||
-         (address <= 0x39DE7000u && 0x39DE7000u - address < 2))) {
-        std::fprintf(stderr, "POOL16 pc=%08X address=%08X value=%04X\n",
-                     pc, address, value);
-    }
     if ((address & (kPageSize - 1)) + 2 <= kPageSize) {
         auto* bytes = page(address);
         bytes[0] = static_cast<uint8_t>(value >> 8);
@@ -348,17 +355,6 @@ void GuestMemory::write32_slow(uint32_t address, uint32_t value, uint32_t pc) {
         return;
     }
     check(address, 4, pc, MemoryAccess::write);
-    if (std::getenv("NWIIU_POOL_TRACE") != nullptr &&
-        (address == 0x39DE6FE0u || address == 0x39DE7000u) &&
-        value > 0x100000u) {
-        std::fprintf(stderr, "POOL32 pc=%08X address=%08X value=%08X\n",
-                     pc, address, value);
-    }
-    if (std::getenv("NWIIU_MATRIX_TRACE") != nullptr &&
-        overlaps_matrix_trace(address, 4)) {
-        std::fprintf(stderr, "MATRIX32 pc=%08X address=%08X value=%08X\n",
-                     pc, address, value);
-    }
     if ((address & (kPageSize - 1)) + 4 <= kPageSize) {
         auto* bytes = page(address);
         bytes[0] = static_cast<uint8_t>(value >> 24);
@@ -380,17 +376,6 @@ void GuestMemory::write64_slow(uint32_t address, uint64_t value, uint32_t pc) {
         return;
     }
     check(address, 8, pc, MemoryAccess::write);
-    if (std::getenv("NWIIU_POOL_TRACE") != nullptr &&
-        ((address <= 0x39DE6FE0u && 0x39DE6FE0u - address < 8) ||
-         (address <= 0x39DE7000u && 0x39DE7000u - address < 8))) {
-        std::fprintf(stderr, "POOL64 pc=%08X address=%08X value=%016llX\n",
-                     pc, address, static_cast<unsigned long long>(value));
-    }
-    if (std::getenv("NWIIU_MATRIX_TRACE") != nullptr &&
-        overlaps_matrix_trace(address, 8)) {
-        std::fprintf(stderr, "MATRIX64 pc=%08X address=%08X value=%016llX\n",
-                     pc, address, static_cast<unsigned long long>(value));
-    }
     if ((address & (kPageSize - 1)) + 8 <= kPageSize) {
         auto* bytes = page(address);
         for (uint32_t index = 0; index < 8; ++index) {
@@ -407,7 +392,7 @@ void GuestMemory::write64_slow(uint32_t address, uint64_t value, uint32_t pc) {
 
 void GuestMemory::read_bytes(uint32_t address, std::span<uint8_t> output,
                              uint32_t pc) const {
-    if (flat_base_ != nullptr) {
+    if (flat_base_ != nullptr && external()) {
         std::memcpy(output.data(), flat_base_ + address, output.size());
         return;
     }
@@ -434,7 +419,7 @@ void GuestMemory::read_bytes(uint32_t address, std::span<uint8_t> output,
 
 void GuestMemory::write_bytes(uint32_t address,
                               std::span<const uint8_t> input, uint32_t pc) {
-    if (flat_base_ != nullptr) {
+    if (flat_base_ != nullptr && external()) {
         std::memcpy(mutable_flat() + address, input.data(), input.size());
         return;
     }
@@ -445,19 +430,6 @@ void GuestMemory::write_bytes(uint32_t address,
     }
     validate_range(address, static_cast<uint32_t>(input.size()), pc,
                    MemoryAccess::write);
-    if (std::getenv("NWIIU_POOL_TRACE") != nullptr &&
-        ((address <= 0x39DE6FE0u &&
-          0x39DE6FE0u - address < input.size()) ||
-         (address <= 0x39DE7000u &&
-          0x39DE7000u - address < input.size()))) {
-        std::fprintf(stderr, "POOLBYTES pc=%08X address=%08X size=%zu\n",
-                     pc, address, input.size());
-    }
-    if (std::getenv("NWIIU_MATRIX_TRACE") != nullptr &&
-        overlaps_matrix_trace(address, input.size())) {
-        std::fprintf(stderr, "MATRIXBYTES pc=%08X address=%08X size=%zu\n",
-                     pc, address, input.size());
-    }
     for (std::size_t copied = 0; copied < input.size();) {
         const uint32_t current = address + static_cast<uint32_t>(copied);
         const auto count = std::min<std::size_t>(
@@ -486,17 +458,6 @@ void GuestMemory::fill(uint32_t address, uint32_t size,
         throw std::invalid_argument("guest memory fill pattern is empty");
     }
     validate_range(address, size, pc, MemoryAccess::write);
-    if (std::getenv("NWIIU_POOL_TRACE") != nullptr &&
-        ((address <= 0x39DE6FE0u && 0x39DE6FE0u - address < size) ||
-         (address <= 0x39DE7000u && 0x39DE7000u - address < size))) {
-        std::fprintf(stderr, "POOLFILL pc=%08X address=%08X size=%u\n",
-                     pc, address, size);
-    }
-    if (std::getenv("NWIIU_MATRIX_TRACE") != nullptr &&
-        overlaps_matrix_trace(address, size)) {
-        std::fprintf(stderr, "MATRIXFILL pc=%08X address=%08X size=%u\n",
-                     pc, address, size);
-    }
     for (uint32_t written = 0; written < size;) {
         const uint32_t current = address + written;
         const uint32_t page_count =

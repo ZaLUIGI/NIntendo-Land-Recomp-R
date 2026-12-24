@@ -2,6 +2,7 @@
 
 #include "nwiiu/analyzer/ppc_instruction.h"
 
+#include <algorithm>
 #include <set>
 #include <stdexcept>
 
@@ -9,6 +10,45 @@ namespace nwii::runtime {
 namespace {
 constexpr uint32_t kStackTop = 0x50000000;
 constexpr uint32_t kPageSize = 0x1000;
+
+// Room left after the last import for data a handler maps beside its import.
+constexpr uint32_t kImportTailRoom = 0x100;
+
+bool is_mapped(const GuestMemory& memory, uint32_t address) {
+    try {
+        memory.validate(address, 4, 0, MemoryAccess::read);
+        return true;
+    } catch (const GuestFault&) {
+        return false;
+    }
+}
+
+// The slot a thread entry function returns into; it must not depend on what
+// the program imports.
+void ensure_exit_thread_import(ExecutionImage& image) {
+    uint32_t highest = 0;
+    for (const auto& [address, target] : image.imports) {
+        if (target.module == "coreinit" && target.symbol == "OSExitThread") {
+            return;
+        }
+        highest = std::max(highest, address);
+    }
+    uint64_t candidate =
+        (uint64_t{highest} + kImportTailRoom + kPageSize - 1) &
+        ~uint64_t{kPageSize - 1};
+    while (candidate + 4 <= (uint64_t{1} << 32)) {
+        const auto address = static_cast<uint32_t>(candidate);
+        if (!is_mapped(image.memory, address) &&
+            !image.imports.contains(address) &&
+            !image.branch_overrides.contains(address)) {
+            image.imports.emplace(address,
+                                  ImportTarget{"coreinit", "OSExitThread"});
+            return;
+        }
+        candidate += kPageSize;
+    }
+    throw std::runtime_error("no free address for the OSExitThread slot");
+}
 
 bool is_mapped_section(const nwiiu::analyzer::Section& section) {
     return (section.flags & nwiiu::analyzer::kShfAlloc) != 0 &&
@@ -177,6 +217,7 @@ ExecutionImage make_execution_image(const nwiiu::analyzer::RpxImage& rpx) {
             }
         }
     }
+    ensure_exit_thread_import(image);
     return image;
 }
 

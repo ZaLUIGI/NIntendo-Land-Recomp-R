@@ -22,6 +22,7 @@ constexpr uint32_t kUnalignedMapping = 0x02000400;
 constexpr uint32_t kInit = 0xC0007868;
 constexpr uint32_t kRegister = 0xC0007890;
 constexpr uint32_t kProcess = 0xC0007880;
+constexpr uint32_t kShutdown = 0xC0007894;
 constexpr uint32_t kCallbackTypeCount = 6;
 
 ExecutionImage make_image() {
@@ -40,6 +41,9 @@ ExecutionImage make_image() {
     image.imports.emplace(
         kProcess,
         nwii::runtime::ImportTarget{"proc_ui", "ProcUIProcessMessages"});
+    image.imports.emplace(
+        kShutdown,
+        nwii::runtime::ImportTarget{"proc_ui", "ProcUIShutdown"});
     return image;
 }
 
@@ -247,9 +251,23 @@ void test_process_messages_stays_in_foreground() {
                   "ProcUIProcessMessages keeps the host app in foreground");
 }
 
+void test_shutdown_forgets_the_registrations() {
+    auto image = make_image();
+    CafeRuntime cafe(image);
+    Executor executor(image);
+    cafe.register_imports(executor);
+    CPUContext cpu;
+    invoke_init(executor, cpu, kCallbackA);
+    cpu.pc = kShutdown;
+    cpu.lr = kReturn;
+    executor.run(cpu, cpu.instruction_count + 1);
+    test::require(cafe.proc_ui().state() == nwii::runtime::ProcUiState{},
+                  "ProcUIShutdown clears the state");
+}
 } // namespace
 
 int main() {
+    test_shutdown_forgets_the_registrations();
     test_init_and_repeat_replace_callback();
     test_invalid_callback_faults_without_mutating_state();
     test_register_stores_per_type_registrations();

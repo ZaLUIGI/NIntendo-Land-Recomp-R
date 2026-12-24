@@ -50,6 +50,8 @@ public:
     void initialize_thread(uint32_t address, uint16_t id, int32_t priority,
                            uint32_t stack_start, uint32_t stack_end);
     void set_thread_state(uint32_t address, uint8_t state);
+    // Takes a thread off the waiters of an object whose timed wait ran out.
+    void cancel_timed_wait(uint32_t thread, uint32_t wait_object);
 
     uint32_t main_thread_address() const { return abi::kMainThread; }
     uint64_t ticks() const { return ticks_; }
@@ -147,7 +149,13 @@ private:
     HleAction send_message(CPUContext& cpu);
     HleAction receive_message(CPUContext& cpu);
     EventState& event(uint32_t address, uint32_t pc);
-    HleAction wait_event(CPUContext& cpu);
+    HleAction wait_event(CPUContext& cpu, bool timed);
+    HleAction join_thread(CPUContext& cpu);
+    void register_alarm_handlers(CafeRuntime& runtime);
+    void register_process_handlers(CafeRuntime& runtime);
+    void arm_alarm(uint32_t alarm, uint64_t fire_tick, uint64_t period,
+                   uint32_t callback, uint32_t pc);
+    void check_alarm(uint32_t alarm, uint32_t pc, MemoryAccess access) const;
     HleAction signal_event(CPUContext& cpu, bool all);
     static bool waiter_before(const MutexWaiter& left,
                               const MutexWaiter& right);
@@ -170,6 +178,7 @@ private:
     uint64_t wait_sequence_{};
     bool home_button_menu_enabled_{true};
     bool dim_enabled_{true};
+    bool screen_capture_allowed_{true};
     // ponytail: models the mask only; dispatch pending IRQs when devices emit
     // guest interrupts.
     std::array<bool, 3> interrupts_enabled_{true, true, true};

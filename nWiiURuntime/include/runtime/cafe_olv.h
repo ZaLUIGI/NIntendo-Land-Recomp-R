@@ -4,7 +4,7 @@
 
 namespace nwii::runtime {
 class CafeRuntime;
-class ExecutionImage;
+struct ExecutionImage;
 class GuestMemory;
 
 class CafeOlv {
