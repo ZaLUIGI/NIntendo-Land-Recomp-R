@@ -66,11 +66,16 @@ impl Renderer {
     pub fn composed_texture(&mut self, key: &NlTextureKey) -> Option<TextureId> {
         let levels = self.drawn_levels(key)?;
         let written = levels.iter().flatten().map(|target| target.written).max()?;
-        let existing = self.targets.composed.get(key).copied();
-        if let Some((texture, at)) = existing
-            && at == written
-        {
-            return Some(texture);
+        let mut existing = self.targets.composed.get(key).copied();
+        if let Some((texture, at)) = existing {
+            if at == written {
+                return Some(texture);
+            }
+            // The game can draw more levels after the first use.
+            if self.store.get(texture)?.levels != levels.len() as u32 {
+                self.release_texture(texture);
+                existing = None;
+            }
         }
         let texture = match existing {
             Some((texture, _)) => texture,

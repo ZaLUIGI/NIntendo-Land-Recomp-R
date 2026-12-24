@@ -394,6 +394,41 @@ void test_drawn_slices_form_a_volume(Renderer* renderer) {
                   "a volume with a slice not drawn comes from memory");
 }
 
+void test_a_volume_gains_levels_drawn_later(Renderer* renderer) {
+    const float color[4] = {0, 1, 0, 1};
+    std::array<uint8_t, 128> error{};
+    NlImage image = screen_buffer();
+    image.address = 0xA000;
+    image.width = image.height = 8;
+    const auto clear = [&](const char* what) {
+        test::require(nl_render_clear_color(renderer, &image, color,
+                                            error.data(), error.size()),
+                      what);
+    };
+    for (image.slice = 0; image.slice < 2; ++image.slice) {
+        clear("a slice of the first level is cleared");
+    }
+    NlTextureKey key{};
+    key.image = image.address;
+    key.format = image.format;
+    key.width = key.height = 8;
+    key.depth = 2;
+    key.mip_count = 2;
+    for (uint8_t i = 0; i < 4; ++i) {
+        key.select[i] = i;
+    }
+    constexpr uint32_t kVolumeSampler = 4;
+    key.kind = kVolumeSampler;
+    test::require(nl_render_find_texture(renderer, &key).state == Ready,
+                  "a volume is sampled with one level drawn");
+    image.slice = 0;
+    image.mip = 1;
+    image.width = image.height = 4;
+    clear("the second level is cleared");
+    test::require(nl_render_find_texture(renderer, &key).state == Ready,
+                  "a level drawn later joins the volume");
+}
+
 // A white-scaled textured triangle over the left and bottom half.
 void draw_triangle(Renderer* renderer, const Shaders& shaders,
                    uint64_t texture) {
@@ -446,6 +481,7 @@ void test_triangle(Renderer* renderer, const Shaders& shaders) {
                                         error.data(), error.size()),
                   "clear");
     test_drawn_slices_form_a_volume(renderer);
+    test_a_volume_gains_levels_drawn_later(renderer);
     draw_triangle(renderer, shaders, texture);
 
     NlTextureKey key{};

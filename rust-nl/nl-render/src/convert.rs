@@ -172,6 +172,9 @@ impl Renderer {
             .store
             .get(destination)
             .ok_or("no destination texture")?;
+        if place.level >= to.levels {
+            return Err("no such level in the destination".into());
+        }
         let pipeline = self.swizzle_pipeline(to.format)?;
         let sampler = self.pipelines.sampler(self.gpu, &LEVEL_SAMPLER, false)?;
         let width = (to.width >> place.level).max(1) as f32;
