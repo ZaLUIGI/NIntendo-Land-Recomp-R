@@ -7,16 +7,16 @@
 #include "runtime/native_hooks.h"
 
 #include <cstdint>
-#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
 #include <ostream>
-#include <set>
 #include <string>
 
-struct NlScheduler;
+struct NlMachine;
+struct NlThread;
+struct NlCallback;
 
 namespace nwii::runtime {
 inline constexpr uint64_t kSchedulerQuantum = 10000;
@@ -67,8 +67,6 @@ public:
     uint64_t current_time_ticks() const;
     void queue_callback(uint32_t function, uint32_t argument,
                         bool external = false);
-    // Runs `function(alarm, thread)` on whichever thread is available.
-    void queue_alarm_callback(uint32_t function, uint32_t alarm);
     bool return_from_callback();
     void clear_active_callback();
     void block_current(uint32_t wait_object);
@@ -90,77 +88,33 @@ public:
     void dump_threads(std::ostream& output) const;
 
 private:
-    enum class ThreadState { suspended, ready, running, waiting, moribund };
-
-    struct Thread {
-        CPUContext cpu;
-        uint32_t address;
-        int32_t priority;
-        ThreadState state;
-        uint8_t affinity;
-        uint32_t wait_object{};
-        uint64_t enqueue_sequence{};
-        uint64_t wake_tick{};
-        bool sleeping{};
-        bool wait_timed_out{};
-        uint8_t pinned_core{0xFF};
-    };
-    struct PendingCallback {
-        uint32_t function;
-        uint32_t argument;
-        uint32_t owner_thread;
-        bool alarm;
-    };
-    struct ArmedAlarm {
-        uint64_t fire_tick;
-        uint64_t period;
-        uint32_t callback;
-    };
-    // A waiting thread lent to a callback keeps its wait to resume after it.
-    struct BorrowedWait {
-        uint32_t thread;
-        ThreadState state;
-        uint32_t wait_object;
-        bool sleeping;
-        uint64_t wake_tick;
-        bool woken;
-    };
-
-
-    Thread& thread(uint32_t address);
-    const Thread& thread(uint32_t address) const;
-    Thread* select_ready(uint32_t excluded_thread = 0);
-    void enqueue(Thread& thread);
-    void begin_callback(Thread& thread);
-    Thread* borrow_waiting_thread();
-    bool note_borrowed_wake(uint32_t thread_address);
-    void restore_borrowed_wait(Thread& thread);
-    void wake_at_deadline(Thread& thread);
-    void fire_due_alarms(uint64_t now);
-    bool alarm_can_wake(uint32_t alarm) const;
-    void wake_elapsed_sleepers();
-    bool advance_to_next_deadline();
+    NlThread thread(uint32_t address) const;
+    NlThread current_thread() const;
+    void add(uint32_t address, CPUContext context, int32_t priority,
+             uint8_t affinity);
+    // Writes what the scheduler changed to the title's memory.
+    void apply_changes();
+    void begin_callback(CPUContext& cpu, uint32_t thread_address,
+                        const NlCallback& callback);
+    uint32_t callback_return_address();
     ExecutionStop scheduler_stop(StopCategory category, const char* reason,
                                  uint64_t instruction_count) const;
+
+    struct FreeMachine {
+        void operator()(NlMachine* machine) const;
+    };
 
     ExecutionImage& image_;
     CafeCoreinit coreinit_;
     RustLibrary files_;
     CafeRuntime cafe_runtime_;
     Executor executor_;
-    std::deque<Thread> threads_;
-    Thread* current_{};
+    std::unique_ptr<NlMachine, FreeMachine> machine_;
+    // A running thread keeps a reference to its context while others are added.
+    std::map<uint32_t, CPUContext> contexts_;
     uint64_t slice_start_instruction_count_{};
     uint32_t last_active_thread_{};
-    std::unique_ptr<NlScheduler> scheduler_;
-    uint64_t enqueue_sequence_{};
-    std::deque<PendingCallback> pending_callbacks_;
     std::optional<CPUContext> callback_saved_context_;
-    std::optional<PendingCallback> active_callback_;
-    uint32_t callback_thread_address_{};
     uint32_t callback_return_address_{};
-    std::map<uint32_t, ArmedAlarm> armed_alarms_;
-    std::set<std::pair<uint64_t, uint32_t>> alarm_order_;
-    std::optional<BorrowedWait> borrowed_wait_;
 };
 } // namespace nwii::runtime

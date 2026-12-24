@@ -14,71 +14,324 @@
 #define NL_MAIN_THREAD_AFFINITY 2
 
 /**
- * Where the round stands. All zeros is a new round.
+ * The numbers are the ones a title sees in its thread structure.
  */
-typedef struct NlScheduler {
+enum NlThreadState
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  NL_THREAD_STATE_SUSPENDED = 0,
+  NL_THREAD_STATE_READY = 1,
+  NL_THREAD_STATE_RUNNING = 2,
+  NL_THREAD_STATE_WAITING = 4,
+  NL_THREAD_STATE_MORIBUND = 8,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum NlThreadState NlThreadState;
+#else
+typedef uint8_t NlThreadState;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+enum NlChangeKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
   /**
-   * The core of the running thread.
+   * Thread `address` is now in state `value`.
    */
-  uint32_t core;
+  NL_CHANGE_KIND_STATE,
   /**
-   * A thread just woken for another core, or 0. It goes ahead of the round.
+   * Thread `address` no longer waits on the object `value`.
    */
-  uint32_t woken;
+  NL_CHANGE_KIND_TIMED_OUT,
   /**
-   * The thread each core ran in this round.
+   * Alarm `address` went off and does so again at `value`, unless it is 0.
    */
-  uint32_t turns[3];
-  bool done[3];
-} NlScheduler;
+  NL_CHANGE_KIND_ALARM_FIRED,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum NlChangeKind NlChangeKind;
+#else
+typedef uint8_t NlChangeKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
 
 /**
- * One guest thread, as the scheduler sees it.
+ * The threads of one title.
+ */
+typedef struct NlMachine NlMachine;
+
+/**
+ * One thread, as the host may see it.
  */
 typedef struct NlThread {
   uint32_t address;
-  /**
-   * Lower numbers are more important.
-   */
   int32_t priority;
-  /**
-   * Grows each time a thread becomes ready, so equals take turns.
-   */
-  uint64_t ready_order;
-  /**
-   * One bit per core the thread may run on.
-   */
   uint8_t affinity;
-  /**
-   * The core only this thread may use, or a number past the last core.
-   */
-  uint8_t pinned_core;
-  bool ready;
+  NlThreadState state;
+  uint32_t wait_object;
+  bool sleeping;
 } NlThread;
+
+/**
+ * Something the title's memory has to show.
+ */
+typedef struct NlChange {
+  NlChangeKind kind;
+  uint32_t address;
+  uint64_t value;
+} NlChange;
+
+/**
+ * A function of the title that the console calls.
+ */
+typedef struct NlCallback {
+  uint32_t function;
+  uint32_t argument;
+  /**
+   * The thread that asked for it and that it must not interrupt, or 0.
+   */
+  uint32_t owner;
+  /**
+   * An alarm's handler, which may run on a thread that waits.
+   */
+  bool alarm;
+} NlCallback;
+
+/**
+ * The thread to run next. `callback.function` is 0 if it just goes on.
+ */
+typedef struct NlTurn {
+  uint32_t thread;
+  struct NlCallback callback;
+} NlTurn;
 
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
-/**
- * Returns the index of the thread to run next, or -1 when none is ready, and
- * sets the scheduler's core to the one it runs on.
- *
- * # Safety
- * `scheduler` must be valid and `threads` must point to `count` threads.
- */
-int32_t nl_scheduler_next(struct NlScheduler *scheduler,
-                          const struct NlThread *threads,
-                          uintptr_t count,
-                          uint32_t excluded);
+struct NlMachine *nl_machine_new(void);
 
 /**
- * Gives every core a turn again.
+ * # Safety
+ * `machine` must come from `nl_machine_new` and not be used again.
+ */
+void nl_machine_free(struct NlMachine *machine);
+
+/**
+ * Adds a suspended thread. Fails if it exists and has not ended.
  *
  * # Safety
- * `scheduler` must be valid.
+ * `machine` must come from `nl_machine_new`.
  */
-void nl_scheduler_start_round(struct NlScheduler *scheduler);
+bool nl_machine_add(struct NlMachine *machine,
+                    uint32_t address,
+                    int32_t priority,
+                    uint8_t affinity);
+
+/**
+ * Describes thread `address`. Fails if it is unknown.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointer be
+ * writable.
+ */
+bool nl_machine_thread(struct NlMachine *machine, uint32_t address, struct NlThread *out);
+
+/**
+ * Describes the thread added at place `index`.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointer be
+ * writable.
+ */
+bool nl_machine_thread_at(struct NlMachine *machine, uintptr_t index, struct NlThread *out);
+
+/**
+ * Describes the running thread. Fails between turns.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointer be
+ * writable.
+ */
+bool nl_machine_current(struct NlMachine *machine, struct NlThread *out);
+
+/**
+ * The core of the running thread.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+uint32_t nl_machine_core(struct NlMachine *machine);
+
+/**
+ * Takes the oldest change that the title's memory does not show yet.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointer be
+ * writable.
+ */
+bool nl_machine_take_change(struct NlMachine *machine, struct NlChange *out);
+
+/**
+ * Sets the cores that a thread may run on. Fails if it is unknown.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_set_affinity(struct NlMachine *machine, uint32_t address, uint8_t affinity);
+
+/**
+ * Lets a suspended thread run. Fails if it is unknown.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_resume(struct NlMachine *machine, uint32_t address);
+
+/**
+ * Keeps other threads off the current core. Fails if it is taken.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_pin(struct NlMachine *machine);
+
+/**
+ * Opens the current core again. Fails if the current thread did not pin it.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_unpin(struct NlMachine *machine);
+
+/**
+ * Makes a thread wait for `object`. Fails if it is unknown or has ended.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_block(struct NlMachine *machine, uint32_t address, uint32_t object);
+
+/**
+ * Makes the current thread wait until `tick`, or for `object` if that comes
+ * first and is not 0.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_block_until(struct NlMachine *machine, uint32_t object, uint64_t tick);
+
+/**
+ * Ends a thread's wait. Fails if it does not wait.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_wake(struct NlMachine *machine, uint32_t address);
+
+/**
+ * Ends the wait of every thread that waits for `object`.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_wake_waiters(struct NlMachine *machine, uint32_t object);
+
+/**
+ * True once after a wait of the thread for an object ran out of time.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_take_timeout(struct NlMachine *machine, uint32_t address);
+
+/**
+ * Ends the current thread.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_exit(struct NlMachine *machine);
+
+/**
+ * Sets an alarm, or gives one that is set a new time.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_arm_alarm(struct NlMachine *machine,
+                          uint32_t alarm,
+                          uint64_t tick,
+                          uint64_t period,
+                          uint32_t handler);
+
+/**
+ * Fails if the alarm was not set.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_disarm_alarm(struct NlMachine *machine, uint32_t alarm);
+
+/**
+ * Has the title's `function` called with `argument`. `on_caller` keeps it back
+ * until the current thread waits.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_queue_callback(struct NlMachine *machine,
+                               uint32_t function,
+                               uint32_t argument,
+                               bool on_caller);
+
+/**
+ * The callback that the current thread runs. Fails if there is none.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointer be
+ * writable.
+ */
+bool nl_machine_callback(struct NlMachine *machine, struct NlCallback *out);
+
+/**
+ * Lets the current thread go on where its callback interrupted it.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+bool nl_machine_end_callback(struct NlMachine *machine);
+
+/**
+ * Forgets the callbacks, both the queued ones and the one that runs.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_clear_callbacks(struct NlMachine *machine);
+
+/**
+ * Picks the thread that runs next, moving `now` on while every thread waits.
+ * Fails if they would wait for ever.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new` and the other pointers be valid.
+ */
+bool nl_machine_start_turn(struct NlMachine *machine, uint64_t *now, struct NlTurn *out);
+
+/**
+ * Ends the turn. With `goes_on`, a thread that still runs gets more turns.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_end_turn(struct NlMachine *machine, bool goes_on);
 
 #ifdef __cplusplus
 }  // extern "C"

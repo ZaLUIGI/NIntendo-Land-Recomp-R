@@ -8,14 +8,13 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
-#include <vector>
 
 namespace nwii::runtime {
 namespace {
+constexpr int32_t kMainThreadPriority = 16;
 constexpr uint32_t kCallbackStackGap = 0x100;
 constexpr uint32_t kStackAlignment = 16;
 } // namespace
-
 
 Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
                  std::optional<std::filesystem::path> save_root,
@@ -24,7 +23,7 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
     : image_(image), coreinit_(image, std::move(shared_font)),
       files_(open_files(title_root, save_root)),
       cafe_runtime_(image),
-      executor_(image), scheduler_(std::make_unique<NlScheduler>()) {
+      executor_(image), machine_(nl_machine_new()) {
     for (uint32_t core = 0; core < abi::kLockedCacheCoreCount; ++core) {
         image_.memory.map(abi::kLockedCacheBase +
                               core * abi::kLockedCacheCoreStride,
@@ -45,16 +44,18 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
 
     CPUContext main;
     initialize_cpu(image_, main);
-    threads_.push_back(
-        {main, coreinit_.main_thread_address(), 16, ThreadState::ready,
-         NL_MAIN_THREAD_AFFINITY, 0, enqueue_sequence_++});
-    coreinit_.initialize_thread(coreinit_.main_thread_address(), 1, 16,
+    const uint32_t main_thread = coreinit_.main_thread_address();
+    add(main_thread, main, kMainThreadPriority, NL_MAIN_THREAD_AFFINITY);
+    nl_machine_resume(machine_.get(), main_thread);
+    coreinit_.initialize_thread(main_thread, 1, kMainThreadPriority,
                                 image_.stack_top, image_.stack_base);
+    // Its structure now says what the scheduler already knows.
+    apply_changes();
     abi::write_u8(image_.memory, coreinit_.main_thread_address(),
                   abi::kOsThreadAttrOffset, NL_MAIN_THREAD_AFFINITY, 0);
 }
 
-CPUContext& Machine::main_context() { return threads_.front().cpu; }
+CPUContext& Machine::main_context() { return context(main_thread_address()); }
 
 uint32_t Machine::main_thread_address() const {
     return coreinit_.main_thread_address();
@@ -64,14 +65,15 @@ uint32_t Machine::add_thread(CPUContext context, int32_t priority) {
     if (priority < 0 || priority > 31) {
         throw std::invalid_argument("thread priority must be 0..31");
     }
-    if (threads_.size() != 1) {
+    if (contexts_.size() != 1) {
         throw std::runtime_error("Cafe runtime thread metadata exhausted");
     }
     const uint32_t address = abi::kSecondThread;
-    threads_.push_back({std::move(context), address, priority,
-                        ThreadState::ready, 7, 0, enqueue_sequence_++});
-    coreinit_.initialize_thread(address, 2, priority,
-                                threads_.back().cpu.gpr[1], 0);
+    const uint32_t stack = context.gpr[1];
+    add(address, std::move(context), priority, 7);
+    nl_machine_resume(machine_.get(), address);
+    coreinit_.initialize_thread(address, 2, priority, stack, 0);
+    apply_changes();
     return address;
 }
 void Machine::add_suspended_thread(uint32_t address, CPUContext context,
@@ -82,106 +84,108 @@ void Machine::add_suspended_thread(uint32_t address, CPUContext context,
     if (affinity == 0 || (affinity & ~uint8_t{7}) != 0) {
         throw std::invalid_argument("thread affinity must select a Cafe core");
     }
-    Thread created{std::move(context), address, priority,
-                   ThreadState::suspended, affinity, 0, 0};
-    if (!has_thread(address)) {
-        threads_.push_back(std::move(created));
-    } else if (thread_has_ended(address)) {
-        // The guest reuses the memory of a finished thread for a new one.
-        thread(address) = std::move(created);
-    } else {
+    add(address, std::move(context), priority, affinity);
+}
+
+void Machine::add(uint32_t address, CPUContext context, int32_t priority,
+                  uint8_t affinity) {
+    if (!nl_machine_add(machine_.get(), address, priority, affinity)) {
         throw std::invalid_argument("duplicate Cafe thread");
     }
+    contexts_.insert_or_assign(address, std::move(context));
 }
 
 bool Machine::has_thread(uint32_t address) const {
-    return std::any_of(
-        threads_.begin(), threads_.end(),
-        [address](const Thread& candidate) { return candidate.address == address; });
+    return contexts_.contains(address);
 }
+
 void Machine::set_thread_affinity(uint32_t thread_address, uint8_t affinity) {
-    thread(thread_address).affinity = affinity & 7;
-}
-void Machine::resume_thread(uint32_t thread_address) {
-    auto& resumed = thread(thread_address);
-    if (resumed.state == ThreadState::suspended) {
-        enqueue(resumed);
+    if (!nl_machine_set_affinity(machine_.get(), thread_address, affinity)) {
+        throw std::invalid_argument("unknown Cafe thread");
     }
 }
 
+void Machine::resume_thread(uint32_t thread_address) {
+    if (!nl_machine_resume(machine_.get(), thread_address)) {
+        throw std::invalid_argument("unknown Cafe thread");
+    }
+    apply_changes();
+}
 
-
+void Machine::FreeMachine::operator()(NlMachine* machine) const {
+    nl_machine_free(machine);
+}
 
 void Machine::dump_threads(std::ostream& output) const {
-    for (const auto& item : threads_) {
+    NlThread item;
+    for (size_t index = 0;
+         nl_machine_thread_at(machine_.get(), index, &item); ++index) {
+        const auto& cpu = context(item.address);
         output << "THREAD address=0x" << std::hex << item.address
-               << " pc=0x" << item.cpu.pc << " lr=0x" << item.cpu.lr
-               << " entry=0x"
+               << " pc=0x" << cpu.pc << " lr=0x" << cpu.lr << " entry=0x"
                << image_.memory.read32(item.address + abi::kOsThreadEntryOffset,
-                                       item.cpu.pc)
+                                       cpu.pc)
                << " priority=" << std::dec << item.priority
                << " affinity=" << unsigned(item.affinity)
-               << " state=" << static_cast<int>(item.state)
+               << " state=" << unsigned(item.state)
                << " wait=0x" << std::hex << item.wait_object
                << " sleeping=" << item.sleeping << '\n';
     }
 }
 
-Machine::Thread& Machine::thread(uint32_t address) {
-    const auto found = std::find_if(
-        threads_.begin(), threads_.end(),
-        [address](const Thread& candidate) { return candidate.address == address; });
-    if (found == threads_.end()) {
+NlThread Machine::thread(uint32_t address) const {
+    NlThread found;
+    if (!nl_machine_thread(machine_.get(), address, &found)) {
         throw std::invalid_argument("unknown Cafe thread");
     }
-    return *found;
+    return found;
 }
 
-const Machine::Thread& Machine::thread(uint32_t address) const {
-    const auto found = std::find_if(
-        threads_.begin(), threads_.end(),
-        [address](const Thread& candidate) { return candidate.address == address; });
-    if (found == threads_.end()) {
-        throw std::invalid_argument("unknown Cafe thread");
+NlThread Machine::current_thread() const {
+    NlThread found;
+    if (!nl_machine_current(machine_.get(), &found)) {
+        throw std::logic_error("no current Cafe thread");
     }
-    return *found;
+    return found;
 }
 
 CPUContext& Machine::context(uint32_t thread_address) {
-    return thread(thread_address).cpu;
+    return contexts_.at(thread(thread_address).address);
 }
 
 const CPUContext& Machine::context(uint32_t thread_address) const {
-    return thread(thread_address).cpu;
+    return contexts_.at(thread(thread_address).address);
 }
 
 Machine::~Machine() = default;
 
-Machine::Thread* Machine::select_ready(uint32_t excluded_thread) {
-    std::vector<NlThread> choices;
-    choices.reserve(threads_.size());
-    for (const auto& item : threads_) {
-        choices.push_back({item.address, item.priority, item.enqueue_sequence,
-                            item.affinity, item.pinned_core,
-                            item.state == ThreadState::ready});
+void Machine::apply_changes() {
+    NlChange change;
+    while (nl_machine_take_change(machine_.get(), &change)) {
+        switch (change.kind) {
+        case NL_CHANGE_KIND_STATE:
+            coreinit_.set_thread_state(change.address,
+                                       static_cast<uint8_t>(change.value));
+            break;
+        case NL_CHANGE_KIND_TIMED_OUT:
+            coreinit_.cancel_timed_wait(change.address,
+                                        static_cast<uint32_t>(change.value));
+            break;
+        case NL_CHANGE_KIND_ALARM_FIRED:
+            if (change.value != 0) {
+                image_.memory.write64(
+                    change.address + abi::kAlarmNextFireOffset, change.value,
+                    0);
+            } else {
+                image_.memory.write32(change.address + abi::kAlarmStateOffset,
+                                      0, 0);
+            }
+            break;
+        }
     }
-    const int32_t index = nl_scheduler_next(scheduler_.get(), choices.data(),
-                                            choices.size(), excluded_thread);
-    return index < 0 ? nullptr : &threads_[index];
 }
 
-void Machine::enqueue(Thread& candidate) {
-    candidate.state = ThreadState::ready;
-    candidate.wait_object = 0;
-    candidate.sleeping = false;
-    candidate.enqueue_sequence = enqueue_sequence_++;
-    coreinit_.set_thread_state(candidate.address, abi::kThreadReady);
-}
-void Machine::queue_callback(uint32_t function, uint32_t argument,
-                             bool external) {
-    if (function == 0) {
-        return;
-    }
+uint32_t Machine::callback_return_address() {
     if (callback_return_address_ == 0) {
         const auto found = std::find_if(
             image_.imports.begin(), image_.imports.end(),
@@ -194,22 +198,19 @@ void Machine::queue_callback(uint32_t function, uint32_t argument,
         }
         callback_return_address_ = found->first;
     }
-    pending_callbacks_.push_back(
-        {function, argument,
-         external || current_ == nullptr ? 0 : current_->address, false});
+    return callback_return_address_;
 }
 
-void Machine::queue_alarm_callback(uint32_t function, uint32_t alarm) {
-    if (function == 0) {
-        return;
+void Machine::queue_callback(uint32_t function, uint32_t argument,
+                             bool external) {
+    if (function != 0) {
+        callback_return_address();
     }
-    queue_callback(function, alarm, true);
-    pending_callbacks_.back().alarm = true;
+    nl_machine_queue_callback(machine_.get(), function, argument, !external);
 }
 
-void Machine::begin_callback(Thread& candidate) {
-    const auto callback = pending_callbacks_.front();
-    pending_callbacks_.pop_front();
+void Machine::begin_callback(CPUContext& cpu, uint32_t thread_address,
+                             const NlCallback& callback) {
     if (!callback.alarm) {
         cafe_runtime_.prepare_audio_frame(callback.argument);
     }
@@ -217,64 +218,52 @@ void Machine::begin_callback(Thread& candidate) {
         std::fprintf(stderr,
                      "CALLBACK begin function=%08X thread=%08X saved_pc=%08X "
                      "sp=%08X r3=%08X\n",
-                     callback.function, candidate.address, candidate.cpu.pc,
-                     candidate.cpu.gpr[1], candidate.cpu.gpr[3]);
+                     callback.function, thread_address, cpu.pc, cpu.gpr[1],
+                     cpu.gpr[3]);
     }
-    callback_saved_context_ = candidate.cpu;
-    active_callback_ = callback;
-    callback_thread_address_ = candidate.address;
-    candidate.cpu.pc = callback.function;
-    candidate.cpu.lr = callback_return_address_;
+    callback_saved_context_ = cpu;
+    cpu.pc = callback.function;
+    cpu.lr = callback_return_address();
     // The interrupted code may be about to use its own frame, or the space
     // just below it, so the callback gets a frame clear of both.
-    candidate.cpu.gpr[1] =
-        (candidate.cpu.gpr[1] - kCallbackStackGap) & ~(kStackAlignment - 1);
-    candidate.cpu.gpr[3] = callback.argument;
+    cpu.gpr[1] = (cpu.gpr[1] - kCallbackStackGap) & ~(kStackAlignment - 1);
+    cpu.gpr[3] = callback.argument;
     if (callback.alarm) {
-        candidate.cpu.gpr[4] = candidate.address;
+        cpu.gpr[4] = thread_address;
     }
 }
 
 void Machine::clear_active_callback() {
-    pending_callbacks_.clear();
-    nl_scheduler_start_round(scheduler_.get());
+    nl_machine_clear_callbacks(machine_.get());
     callback_saved_context_.reset();
-    active_callback_.reset();
-    callback_thread_address_ = 0;
-    borrowed_wait_.reset();
 }
 
 bool Machine::return_from_callback() {
-    if (current_ == nullptr || !callback_saved_context_ ||
-        current_->address != callback_thread_address_) {
+    NlCallback callback;
+    if (!nl_machine_callback(machine_.get(), &callback)) {
         return false;
     }
+    const uint32_t address = current_thread().address;
+    auto& cpu = contexts_.at(address);
     if (std::getenv("NWIIU_CALLBACK_TRACE") != nullptr) {
         std::fprintf(stderr,
                      "CALLBACK return thread=%08X callback_pc=%08X "
                      "restore_pc=%08X sp=%08X r3=%08X\n",
-                     current_->address, current_->cpu.pc,
-                     callback_saved_context_->pc,
+                     address, cpu.pc, callback_saved_context_->pc,
                      callback_saved_context_->gpr[1],
                      callback_saved_context_->gpr[3]);
     }
-    if (!active_callback_->alarm) {
-        cafe_runtime_.capture_audio_frame(active_callback_->argument);
+    if (!callback.alarm) {
+        cafe_runtime_.capture_audio_frame(callback.argument);
     }
-    const uint64_t instruction_count = current_->cpu.instruction_count;
-    current_->cpu = std::move(*callback_saved_context_);
-    current_->cpu.instruction_count = instruction_count;
+    const uint64_t instruction_count = cpu.instruction_count;
+    cpu = std::move(*callback_saved_context_);
+    cpu.instruction_count = instruction_count;
     callback_saved_context_.reset();
-    active_callback_.reset();
-    callback_thread_address_ = 0;
-    if (borrowed_wait_ && borrowed_wait_->thread == current_->address) {
-        restore_borrowed_wait(*current_);
-    } else {
-        enqueue(*current_);
-    }
+    nl_machine_end_callback(machine_.get());
+    apply_changes();
     return true;
 }
-
 
 ExecutionStop Machine::scheduler_stop(StopCategory category, const char* reason,
                                       uint64_t instruction_count) const {
@@ -282,20 +271,18 @@ ExecutionStop Machine::scheduler_stop(StopCategory category, const char* reason,
     stop.category = category;
     stop.reason = reason;
     stop.instruction_count = instruction_count;
-    if (!threads_.empty()) {
-        const auto& cpu = last_active_thread_ == 0
-                              ? threads_.front().cpu
-                              : thread(last_active_thread_).cpu;
-        stop.pc = cpu.pc;
-        stop.lr = cpu.lr;
-        stop.history_size = cpu.history_size;
-        const size_t oldest =
-            (cpu.history_cursor + cpu.pc_history.size() - cpu.history_size) %
-            cpu.pc_history.size();
-        for (size_t index = 0; index < cpu.history_size; ++index) {
-            stop.history[index] =
-                cpu.pc_history[(oldest + index) % cpu.pc_history.size()];
-        }
+    const auto& cpu = context(last_active_thread_ == 0
+                                  ? main_thread_address()
+                                  : last_active_thread_);
+    stop.pc = cpu.pc;
+    stop.lr = cpu.lr;
+    stop.history_size = cpu.history_size;
+    const size_t oldest =
+        (cpu.history_cursor + cpu.pc_history.size() - cpu.history_size) %
+        cpu.pc_history.size();
+    for (size_t index = 0; index < cpu.history_size; ++index) {
+        stop.history[index] =
+            cpu.pc_history[(oldest + index) % cpu.pc_history.size()];
     }
     executor_.snapshot_trace(stop, last_active_thread_);
     return stop;
@@ -313,68 +300,45 @@ ExecutionStop Machine::run(uint64_t global_instruction_budget,
     }
 
     while (executed < global_instruction_budget) {
-        wake_elapsed_sleepers();
-        current_ = select_ready();
-        const bool alarm_callback_due = !pending_callbacks_.empty() &&
-                                        !callback_saved_context_ &&
-                                        pending_callbacks_.front().alarm;
-        if (current_ == nullptr && alarm_callback_due) {
-            current_ = borrow_waiting_thread();
-        }
-        if (current_ == nullptr) {
-            if (advance_to_next_deadline()) {
-                continue;
-            }
+        const uint64_t ticks = coreinit_.ticks();
+        uint64_t now = ticks;
+        NlTurn turn;
+        const bool found = nl_machine_start_turn(machine_.get(), &now, &turn);
+        coreinit_.advance_ticks(now - ticks);
+        apply_changes();
+        if (!found) {
             return scheduler_stop(StopCategory::deadlock,
                                   "Cafe scheduler deadlock", executed);
         }
-        if (alarm_callback_due) {
-            begin_callback(*current_);
-        } else if (!pending_callbacks_.empty() && !callback_saved_context_) {
-            const uint32_t owner = pending_callbacks_.front().owner_thread;
-            const bool owner_blocked =
-                owner == 0 || !has_thread(owner) ||
-                (thread(owner).state != ThreadState::ready &&
-                 thread(owner).state != ThreadState::running);
-            if (owner_blocked) {
-                if (auto* callback_thread = select_ready(owner)) {
-                    current_ = callback_thread;
-                    begin_callback(*current_);
-                }
-            }
+        auto& cpu = contexts_.at(turn.thread);
+        if (turn.callback.function != 0) {
+            begin_callback(cpu, turn.thread, turn.callback);
         }
-        current_->state = ThreadState::running;
-        coreinit_.set_thread_state(current_->address, abi::kThreadRunning);
-        last_active_thread_ = current_->address;
+        last_active_thread_ = turn.thread;
 
         const uint64_t remaining = global_instruction_budget - executed;
         const uint64_t allowance = std::min(quantum, remaining);
-        const uint64_t before = current_->cpu.instruction_count;
+        const uint64_t before = cpu.instruction_count;
         slice_start_instruction_count_ = before;
         const uint64_t endpoint =
             before > std::numeric_limits<uint64_t>::max() - allowance
                 ? std::numeric_limits<uint64_t>::max()
                 : before + allowance;
-        auto slice = executor_.run_slice(current_->cpu, endpoint,
-                                         current_->address);
-        const uint64_t delta = current_->cpu.instruction_count - before;
+        auto slice = executor_.run_slice(cpu, endpoint, turn.thread);
+        const uint64_t delta = cpu.instruction_count - before;
         executed += delta;
         coreinit_.advance_ticks(delta);
 
-        if (slice.category == SliceCategory::terminal) {
-            if (slice.terminal->category == StopCategory::guest_exit) {
-                current_->state = ThreadState::moribund;
-                coreinit_.set_thread_state(current_->address,
-                                           abi::kThreadMoribund);
-            }
-            current_ = nullptr;
+        const bool terminal = slice.category == SliceCategory::terminal;
+        if (terminal && slice.terminal->category == StopCategory::guest_exit) {
+            nl_machine_exit(machine_.get());
+        }
+        nl_machine_end_turn(machine_.get(), !terminal);
+        apply_changes();
+        if (terminal) {
             slice.terminal->instruction_count = executed;
             return *slice.terminal;
         }
-        if (current_->state == ThreadState::running) {
-            enqueue(*current_);
-        }
-        current_ = nullptr;
     }
 
     return scheduler_stop(StopCategory::instruction_budget,
@@ -382,288 +346,101 @@ ExecutionStop Machine::run(uint64_t global_instruction_budget,
 }
 
 uint32_t Machine::current_thread_address() const {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    return current_->address;
+    return current_thread().address;
 }
 
 uint32_t Machine::current_core_id() const {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    return scheduler_->core;
+    current_thread();
+    return nl_machine_core(machine_.get());
 }
 
 void Machine::pin_current_core() {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    const uint32_t core = scheduler_->core;
-    const bool taken = std::any_of(
-        threads_.begin(), threads_.end(), [this, core](const Thread& other) {
-            return other.pinned_core == core && &other != current_;
-        });
-    if (taken ||
-        (current_->pinned_core < 3 && current_->pinned_core != core)) {
+    current_thread();
+    if (!nl_machine_pin(machine_.get())) {
         throw std::logic_error("Cafe core already pinned");
     }
-    current_->pinned_core = static_cast<uint8_t>(core);
 }
 
 void Machine::unpin_current_core() {
-    if (current_ == nullptr || current_->pinned_core != scheduler_->core) {
+    if (!nl_machine_unpin(machine_.get())) {
         throw std::logic_error("Cafe thread is not pinned to this core");
     }
-    current_->pinned_core = 0xFF;
 }
 
 int32_t Machine::current_thread_priority() const {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    return current_->priority;
+    return current_thread().priority;
 }
 
 uint64_t Machine::current_time_ticks() const {
-    if (current_ == nullptr) {
+    NlThread current;
+    if (!nl_machine_current(machine_.get(), &current)) {
         return coreinit_.ticks();
     }
-    return coreinit_.ticks() +
-           (current_->cpu.instruction_count -
-            slice_start_instruction_count_);
+    return coreinit_.ticks() + (contexts_.at(current.address).instruction_count -
+                                slice_start_instruction_count_);
 }
 
 void Machine::block_current(uint32_t wait_object) {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    block_thread(current_->address, wait_object);
+    block_thread(current_thread_address(), wait_object);
 }
 
 void Machine::exit_current(int32_t value) {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    image_.memory.write32(
-        current_->address + abi::kOsThreadExitValueOffset,
-        static_cast<uint32_t>(value), current_->cpu.pc);
-    current_->state = ThreadState::moribund;
-    coreinit_.set_thread_state(current_->address, abi::kThreadMoribund);
-    wake_waiters(current_->address + abi::kOsThreadJoinQueueOffset);
+    const uint32_t address = current_thread_address();
+    image_.memory.write32(address + abi::kOsThreadExitValueOffset,
+                          static_cast<uint32_t>(value),
+                          contexts_.at(address).pc);
+    nl_machine_exit(machine_.get());
+    wake_waiters(address + abi::kOsThreadJoinQueueOffset);
 }
 
 void Machine::block_thread(uint32_t thread_address, uint32_t wait_object) {
-    auto& blocked = thread(thread_address);
-    if (blocked.state == ThreadState::moribund) {
+    thread(thread_address);
+    if (!nl_machine_block(machine_.get(), thread_address, wait_object)) {
         throw std::invalid_argument("cannot block moribund Cafe thread");
     }
-    blocked.state = ThreadState::waiting;
-    blocked.wait_object = wait_object;
-    coreinit_.set_thread_state(blocked.address, abi::kThreadWaiting);
+    apply_changes();
 }
 
 void Machine::wake_thread(uint32_t thread_address) {
-    if (note_borrowed_wake(thread_address)) {
-        return;
-    }
-    auto& woken = thread(thread_address);
-    if (woken.state != ThreadState::waiting) {
+    thread(thread_address);
+    if (!nl_machine_wake(machine_.get(), thread_address)) {
         throw std::invalid_argument("Cafe thread is not waiting");
     }
-    const bool can_run_on_another_core =
-        current_ != nullptr &&
-        (woken.affinity &
-         static_cast<uint8_t>(7u & ~(1u << current_core_id()))) != 0;
-    enqueue(woken);
-    if (can_run_on_another_core && scheduler_->woken == 0) {
-        scheduler_->woken = thread_address;
-    }
+    apply_changes();
 }
 
 void Machine::wake_waiters(uint32_t wait_object) {
-    if (borrowed_wait_ && borrowed_wait_->state == ThreadState::waiting &&
-        borrowed_wait_->wait_object == wait_object) {
-        borrowed_wait_->woken = true;
-    }
-    for (auto& candidate : threads_) {
-        if (candidate.state == ThreadState::waiting &&
-            candidate.wait_object == wait_object) {
-            enqueue(candidate);
-        }
-    }
+    nl_machine_wake_waiters(machine_.get(), wait_object);
+    apply_changes();
 }
 
 void Machine::sleep_current(uint64_t delta_ticks) {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    current_->state = ThreadState::waiting;
-    current_->wait_object = 0;
-    current_->sleeping = true;
-    current_->wake_tick = current_time_ticks() + delta_ticks;
-    coreinit_.set_thread_state(current_->address, abi::kThreadWaiting);
+    block_current_until(0, delta_ticks);
 }
 
 void Machine::block_current_until(uint32_t wait_object,
                                   uint64_t delta_ticks) {
-    if (current_ == nullptr) {
-        throw std::logic_error("no current Cafe thread");
-    }
-    current_->state = ThreadState::waiting;
-    current_->wait_object = wait_object;
-    current_->sleeping = true;
-    current_->wait_timed_out = false;
-    current_->wake_tick = current_time_ticks() + delta_ticks;
-    coreinit_.set_thread_state(current_->address, abi::kThreadWaiting);
+    current_thread();
+    nl_machine_block_until(machine_.get(), wait_object,
+                           current_time_ticks() + delta_ticks);
+    apply_changes();
 }
 
 bool Machine::take_wait_timeout(uint32_t thread_address) {
-    auto& waiting = thread(thread_address);
-    const bool timed_out = waiting.wait_timed_out;
-    waiting.wait_timed_out = false;
-    return timed_out;
+    thread(thread_address);
+    return nl_machine_take_timeout(machine_.get(), thread_address);
 }
 
 bool Machine::thread_has_ended(uint32_t thread_address) const {
-    return thread(thread_address).state == ThreadState::moribund;
+    return thread(thread_address).state == NL_THREAD_STATE_MORIBUND;
 }
 
 void Machine::arm_alarm(uint32_t alarm, uint64_t fire_tick, uint64_t period,
                         uint32_t callback) {
-    disarm_alarm(alarm);
-    armed_alarms_[alarm] = {fire_tick, period, callback};
-    alarm_order_.emplace(fire_tick, alarm);
+    nl_machine_arm_alarm(machine_.get(), alarm, fire_tick, period, callback);
 }
 
 bool Machine::disarm_alarm(uint32_t alarm) {
-    const auto armed = armed_alarms_.find(alarm);
-    if (armed == armed_alarms_.end()) {
-        return false;
-    }
-    alarm_order_.erase({armed->second.fire_tick, alarm});
-    armed_alarms_.erase(armed);
-    return true;
-}
-
-void Machine::fire_due_alarms(uint64_t now) {
-    while (!alarm_order_.empty() && alarm_order_.begin()->first <= now) {
-        const uint32_t alarm = alarm_order_.begin()->second;
-        alarm_order_.erase(alarm_order_.begin());
-        auto& armed = armed_alarms_.at(alarm);
-        const uint32_t callback = armed.callback;
-        if (armed.period != 0) {
-            armed.fire_tick += armed.period;
-            alarm_order_.emplace(armed.fire_tick, alarm);
-            image_.memory.write64(alarm + abi::kAlarmNextFireOffset,
-                                  armed.fire_tick, 0);
-        } else {
-            armed_alarms_.erase(alarm);
-            image_.memory.write32(alarm + abi::kAlarmStateOffset, 0, 0);
-        }
-        wake_waiters(alarm);
-        queue_alarm_callback(callback, alarm);
-    }
-}
-
-bool Machine::alarm_can_wake(uint32_t alarm) const {
-    return armed_alarms_.at(alarm).callback != 0 ||
-           std::any_of(threads_.begin(), threads_.end(),
-                       [alarm](const Thread& candidate) {
-                           return candidate.state == ThreadState::waiting &&
-                                  candidate.wait_object == alarm;
-                       });
-}
-
-void Machine::wake_at_deadline(Thread& candidate) {
-    if (candidate.wait_object != 0) {
-        coreinit_.cancel_timed_wait(candidate.address, candidate.wait_object);
-        candidate.wait_timed_out = true;
-    }
-    enqueue(candidate);
-}
-
-void Machine::wake_elapsed_sleepers() {
-    const uint64_t now = coreinit_.ticks();
-    fire_due_alarms(now);
-    for (auto& candidate : threads_) {
-        if (candidate.state == ThreadState::waiting && candidate.sleeping &&
-            candidate.wake_tick <= now) {
-            wake_at_deadline(candidate);
-        }
-    }
-}
-
-// Lends a waiting thread to run a callback while no thread is ready.
-Machine::Thread* Machine::borrow_waiting_thread() {
-    const auto found = std::find_if(
-        threads_.begin(), threads_.end(), [](const Thread& candidate) {
-            return candidate.state == ThreadState::waiting;
-        });
-    if (found == threads_.end()) {
-        return nullptr;
-    }
-    borrowed_wait_ = BorrowedWait{found->address, found->state,
-                                  found->wait_object, found->sleeping,
-                                  found->wake_tick, false};
-    scheduler_->core = 0;
-    while ((found->affinity & (1u << scheduler_->core)) == 0) {
-        ++scheduler_->core;
-    }
-    return &*found;
-}
-
-bool Machine::note_borrowed_wake(uint32_t thread_address) {
-    if (!borrowed_wait_ || borrowed_wait_->thread != thread_address ||
-        borrowed_wait_->state != ThreadState::waiting) {
-        return false;
-    }
-    borrowed_wait_->woken = true;
-    return true;
-}
-
-void Machine::restore_borrowed_wait(Thread& lent) {
-    const BorrowedWait saved = *borrowed_wait_;
-    borrowed_wait_.reset();
-    if (saved.woken) {
-        enqueue(lent);
-        return;
-    }
-    lent.state = saved.state;
-    lent.wait_object = saved.wait_object;
-    lent.sleeping = saved.sleeping;
-    lent.wake_tick = saved.wake_tick;
-    coreinit_.set_thread_state(lent.address, abi::kThreadWaiting);
-}
-
-bool Machine::advance_to_next_deadline() {
-    Thread* earliest = nullptr;
-    for (auto& candidate : threads_) {
-        if (candidate.state == ThreadState::waiting && candidate.sleeping &&
-            (earliest == nullptr ||
-             candidate.wake_tick < earliest->wake_tick)) {
-            earliest = &candidate;
-        }
-    }
-    const auto alarm = std::find_if(
-        alarm_order_.begin(), alarm_order_.end(),
-        [this](const auto& entry) { return alarm_can_wake(entry.second); });
-    if (earliest == nullptr && alarm == alarm_order_.end()) {
-        return false;
-    }
-    uint64_t target = std::numeric_limits<uint64_t>::max();
-    if (earliest != nullptr) {
-        target = earliest->wake_tick;
-    }
-    if (alarm != alarm_order_.end()) {
-        target = std::min(target, alarm->first);
-    }
-    if (target > coreinit_.ticks()) {
-        coreinit_.advance_ticks(target - coreinit_.ticks());
-    }
-    if (earliest != nullptr && earliest->wake_tick <= coreinit_.ticks()) {
-        wake_at_deadline(*earliest);
-    }
-    return true;
+    return nl_machine_disarm_alarm(machine_.get(), alarm);
 }
 } // namespace nwii::runtime

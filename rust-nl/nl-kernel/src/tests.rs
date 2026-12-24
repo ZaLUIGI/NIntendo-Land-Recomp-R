@@ -1,19 +1,17 @@
 use super::*;
+use crate::machine::Turn;
+use crate::round::Round;
 
-fn thread(address: u32, priority: i32, affinity: u8) -> NlThread {
-    NlThread {
-        address,
-        priority,
-        ready_order: address.into(),
-        affinity,
-        pinned_core: 0xFF,
-        ready: true,
-    }
+fn thread(address: u32, priority: i32, affinity: u8) -> Thread {
+    let mut thread = Thread::new(address, priority, affinity);
+    thread.ready_order = address.into();
+    thread.state = NlThreadState::Ready;
+    thread
 }
 
 /// The addresses and cores of the next `count` turns, with every thread
 /// staying ready.
-fn turns(scheduler: &mut NlScheduler, threads: &mut [NlThread], count: u64) -> Vec<(u32, u32)> {
+fn turns(scheduler: &mut Round, threads: &mut [Thread], count: u64) -> Vec<(u32, usize)> {
     (0..count)
         .filter_map(|turn| {
             let index = scheduler.next(threads, 0)?;
@@ -26,30 +24,30 @@ fn turns(scheduler: &mut NlScheduler, threads: &mut [NlThread], count: u64) -> V
 #[test]
 fn each_core_runs_its_own_threads() {
     let mut threads = [thread(1, 16, 1), thread(2, 16, 2), thread(3, 16, 4)];
-    let order = turns(&mut NlScheduler::default(), &mut threads, 4);
+    let order = turns(&mut Round::default(), &mut threads, 4);
     assert_eq!(order, [(2, 1), (1, 0), (3, 2), (2, 1)]);
 }
 
 #[test]
 fn importance_wins_and_equals_take_turns() {
     let mut threads = [thread(1, 16, 1), thread(2, 4, 1), thread(3, 4, 1)];
-    let order = turns(&mut NlScheduler::default(), &mut threads, 4);
+    let order = turns(&mut Round::default(), &mut threads, 4);
     assert_eq!(order, [(2, 0), (3, 0), (2, 0), (3, 0)]);
 }
 
 #[test]
 fn a_thread_runs_once_per_round_even_if_any_core_will_do() {
     let mut threads = [thread(1, 4, 7), thread(2, 16, 7)];
-    let order = turns(&mut NlScheduler::default(), &mut threads, 3);
+    let order = turns(&mut Round::default(), &mut threads, 3);
     assert_eq!(order, [(1, 1), (2, 0), (1, 1)]);
 }
 
 #[test]
 fn the_main_thread_stays_on_the_main_core() {
     let mut threads = [thread(1, 16, NL_MAIN_THREAD_AFFINITY), thread(2, 4, 2)];
-    let mut scheduler = NlScheduler::default();
+    let mut scheduler = Round::default();
     assert_eq!(turns(&mut scheduler, &mut threads, 2), [(2, 1), (2, 1)]);
-    threads[1].ready = false;
+    threads[1].state = NlThreadState::Waiting;
     scheduler.woken = 1;
     assert_eq!(turns(&mut scheduler, &mut threads, 2), [(1, 1), (1, 1)]);
 }
@@ -57,7 +55,7 @@ fn the_main_thread_stays_on_the_main_core() {
 #[test]
 fn a_woken_thread_goes_first_and_keeps_lesser_ones_off_its_core() {
     let mut threads = [thread(1, 16, 2), thread(2, 10, 4), thread(3, 17, 4)];
-    let mut scheduler = NlScheduler::default();
+    let mut scheduler = Round::default();
     assert_eq!(turns(&mut scheduler, &mut threads, 1), [(1, 1)]);
     scheduler.woken = 2;
     let order = turns(&mut scheduler, &mut threads, 4);
@@ -67,7 +65,7 @@ fn a_woken_thread_goes_first_and_keeps_lesser_ones_off_its_core() {
 #[test]
 fn a_woken_thread_waits_for_a_more_important_one() {
     let mut threads = [thread(1, 16, 2), thread(2, 10, 4), thread(3, 4, 4)];
-    let mut scheduler = NlScheduler::default();
+    let mut scheduler = Round::default();
     turns(&mut scheduler, &mut threads, 1);
     scheduler.woken = 2;
     let order = turns(&mut scheduler, &mut threads, 4);
@@ -78,18 +76,169 @@ fn a_woken_thread_waits_for_a_more_important_one() {
 fn a_pinned_core_is_closed_to_others() {
     let mut threads = [thread(1, 16, 7), thread(2, 4, 2)];
     threads[0].pinned_core = 1;
-    let mut scheduler = NlScheduler::default();
+    let mut scheduler = Round::default();
     assert_eq!(turns(&mut scheduler, &mut threads, 2), [(1, 1), (1, 1)]);
-    threads[0].ready = false;
+    threads[0].state = NlThreadState::Waiting;
     assert_eq!(scheduler.next(&threads, 0), None);
-    threads[0].pinned_core = 0xFF;
+    threads[0].unpin();
     assert_eq!(turns(&mut scheduler, &mut threads, 1), [(2, 1)]);
 }
 
 #[test]
 fn an_excluded_thread_is_passed_over() {
     let threads = [thread(1, 4, 1), thread(2, 16, 1)];
-    let mut scheduler = NlScheduler::default();
+    let mut scheduler = Round::default();
     assert_eq!(scheduler.next(&threads, 1), Some(1));
-    assert_eq!(NlScheduler::default().next(&threads[..1], 1), None);
+    assert_eq!(Round::default().next(&threads[..1], 1), None);
+}
+
+const HANDLER: u32 = 0x0200_0000;
+const OBJECT: u32 = 0x1000_0000;
+
+/// A machine whose threads 1, 2 and so on are ready on the main core.
+fn machine(threads: u32) -> Machine {
+    let mut machine = Machine::default();
+    for address in 1..=threads {
+        machine.add(address, 16, NL_MAIN_THREAD_AFFINITY);
+        machine.resume(address);
+    }
+    machine
+}
+
+fn turn(thread: u32) -> Option<Turn> {
+    Some(Turn {
+        thread,
+        callback: None,
+    })
+}
+
+fn turn_with(thread: u32, argument: u32, owner: u32, alarm: bool) -> Option<Turn> {
+    let callback = NlCallback {
+        function: HANDLER,
+        argument,
+        owner,
+        alarm,
+    };
+    Some(Turn {
+        thread,
+        callback: Some(callback),
+    })
+}
+
+#[test]
+fn time_skips_to_the_first_sleeper() {
+    let (mut machine, mut now) = (machine(2), 100);
+    for tick in [900, 500] {
+        machine.start_turn(&mut now);
+        machine.block_until(0, tick);
+        machine.end_turn(true);
+    }
+    assert_eq!((machine.start_turn(&mut now), now), (turn(2), 500));
+    machine.block(2, OBJECT);
+    machine.end_turn(true);
+    assert_eq!((machine.start_turn(&mut now), now), (turn(1), 900));
+    machine.block(1, OBJECT);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), None);
+}
+
+#[test]
+fn only_a_wait_that_runs_out_counts_as_timed_out() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.block_until(OBJECT, 50);
+    machine.wake_waiters(OBJECT);
+    machine.end_turn(true);
+    machine.start_turn(&mut now);
+    assert!(!machine.thread(1).unwrap().timed_out);
+    machine.block_until(OBJECT, 50);
+    machine.end_turn(true);
+    while machine.take_change().is_some() {}
+    machine.start_turn(&mut now);
+    assert!(machine.thread(1).unwrap().timed_out);
+    let change = NlChange {
+        kind: NlChangeKind::TimedOut,
+        address: 1,
+        value: OBJECT.into(),
+    };
+    assert_eq!(machine.take_change(), Some(change));
+}
+
+#[test]
+fn a_callback_leaves_its_owner_alone() {
+    let (mut machine, mut now) = (machine(2), 0);
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    machine.queue_callback(HANDLER, 7, true);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn(2));
+    machine.end_turn(true);
+    machine.start_turn(&mut now);
+    machine.block(1, OBJECT);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(2, 7, 1, false));
+    assert!(machine.end_callback());
+    assert!(!machine.end_callback());
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn(2));
+}
+
+#[test]
+fn a_periodic_alarm_borrows_a_waiting_thread_and_gives_it_back() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 100, 40, HANDLER);
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    for tick in [100, 140] {
+        let next = machine.start_turn(&mut now);
+        assert_eq!((next, now), (turn_with(1, OBJECT, 0, true), tick));
+        machine.end_callback();
+        machine.end_turn(true);
+        assert!(machine.thread(1).unwrap().waits_on(0x2000));
+    }
+    machine.start_turn(&mut now);
+    assert!(machine.wake(1));
+    machine.end_callback();
+    machine.end_turn(true);
+    assert!(machine.disarm_alarm(OBJECT));
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+}
+
+#[test]
+fn a_thread_may_be_added_again_once_it_has_ended() {
+    let (mut machine, mut now) = (machine(1), 0);
+    assert!(!machine.add(1, 5, 1));
+    machine.start_turn(&mut now);
+    machine.exit();
+    machine.end_turn(true);
+    assert!(machine.add(1, 5, 1));
+    assert_eq!(machine.threads().len(), 1);
+}
+
+#[test]
+fn an_alarm_passes_a_callback_that_no_thread_can_run() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.queue_callback(HANDLER, 7, false);
+    machine.arm_alarm(OBJECT, 100, 0, HANDLER);
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(1, OBJECT, 0, true));
+    machine.wake(1);
+    machine.end_callback();
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(1, 7, 0, false));
+}
+
+#[test]
+fn a_repeating_alarm_does_not_hide_a_callback_that_waits_for_ever() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 100, 40, HANDLER);
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    machine.start_turn(&mut now);
+    machine.block(1, 0x3000);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), None);
 }
