@@ -71,6 +71,7 @@ constexpr uint32_t kStatSize = 0x64;
 constexpr uint32_t kDirectoryEntrySize = 0x164;
 constexpr std::string_view kDefaultWorkingDirectory = "/vol/content";
 constexpr std::string_view kStorageMount = "/vol/storage_mlc01";
+constexpr uint8_t kSharedSaveSlot = 0xFF;
 constexpr std::string_view kSharedSaveMount = "/vol/storage_mlc01/usr/save";
 constexpr const char* kStorageDirectory = "storage_mlc01";
 
@@ -382,6 +383,32 @@ std::optional<std::filesystem::path> CafeFilesystem::save_slot(
     }
     detail = kErrorOk;
     return candidate;
+}
+
+int32_t CafeFilesystem::make_save_slot(uint8_t slot) const {
+    std::error_code error;
+    if (std::filesystem::exists(*save_root_, error) &&
+        !std::filesystem::is_directory(*save_root_, error)) {
+        return kStatusFull;
+    }
+    std::filesystem::create_directories(*save_root_, error);
+    if (error) {
+        return kStatusFull;
+    }
+    int32_t detail{};
+    const auto path = save_slot(slot, detail);
+    if (!path) {
+        return kStatusFull;
+    }
+    std::filesystem::create_directories(*path, error);
+    if (error) {
+        return kStatusFull;
+    }
+    const auto checked = std::filesystem::weakly_canonical(*path, error);
+    if (error || !contains(*save_root_, checked)) {
+        return kStatusFull;
+    }
+    return kStatusOk;
 }
 
 std::optional<CafeFilesystem::ResolvedPath> CafeFilesystem::resolve_save(
@@ -1228,8 +1255,10 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
         if (!save_root_) {
             return kStatusNotFound;
         }
-        save_initialized_ = true;
-        return kStatusOk;
+        // Titles use the shared slot without asking for it to be made.
+        const auto status = make_save_slot(kSharedSaveSlot);
+        save_initialized_ = status == kStatusOk;
+        return status;
     });
     bind("nn_save", "SAVEShutdown", [this](CPUContext&) {
         save_initialized_ = false;
@@ -1242,29 +1271,7 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
         if (!save_initialized_) {
             return kStatusNotFound;
         }
-        std::error_code error;
-        if (std::filesystem::exists(*save_root_, error) &&
-            !std::filesystem::is_directory(*save_root_, error)) {
-            return kStatusFull;
-        }
-        std::filesystem::create_directories(*save_root_, error);
-        if (error) {
-            return kStatusFull;
-        }
-        int32_t detail{};
-        const auto slot = save_slot(static_cast<uint8_t>(cpu.gpr[3]), detail);
-        if (!slot) {
-            return kStatusFull;
-        }
-        std::filesystem::create_directories(*slot, error);
-        if (error) {
-            return kStatusFull;
-        }
-        const auto checked = std::filesystem::weakly_canonical(*slot, error);
-        if (error || !contains(*save_root_, checked)) {
-            return kStatusFull;
-        }
-        return kStatusOk;
+        return make_save_slot(static_cast<uint8_t>(cpu.gpr[3]));
     });
     bind("nn_save", "SAVEFlushQuota", [this](CPUContext& cpu) {
         const auto client = cpu.gpr[3];
@@ -1279,20 +1286,23 @@ void CafeFilesystem::register_handlers(CafeRuntime& runtime) {
     });
     bind("nn_save", "SAVEGetStat", [this](CPUContext& cpu) {
         const auto client = cpu.gpr[3];
-        const auto mask = cpu.gpr[7];
+        const auto mask = cpu.gpr[8];
         if (const auto failure = command_failure(client, cpu.gpr[4], mask)) {
             return *failure;
         }
-        if (cpu.gpr[6] == 0) {
-            return finish(client, kErrorInvalidBuffer, mask);
+        const auto path = guest_string(cpu.gpr[6], kPathLimit, cpu.pc);
+        if (!path || cpu.gpr[7] == 0) {
+            return finish(client, path ? kErrorInvalidBuffer
+                                       : kErrorInvalidPath,
+                          mask);
         }
         int32_t detail{};
-        const auto root = resolve_save(static_cast<uint8_t>(cpu.gpr[5]), "",
-                                       false, detail);
-        if (!root) {
+        const auto resolved = resolve_save(static_cast<uint8_t>(cpu.gpr[5]),
+                                           *path, false, detail);
+        if (!resolved) {
             return finish(client, detail, mask);
         }
-        write_stat(cpu.gpr[6], root->path, true, cpu.pc);
+        write_stat(cpu.gpr[7], resolved->path, true, cpu.pc);
         return success(client);
     });
     bind("nn_save", "SAVEOpenFile", [this](CPUContext& cpu) {

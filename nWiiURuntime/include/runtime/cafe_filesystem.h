@@ -90,6 +90,7 @@ private:
                                              std::string_view guest_path,
                                              bool allow_missing,
                                              int32_t& detail) const noexcept;
+    int32_t make_save_slot(uint8_t slot) const;
     std::optional<std::filesystem::path> save_slot(uint8_t slot,
                                                    int32_t& detail) const;
 

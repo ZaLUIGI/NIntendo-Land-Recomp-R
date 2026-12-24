@@ -333,8 +333,9 @@ void test_exact_imports_and_end_to_end_io() {
     test::require(fixture.call("SAVEFlushQuota", {kClientA, kCmdA, 2,
                                                   kAllErrors}) == kOk,
                   "save quota flush validates slot");
-    test::require(fixture.call("SAVEGetStat", {kClientA, kCmdA, 2, kStat,
-                                               kAllErrors}) == kOk,
+    fixture.string(kPath, "");
+    test::require(fixture.call("SAVEGetStat", {kClientA, kCmdA, 2, kPath,
+                                               kStat, kAllErrors}) == kOk,
                   "save slot stat succeeds");
     require_stat(fixture, kStat, 0x80000000, 0777, 0,
                  "packed deterministic save directory stat");
@@ -583,6 +584,32 @@ void test_save_init_dir_uses_declared_save_status() {
                   "uninitialized save directory reports SAVE not-found");
 }
 
+void test_shared_save_slot_holds_files() {
+    constexpr uint32_t shared_slot = 0xFF;
+    TempTree tree;
+    Fixture fixture(tree.title, tree.save);
+    fixture.initialize();
+    test::require(fixture.call("SAVEInit") == kOk, "save initializes");
+    fixture.string(kPath, "save.dat");
+    fixture.string(kMode, "w");
+    test::require(fixture.call("SAVEGetStat",
+                               {kClientA, kCmdA, shared_slot, kPath, kStat,
+                                kAllErrors}) == kNotFound,
+                  "a save not written yet is not found");
+    test::require(fixture.call("SAVEOpenFile",
+                               {kClientA, kCmdA, shared_slot, kPath, kMode,
+                                kHandle, kAllErrors}) == kOk,
+                  "the shared slot takes files without being made first");
+    test::require(fixture.call("FSCloseFile", {kClientA, kCmdA,
+                                               fixture.handle(),
+                                               kAllErrors}) == kOk,
+                  "the shared save closes");
+    test::require(fixture.call("SAVEGetStat",
+                               {kClientA, kCmdA, shared_slot, kPath, kStat,
+                                kAllErrors}) == kOk,
+                  "a written save is found by its path");
+}
+
 void test_modes_save_absence_state_and_exception_translation() {
     TempTree tree;
     Fixture state(tree.title, tree.save);
@@ -697,6 +724,7 @@ void test_modes_save_absence_state_and_exception_translation() {
 } // namespace
 
 int main() {
+    test_shared_save_slot_holds_files();
     test_exact_imports_and_end_to_end_io();
     test_path_validation_containment_and_deterministic_directories();
     test_typed_owned_monotonic_handles_and_client_errors();
