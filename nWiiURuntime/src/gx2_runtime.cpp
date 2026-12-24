@@ -5,7 +5,7 @@
 #include "runtime/gx2_commands.h"
 #include "runtime/gx2_surface_copy.h"
 #include "runtime/execution_image.h"
-#include "runtime/latte_surface.h"
+#include "nl_surface.h"
 #include "runtime/memory.h"
 #include "runtime/machine.h"
 
@@ -127,13 +127,22 @@ uint32_t surface_pixel_offset(uint32_t x, uint32_t y, uint32_t pitch,
            ((bank_pipe & 1u) << 8) | (total & 0xFFu);
 }
 
-std::string surface_error_reason(const char* service,
-                                 const LatteSurfaceError& error) {
-    return std::string{"unsupported GX2 surface layout: service="} + service +
-           " mode=" + std::to_string(error.mode) +
-           " format=" + std::to_string(error.format) +
-           " buffering=" + std::to_string(error.buffering) +
-           " error=" + std::to_string(static_cast<unsigned>(error.code));
+// The buffer behind a screen, as `size` works it out for one of the two.
+NlScanBuffer scan_buffer(decltype(&nl_tv_scan_buffer) size,
+                         const char* service, uint32_t mode, uint32_t format,
+                         uint32_t buffering, uint32_t pc) {
+    NlScanBuffer buffer{};
+    NlScanError error{};
+    if (!size(mode, format, buffering, &buffer, &error)) {
+        throw GuestFault(
+            std::string{"unsupported GX2 surface layout: service="} + service +
+                " mode=" + std::to_string(mode) +
+                " format=" + std::to_string(format) +
+                " buffering=" + std::to_string(buffering) +
+                " error=" + std::to_string(static_cast<unsigned>(error)),
+            mode, 12, pc, MemoryAccess::read);
+    }
+    return buffer;
 }
 uint32_t read_be32(const GuestMemory& memory, uint32_t address, uint32_t pc) {
     return (static_cast<uint32_t>(memory.read8(address, pc)) << 24) |
@@ -709,7 +718,7 @@ void calc_depth_buffer_hiz_info(GuestMemory& memory, CPUContext& cpu) {
 
 // Source: Decaf gx2_surface.cpp GX2CalcSurfaceSizeAndAlignment. Reads the guest
 // GX2Surface (WUT gx2/surface.h layout, size 0x74), computes the AddrLib size /
-// alignment / pitch / resolved tile mode via latte_surface, and writes the
+// alignment / pitch / resolved tile mode in nl-surface, and writes the
 // computed fields back big-endian after validating the full struct range so a
 // fault is atomic. Unreached tile-mode/format/feature combos throw a structured
 // unsupported stop rather than guessing.
@@ -717,7 +726,7 @@ void calc_surface_size_and_alignment(GuestMemory& memory, CPUContext& cpu) {
     const uint32_t address = cpu.gpr[3];
     const uint32_t pc = cpu.pc;
 
-    LatteSurfaceDescriptor descriptor{
+    NlSurfaceShape descriptor{
         read_be32(memory, address + 0x00, pc),  // dim
         read_be32(memory, address + 0x04, pc),  // width
         read_be32(memory, address + 0x08, pc),  // height
@@ -730,37 +739,37 @@ void calc_surface_size_and_alignment(GuestMemory& memory, CPUContext& cpu) {
         read_be32(memory, address + 0x34, pc),  // swizzle
     };
 
-    const auto result = calculate_surface_size_and_alignment(descriptor);
-    if (const auto* error = std::get_if<LatteSurfaceComputeError>(&result)) {
+    NlSurfaceLayout layout{};
+    NlLayoutError error{};
+    if (!nl_surface_layout(&descriptor, &layout, &error)) {
         throw GuestFault(
             std::string{"unsupported GX2 surface layout: "} +
-                "dim=" + std::to_string(error->dim) +
-                " format=" + std::to_string(error->format) +
-                " aa=" + std::to_string(error->aa) +
-                " tileMode=" + std::to_string(error->tile_mode) +
-                " mipLevels=" + std::to_string(error->mip_levels) +
+                "dim=" + std::to_string(descriptor.dim) +
+                " format=" + std::to_string(descriptor.format) +
+                " aa=" + std::to_string(descriptor.aa) +
+                " tileMode=" + std::to_string(descriptor.tile_mode) +
+                " mipLevels=" + std::to_string(descriptor.mip_levels) +
                 " width=" + std::to_string(descriptor.width) +
                 " height=" + std::to_string(descriptor.height) +
                 " depth=" + std::to_string(descriptor.depth) +
-                " use=" + std::to_string(descriptor.use) +
-                " error=" + std::to_string(static_cast<unsigned>(error->code)),
+                " use=" + std::to_string(descriptor.usage) +
+                " error=" + std::to_string(static_cast<unsigned>(error)),
             address, 0x74, pc, MemoryAccess::read);
     }
-    const auto& layout = std::get<LatteSurfaceLayout>(result);
 
     // Preflight the full struct range so no field is written on a fault.
     memory.validate_range(address, 0x74, pc, MemoryAccess::write);
 
     write_be32(memory, address + 0x10, layout.mip_levels, pc);   // mipLevels
     write_be32(memory, address + 0x20, layout.image_size, pc);   // imageSize
-    write_be32(memory, address + 0x28, layout.mipmap_size, pc);  // mipmapSize
+    write_be32(memory, address + 0x28, layout.mip_size, pc);  // mipmapSize
     write_be32(memory, address + 0x30, layout.tile_mode, pc);    // tileMode
     write_be32(memory, address + 0x34, layout.swizzle, pc);      // swizzle
     write_be32(memory, address + 0x38, layout.alignment, pc);    // alignment
     write_be32(memory, address + 0x3C, layout.pitch, pc);        // pitch
-    for (size_t index = 0; index < layout.mip_level_offsets.size(); ++index) {
+    for (size_t index = 0; index < std::size(layout.mip_offsets); ++index) {
         write_be32(memory, address + 0x40 + static_cast<uint32_t>(index * 4),
-                   layout.mip_level_offsets[index], pc);
+                   layout.mip_offsets[index], pc);
     }
 }
 // Source: Decaf gx2_texture.cpp GX2InitTextureRegs + latte_registers_sq.h
@@ -1819,13 +1828,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                                    MemoryAccess::write);
             memory_.validate_range(cpu.gpr[7], 4, cpu.pc,
                                    MemoryAccess::write);
-            const auto result =
-                calculate_tv_scan_buffer(cpu.gpr[3], cpu.gpr[4], cpu.gpr[5]);
-            if (const auto* error = std::get_if<LatteSurfaceError>(&result)) {
-                throw GuestFault(surface_error_reason("GX2CalcTVSize", *error),
-                                 cpu.gpr[3], 12, cpu.pc, MemoryAccess::read);
-            }
-            const auto& layout = std::get<LatteScanBufferLayout>(result);
+            const NlScanBuffer layout = scan_buffer(
+                nl_tv_scan_buffer, "GX2CalcTVSize", cpu.gpr[3],
+                cpu.gpr[4], cpu.gpr[5], cpu.pc);
             write_be32(memory_, cpu.gpr[6], layout.size, cpu.pc);
             write_be32(memory_, cpu.gpr[7], layout.alignment, cpu.pc);
             return HleAction::return_to_lr;
@@ -1836,26 +1841,18 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                                    MemoryAccess::write);
             memory_.validate_range(cpu.gpr[7], 4, cpu.pc,
                                    MemoryAccess::write);
-            const auto result =
-                calculate_drc_scan_buffer(cpu.gpr[3], cpu.gpr[4], cpu.gpr[5]);
-            if (const auto* error = std::get_if<LatteSurfaceError>(&result)) {
-                throw GuestFault(surface_error_reason("GX2CalcDRCSize", *error),
-                                 cpu.gpr[3], 12, cpu.pc, MemoryAccess::read);
-            }
-            const auto& layout = std::get<LatteScanBufferLayout>(result);
+            const NlScanBuffer layout = scan_buffer(
+                nl_gamepad_scan_buffer, "GX2CalcDRCSize", cpu.gpr[3],
+                cpu.gpr[4], cpu.gpr[5], cpu.pc);
             write_be32(memory_, cpu.gpr[6], layout.size, cpu.pc);
             write_be32(memory_, cpu.gpr[7], layout.alignment, cpu.pc);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2SetTVBuffer", [this](CPUContext& cpu, GuestMemory&) {
-            const auto result =
-                calculate_tv_scan_buffer(cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]);
-            if (const auto* error = std::get_if<LatteSurfaceError>(&result)) {
-                throw GuestFault(surface_error_reason("GX2SetTVBuffer", *error),
-                                 cpu.gpr[5], 12, cpu.pc, MemoryAccess::read);
-            }
-            const auto& layout = std::get<LatteScanBufferLayout>(result);
+            const NlScanBuffer layout = scan_buffer(
+                nl_tv_scan_buffer, "GX2SetTVBuffer", cpu.gpr[5],
+                cpu.gpr[6], cpu.gpr[7], cpu.pc);
             if (cpu.gpr[4] != layout.size) {
                 throw GuestFault("invalid GX2 TV scan-buffer size", cpu.gpr[3],
                                  cpu.gpr[4], cpu.pc, MemoryAccess::write);
@@ -1871,13 +1868,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "gx2", "GX2SetDRCBuffer", [this](CPUContext& cpu, GuestMemory&) {
-            const auto result =
-                calculate_drc_scan_buffer(cpu.gpr[5], cpu.gpr[6], cpu.gpr[7]);
-            if (const auto* error = std::get_if<LatteSurfaceError>(&result)) {
-                throw GuestFault(surface_error_reason("GX2SetDRCBuffer", *error),
-                                 cpu.gpr[5], 12, cpu.pc, MemoryAccess::read);
-            }
-            const auto& layout = std::get<LatteScanBufferLayout>(result);
+            const NlScanBuffer layout = scan_buffer(
+                nl_gamepad_scan_buffer, "GX2SetDRCBuffer", cpu.gpr[5],
+                cpu.gpr[6], cpu.gpr[7], cpu.pc);
             if (cpu.gpr[4] != layout.size) {
                 throw GuestFault("invalid GX2 DRC scan-buffer size", cpu.gpr[3],
                                  cpu.gpr[4], cpu.pc, MemoryAccess::write);
@@ -2297,7 +2290,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             const uint32_t address = cpu.gpr[3];
             memory_.validate_range(address, kDepthBufferSize, cpu.pc,
                                    MemoryAccess::write);
-            const LatteSurfaceDescriptor surface{
+            const NlSurfaceShape surface{
                 read_be32(memory_, address + 0x00, cpu.pc),
                 read_be32(memory_, address + 0x04, cpu.pc),
                 read_be32(memory_, address + 0x08, cpu.pc),
@@ -2362,28 +2355,28 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                                  address, kDepthBufferSize, cpu.pc,
                                  MemoryAccess::read);
             }
-            const auto result = calculate_surface_size_and_alignment(surface);
-            const auto* layout = std::get_if<LatteSurfaceLayout>(&result);
-            if (layout == nullptr || layout->pitch < 8 ||
-                (layout->pitch & 7u) != 0) {
+            NlSurfaceLayout layout{};
+            NlLayoutError error{};
+            if (!nl_surface_layout(&surface, &layout, &error) ||
+                layout.pitch < 8 || (layout.pitch & 7u) != 0) {
                 throw GuestFault("unsupported GX2 depth buffer layout",
                                  address, kDepthBufferSize, cpu.pc,
                                  MemoryAccess::read);
             }
             const uint64_t height_denominator =
-                static_cast<uint64_t>(layout->pitch) * slices *
+                static_cast<uint64_t>(layout.pitch) * slices *
                 bytes_per_element;
             if (height_denominator == 0 ||
-                layout->image_size % height_denominator != 0) {
+                layout.image_size % height_denominator != 0) {
                 throw GuestFault("unsupported GX2 depth buffer layout",
                                  address, kDepthBufferSize, cpu.pc,
                                  MemoryAccess::read);
             }
-            const uint32_t pitch_tiles = layout->pitch / 8u;
+            const uint32_t pitch_tiles = layout.pitch / 8u;
             const uint64_t aligned_height =
-                layout->image_size / height_denominator;
+                layout.image_size / height_denominator;
             const uint64_t slice_tiles =
-                static_cast<uint64_t>(layout->pitch) * aligned_height / 64u;
+                static_cast<uint64_t>(layout.pitch) * aligned_height / 64u;
             const uint64_t last_slice =
                 static_cast<uint64_t>(first_slice) + num_slices - 1u;
             if (pitch_tiles > 0x400 || slice_tiles == 0 ||
@@ -2399,7 +2392,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 first_slice | (static_cast<uint32_t>(last_slice) << 13);
             const uint32_t info =
                 depth_format | (1u << 3) |
-                ((layout->tile_mode & 0xFu) << 15) |
+                ((layout.tile_mode & 0xFu) << 15) |
                 ((hiz != 0) << 25);
             const uint32_t prefetch =
                 ((surface.height / 8u) - 1u) & 0x3FFu;
@@ -2492,7 +2485,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             const uint32_t address = cpu.gpr[3];
             memory_.validate_range(address, kColorBufferSize, cpu.pc,
                                    MemoryAccess::write);
-            const LatteSurfaceDescriptor surface{
+            const NlSurfaceShape surface{
                 read_be32(memory_, address + 0x00, cpu.pc),
                 read_be32(memory_, address + 0x04, cpu.pc),
                 read_be32(memory_, address + 0x08, cpu.pc),
@@ -2554,29 +2547,28 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                     level_surface.tile_mode = 0;
                 }
             }
-            const auto result =
-                calculate_surface_size_and_alignment(level_surface);
-            const auto* layout = std::get_if<LatteSurfaceLayout>(&result);
-            if (layout == nullptr || layout->pitch < 8 ||
-                (layout->pitch & 7u) != 0) {
+            NlSurfaceLayout layout{};
+            NlLayoutError error{};
+            if (!nl_surface_layout(&level_surface, &layout, &error) ||
+                layout.pitch < 8 || (layout.pitch & 7u) != 0) {
                 throw GuestFault("unsupported GX2 color buffer layout",
                                  address, kColorBufferSize, cpu.pc,
                                  MemoryAccess::read);
             }
             const uint64_t height_denominator =
-                static_cast<uint64_t>(layout->pitch) * slices *
+                static_cast<uint64_t>(layout.pitch) * slices *
                 format->bytes_per_element;
             if (height_denominator == 0 ||
-                layout->image_size % height_denominator != 0) {
+                layout.image_size % height_denominator != 0) {
                 throw GuestFault("unsupported GX2 color buffer layout",
                                  address, kColorBufferSize, cpu.pc,
                                  MemoryAccess::read);
             }
-            const uint32_t pitch_tiles = layout->pitch / 8u;
+            const uint32_t pitch_tiles = layout.pitch / 8u;
             const uint64_t aligned_height =
-                layout->image_size / height_denominator;
+                layout.image_size / height_denominator;
             const uint64_t slice_tiles =
-                static_cast<uint64_t>(layout->pitch) * aligned_height / 64u;
+                static_cast<uint64_t>(layout.pitch) * aligned_height / 64u;
             const uint64_t last_slice =
                 static_cast<uint64_t>(first_slice) + num_slices - 1u;
             if (pitch_tiles > 0x400 || slice_tiles == 0 ||
@@ -2604,12 +2596,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 format_type == 1 ? 1 : format->source_format;
             const uint32_t info =
                 (format->register_format << 2) |
-                ((layout->tile_mode & 0xFu) << 8) |
+                ((layout.tile_mode & 0xFu) << 8) |
                 (number_type << 12) | (component_swap << 16) |
                 (blend_bypass << 22) | ((format_type == 8) << 25) |
                 (source_format << 27);
             const uint32_t view =
-                layout->tile_mode == 16
+                layout.tile_mode == 16
                     ? 0
                     : first_slice |
                           (static_cast<uint32_t>(last_slice) << 13);

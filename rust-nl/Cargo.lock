@@ -132,6 +132,7 @@ dependencies = [
  "nl-recompiler",
  "nl-render",
  "nl-sound",
+ "nl-surface",
  "nl-system",
 ]
 
@@ -193,6 +194,7 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-input",
+ "nl-surface",
 ]
 
 [[package]]
@@ -201,6 +203,13 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-guest",
+]
+
+[[package]]
+name = "nl-surface"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
 ]
 
 [[package]]

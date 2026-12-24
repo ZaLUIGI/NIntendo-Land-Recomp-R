@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 nl-input = { path = "../nl-input" }
+nl-surface = { path = "../nl-surface" }
 
 [build-dependencies]
 cbindgen = { version = "0.29", default-features = false }

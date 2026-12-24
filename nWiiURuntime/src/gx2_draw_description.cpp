@@ -32,6 +32,7 @@ constexpr uint32_t kTargetViewMipOffset = 0x74;
 constexpr uint32_t kTargetFirstSliceOffset = 0x78;
 constexpr uint32_t kTargetSliceCountOffset = 0x7C;
 
+constexpr uint32_t kMaxTargetSide = 16384;
 constexpr uint32_t kAllChannels = 0xF;
 constexpr uint32_t kFullStencilMask = 0xFF;
 
@@ -249,7 +250,7 @@ bool describe_viewport(const Gx2State& state, DrawDescription& out,
     }
     out.viewport = {values[0], values[1], values[2],
                     values[3], values[4], values[5]};
-    out.scissor = {0, 0, kMaxSurfaceDimension, kMaxSurfaceDimension};
+    out.scissor = {0, 0, kMaxTargetSide, kMaxTargetSide};
     if (state.scissor.valid) {
         const auto& args = state.scissor.args;
         out.scissor = {args[0], args[1], args[2], args[3]};

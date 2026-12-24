@@ -5,28 +5,10 @@
 namespace nwii::runtime {
 namespace {
 // The renderer reads these numbers, so the orders must not drift.
-static_assert(static_cast<int>(HostTextureFormat::Bc1Unorm) == 40);
-static_assert(static_cast<int>(HostTextureFormat::Depth32FloatStencil8) ==
-              53);
 static_assert(static_cast<int>(LatteSamplerKind::Cube) == 2);
 static_assert(static_cast<int>(LatteSamplerKind::CubeArray) == 3);
 static_assert(static_cast<int>(LatteSamplerKind::Volume) == 4);
 static_assert(static_cast<int>(LatteSamplerKind::Array2D) == 5);
-constexpr uint32_t kCubeFaces = 6;
-
-uint32_t layers_to_upload(const TextureBinding& binding,
-                          const HostTextureLevel& level) {
-    const uint32_t visible =
-        level.depth - std::min(binding.first_slice, level.depth);
-    switch (binding.kind) {
-    case LatteSamplerKind::Cube: return kCubeFaces;
-    case LatteSamplerKind::CubeArray:
-        return std::max(visible / kCubeFaces, 1u) * kCubeFaces;
-    case LatteSamplerKind::Volume:
-    case LatteSamplerKind::Array2D: return std::max(visible, 1u);
-    default: return 1;
-    }
-}
 static_assert(static_cast<int>(ComponentSelect::One) == 5);
 
 NlTextureKey texture_key(const TextureBinding& binding) {
@@ -54,51 +36,28 @@ NlTextureKey texture_key(const TextureBinding& binding) {
 }
 
 void read_texture_bytes(Gx2RenderBridge::State& state,
-                        const GuestSurface& surface) {
+                        const NlSurface& surface) {
     state.image_bytes.resize(surface.image_size);
     state.memory.read_bytes(surface.image_address, state.image_bytes, 0);
     state.mip_bytes.resize(
         surface.mip_address == 0 ? 0 : surface.mip_size);
     if (!state.mip_bytes.empty()) {
-        state.memory.read_bytes(surface.mip_address, state.mip_bytes, 0);
+        state.memory.read_bytes(nl_surface_mip_data(&surface), state.mip_bytes,
+                                0);
     }
 }
 
-// The levels the unit can see, with as many slices as its sampler reads.
-uint64_t upload(Gx2RenderBridge::State& state, const NlTextureKey& key,
-                const TextureBinding& binding) {
-    HostTexture texture;
-    std::string error;
-    std::vector<NlTextureLevel> levels;
-    uint32_t first_level_layers = 1;
-    if (!decode_surface(binding.surface, state.image_bytes, state.mip_bytes,
-                        texture, error)) {
-        state.skip("texture: " + error);
-    } else {
-        const size_t last = std::min<size_t>(
-            texture.levels.size(),
-            size_t{binding.first_mip} + std::max(binding.mip_count, 1u));
-        for (size_t i = binding.first_mip; i < last; ++i) {
-            const HostTextureLevel& level = texture.levels[i];
-            const uint32_t layers = layers_to_upload(binding, level);
-            const size_t slice_bytes = size_t{level.rows} * level.row_bytes;
-            const size_t start = binding.first_slice * slice_bytes;
-            if (start + layers * slice_bytes > level.data.size()) {
-                break;
-            }
-            if (levels.empty()) {
-                first_level_layers = layers;
-            }
-            levels.push_back({level.width, level.height,
-                              level.data.data() + start,
-                              layers * slice_bytes});
-        }
+uint64_t decode_texture(Gx2RenderBridge::State& state, const NlTextureKey& key,
+                        const NlSurface& surface) {
+    NlReason reason{};
+    const uint64_t texture = nl_render_decode_texture(
+        state.renderer.get(), &key, &surface, state.image_bytes.data(),
+        state.image_bytes.size(), state.mip_bytes.data(),
+        state.mip_bytes.size(), &reason);
+    if (reason.text[0] != '\0') {
+        state.skip(std::string{"texture: "} + reason.text);
     }
-    const NlTextureData data{static_cast<uint32_t>(texture.format),
-                             levels.data(),
-                             static_cast<uint32_t>(levels.size()),
-                             first_level_layers};
-    return nl_render_upload_texture(state.renderer.get(), &key, &data);
+    return texture;
 }
 }  // namespace
 
@@ -121,11 +80,12 @@ uint64_t render_texture(Gx2RenderBridge::State& state,
             state.image_bytes.size(), state.mip_bytes.data(),
             state.mip_bytes.size());
     }
-    return answer.state == NeedData ? upload(state, key, binding)
-                                    : answer.handle;
+    return answer.state == NeedData
+               ? decode_texture(state, key, binding.surface)
+               : answer.handle;
 }
 
-NlImage render_image(const GuestSurface& surface, uint32_t mip,
+NlImage render_image(const NlSurface& surface, uint32_t mip,
                      uint32_t slice) {
     NlImage image{};
     image.address = surface.image_address;

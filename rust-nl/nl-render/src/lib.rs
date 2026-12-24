@@ -18,6 +18,7 @@ mod screen;
 mod sdl;
 mod signed_blocks;
 mod state;
+mod surfaces;
 mod targets;
 mod textures;
 mod title;

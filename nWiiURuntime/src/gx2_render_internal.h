@@ -73,7 +73,7 @@ uint64_t render_texture(Gx2RenderBridge::State& state,
                         const TextureBinding& binding);
 
 // The level and slice of a surface as a render target.
-NlImage render_image(const GuestSurface& surface, uint32_t mip,
+NlImage render_image(const NlSurface& surface, uint32_t mip,
                      uint32_t slice);
 
 void render_draw(Gx2RenderBridge::State& state, const Gx2State& gx2_state);

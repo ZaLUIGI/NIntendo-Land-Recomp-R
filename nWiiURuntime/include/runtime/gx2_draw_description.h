@@ -4,7 +4,7 @@
 // Nothing here decodes textures or translates shaders.
 
 #include "runtime/gx2_runtime.h"
-#include "runtime/gx2_texture_data.h"
+#include "runtime/guest_surface.h"
 #include "runtime/latte_shader.h"
 
 #include <array>
@@ -174,7 +174,7 @@ struct AlphaTest {
 struct RenderTargetView {
     bool bound{};
     uint32_t address{};  // of the GX2ColorBuffer or GX2DepthBuffer
-    GuestSurface surface;
+    NlSurface surface{};
     uint32_t mip{};
     uint32_t first_slice{};
     uint32_t slice_count{};
@@ -259,7 +259,7 @@ struct TextureBinding {
     LatteSamplerKind kind{};
     bool bound{};  // false when the game set no texture on the unit
     uint32_t address{};  // of the GX2Texture
-    GuestSurface surface;
+    NlSurface surface{};
     uint32_t first_mip{};
     uint32_t mip_count{};
     uint32_t first_slice{};

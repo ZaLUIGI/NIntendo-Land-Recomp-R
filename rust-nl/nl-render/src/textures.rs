@@ -15,7 +15,7 @@ pub const KIND_CUBE: u32 = 2;
 pub const KIND_CUBE_ARRAY: u32 = 3;
 pub const KIND_VOLUME: u32 = 4;
 pub const KIND_ARRAY: u32 = 5;
-const CUBE_FACES: u32 = 6;
+pub const CUBE_FACES: u32 = 6;
 
 pub fn view_of(kind: u32, layers: u32) -> View {
     match kind {

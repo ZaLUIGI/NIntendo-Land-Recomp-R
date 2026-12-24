@@ -2,6 +2,7 @@
 
 use crate::api::*;
 use crate::renderer::{Renderer, slice};
+use nl_surface::{NlReason, NlSurface};
 
 /// Copies a message into the caller's buffer, cut to fit and ended by NUL.
 unsafe fn report(message: &str, out: *mut u8, capacity: usize) {
@@ -124,6 +125,30 @@ pub unsafe extern "C" fn nl_render_upload_texture(
     data: *const NlTextureData,
 ) -> u64 {
     unsafe { (*renderer).upload_texture(&*key, &*data) }
+}
+
+/// Makes the texture of a surface from the bytes at its pointers. Zero when
+/// that was not possible; `reason` is empty unless the surface is at fault.
+///
+/// # Safety
+/// The pointers must be readable for their lengths and `reason` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_render_decode_texture(
+    renderer: *mut Renderer,
+    key: *const NlTextureKey,
+    surface: *const NlSurface,
+    image: *const u8,
+    image_length: usize,
+    mips: *const u8,
+    mips_length: usize,
+    reason: *mut NlReason,
+) -> u64 {
+    unsafe {
+        let (image, mips) = (slice(image, image_length), slice(mips, mips_length));
+        let (handle, result) = (*renderer).decode_texture(&*key, &*surface, image, mips);
+        reason.write(result.err().unwrap_or_default().as_str().into());
+        handle
+    }
 }
 
 /// # Safety

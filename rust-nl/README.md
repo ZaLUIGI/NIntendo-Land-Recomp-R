@@ -85,6 +85,11 @@ zlib, the serial and video registers and the GamePad readings are here too.
 `nl-sound` is the sound library. It mixes the voices a title starts into frames
 of 3 ms, lets the title change each one, and keeps them for the host to play.
 
+`nl-surface` knows how the console lays out pictures in memory. It works out the
+size and place of every mip level, finds a pixel in its tiles, and decodes a
+surface into rows that `nl-render` uploads. It also copies one surface into
+another.
+
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
 thread, and the main thread never leaves core 1. It knows what each thread waits

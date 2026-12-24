@@ -97,12 +97,12 @@ void index_conversion(GuestMemory& memory) {
 }
 
 void put_surface(GuestMemory& memory, uint32_t address, uint32_t format) {
-    put32(memory, address + kSurfaceDimOffset, kDimTexture2D);
-    put32(memory, address + kSurfaceWidthOffset, 64);
-    put32(memory, address + kSurfaceHeightOffset, 32);
-    put32(memory, address + kSurfaceDepthOffset, 1);
-    put32(memory, address + kSurfaceMipLevelsOffset, 1);
-    put32(memory, address + kSurfaceFormatOffset, format);
+    put32(memory, address + 0x00, 1);
+    put32(memory, address + 0x04, 64);
+    put32(memory, address + 0x08, 32);
+    put32(memory, address + 0x0C, 1);
+    put32(memory, address + 0x10, 1);
+    put32(memory, address + 0x14, format);
 }
 
 Gx2State draw_state() {

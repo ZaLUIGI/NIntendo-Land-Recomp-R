@@ -5,7 +5,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/ppc_semantics.cpp src/executor.cpp
                                   src/cafe_runtime.cpp
                                   src/gx2_runtime.cpp
-                                  src/latte_surface.cpp src/latte_shader.cpp
+                                  src/latte_shader.cpp
                                   src/latte_shader_emitter.cpp
                                   src/latte_shader_alu.cpp
                                   src/latte_shader_fetch.cpp
@@ -13,7 +13,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/latte_program_id.cpp
                                   src/gx2_vertex_fetch.cpp
                                   src/gx2_shader_lookup.cpp
-                                  src/gx2_texture_data.cpp
+                                  src/guest_surface.cpp
                                   src/gx2_draw_description.cpp
                                   src/gx2_commands.cpp
                                   src/gx2_display_lists.cpp
@@ -48,7 +48,9 @@ target_include_directories(nwiiu_runtime PRIVATE
     "${nl_workspace}/nl-kernel/include"
     "${nl_workspace}/nl-sound/include"
     "${nl_workspace}/nl-system/include")
-target_include_directories(nwiiu_runtime PUBLIC "${nl_workspace}/nl-ppc/include")
+target_include_directories(nwiiu_runtime PUBLIC
+    "${nl_workspace}/nl-ppc/include"
+    "${nl_workspace}/nl-surface/include")
 target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
 
 # The rustup shim would look the toolchain up again for every file.
@@ -145,11 +147,6 @@ target_link_libraries(gx2_runtime_test PRIVATE nwiiu_runtime)
 target_include_directories(gx2_runtime_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME gx2_runtime_test COMMAND gx2_runtime_test)
 
-add_executable(latte_surface_test tests/latte_surface_test.cpp)
-target_link_libraries(latte_surface_test PRIVATE nwiiu_runtime)
-target_include_directories(latte_surface_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME latte_surface_test COMMAND latte_surface_test)
-
 add_executable(latte_shader_test tests/latte_shader_test.cpp)
 target_link_libraries(latte_shader_test PRIVATE nwiiu_runtime)
 target_include_directories(latte_shader_test PRIVATE ../nWiiUAnalyzer/tests)
@@ -169,11 +166,6 @@ add_executable(gx2_shader_lookup_test tests/gx2_shader_lookup_test.cpp)
 target_link_libraries(gx2_shader_lookup_test PRIVATE nwiiu_runtime)
 target_include_directories(gx2_shader_lookup_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME gx2_shader_lookup_test COMMAND gx2_shader_lookup_test)
-
-add_executable(gx2_texture_data_test tests/gx2_texture_data_test.cpp)
-target_link_libraries(gx2_texture_data_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_texture_data_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_texture_data_test COMMAND gx2_texture_data_test)
 
 add_executable(gx2_draw_description_test tests/gx2_draw_description_test.cpp)
 target_link_libraries(gx2_draw_description_test PRIVATE nwiiu_runtime)

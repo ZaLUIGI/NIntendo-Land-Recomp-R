@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include "nl_surface.h"
 
 /* The renderer behind the functions; C++ only holds a pointer. */
 typedef struct Renderer Renderer;
@@ -352,6 +353,22 @@ struct NlTextureAnswer nl_render_check_texture(Renderer *renderer,
 uint64_t nl_render_upload_texture(Renderer *renderer,
                                   const struct NlTextureKey *key,
                                   const struct NlTextureData *data);
+
+/**
+ * Makes the texture of a surface from the bytes at its pointers. Zero when
+ * that was not possible; `reason` is empty unless the surface is at fault.
+ *
+ * # Safety
+ * The pointers must be readable for their lengths and `reason` writable.
+ */
+uint64_t nl_render_decode_texture(Renderer *renderer,
+                                  const struct NlTextureKey *key,
+                                  const NlSurface *surface,
+                                  const uint8_t *image,
+                                  size_t image_length,
+                                  const uint8_t *mips,
+                                  size_t mips_length,
+                                  NlReason *reason);
 
 /**
  * # Safety

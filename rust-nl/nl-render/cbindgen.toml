@@ -2,6 +2,7 @@ language = "C"
 cpp_compat = true
 pragma_once = true
 usize_is_size_t = true
+includes = ["nl_surface.h"]
 header = "/* Written by cbindgen from nl-render/src; change the Rust and rebuild. */"
 
 after_includes = """

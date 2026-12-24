@@ -21,6 +21,7 @@ nl-ppc = { path = "../nl-ppc" }
 nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }
 nl-sound = { path = "../nl-sound" }
+nl-surface = { path = "../nl-surface" }
 nl-system = { path = "../nl-system" }
 
 [build-dependencies]

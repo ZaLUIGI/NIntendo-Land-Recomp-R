@@ -1,11 +1,11 @@
 #include "runtime/gx2_surface_copy.h"
 
-#include "runtime/latte_surface.h"
+#include "nl_surface.h"
 #include "runtime/memory.h"
 #include "test_support.h"
 
 #include <array>
-#include <variant>
+#include <iterator>
 
 namespace {
 using namespace nwii::runtime;
@@ -23,25 +23,26 @@ uint32_t surface_at(uint32_t index) {
 
 // Lays a surface out as the console would and puts its data in its own area.
 void make_surface(GuestMemory& memory, uint32_t index,
-                  const LatteSurfaceDescriptor& description) {
-    const auto result = calculate_surface_size_and_alignment(description);
-    const auto* layout = std::get_if<LatteSurfaceLayout>(&result);
-    test::require(layout != nullptr, "the test surface has a layout");
+                  const NlSurfaceShape& description) {
+    NlSurfaceLayout layout{};
+    NlLayoutError error{};
+    test::require(nl_surface_layout(&description, &layout, &error),
+                  "the test surface has a layout");
     const uint32_t image = kImages + index * kImageStride;
     const std::array<uint32_t, 16> fields{
         description.dim,    description.width,  description.height,
         description.depth,  description.mip_levels, description.format,
-        description.aa,     description.use,    layout->image_size,
-        image,              layout->mipmap_size, image + kImageStride / 2,
-        layout->tile_mode,  layout->swizzle,    layout->alignment,
-        layout->pitch};
+        description.aa,     description.usage,    layout.image_size,
+        image,              layout.mip_size, image + kImageStride / 2,
+        layout.tile_mode,  layout.swizzle,    layout.alignment,
+        layout.pitch};
     for (uint32_t field = 0; field < fields.size(); ++field) {
         memory.write32(surface_at(index) + field * 4, fields[field], 0);
     }
-    for (uint32_t level = 0; level < layout->mip_level_offsets.size();
+    for (uint32_t level = 0; level < std::size(layout.mip_offsets);
          ++level) {
         memory.write32(surface_at(index) + 0x40 + level * 4,
-                       layout->mip_level_offsets[level], 0);
+                       layout.mip_offsets[level], 0);
     }
 }
 
@@ -53,8 +54,8 @@ GuestMemory make_memory() {
 }
 
 // Copies out of a linear surface, through a tiled one, into a linear one.
-void check_round_trip(const LatteSurfaceDescriptor& linear,
-                      const LatteSurfaceDescriptor& tiled, uint32_t level,
+void check_round_trip(const NlSurfaceShape& linear,
+                      const NlSurfaceShape& tiled, uint32_t level,
                       const char* what) {
     GuestMemory memory = make_memory();
     make_surface(memory, 0, linear);
@@ -67,9 +68,9 @@ void check_round_trip(const LatteSurfaceDescriptor& linear,
     }
     copy_guest_surface(memory, {surface_at(0)}, {surface_at(1), level}, 0);
     copy_guest_surface(memory, {surface_at(1), level}, {surface_at(2)}, 0);
-    const uint32_t bytes = latte_surface_element_bits(linear.format) / 8;
-    const uint32_t side =
-        latte_surface_is_block_compressed(linear.format) ? 4 : 1;
+    const bool blocks = linear.format == kFormatBc1;
+    const uint32_t bytes = blocks ? 8 : 1;
+    const uint32_t side = blocks ? 4 : 1;
     const uint32_t pitch = memory.read32(surface_at(0) + 0x3C, 0) * bytes;
     for (uint32_t row = 0; row < linear.height / side; ++row) {
         for (uint32_t at = 0; at < linear.width / side * bytes; ++at) {
@@ -82,16 +83,16 @@ void check_round_trip(const LatteSurfaceDescriptor& linear,
     }
 }
 
-LatteSurfaceDescriptor flat(uint32_t width, uint32_t height, uint32_t levels,
+NlSurfaceShape flat(uint32_t width, uint32_t height, uint32_t levels,
                             uint32_t format, uint32_t mode) {
-    LatteSurfaceDescriptor description;
+    NlSurfaceShape description{};
     description.dim = 1;
     description.width = width;
     description.height = height;
     description.depth = 1;
     description.mip_levels = levels;
     description.format = format;
-    description.use = 1;
+    description.usage = 1;
     description.tile_mode = mode;
     return description;
 }

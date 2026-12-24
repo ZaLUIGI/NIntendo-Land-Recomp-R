@@ -64,7 +64,7 @@ Renderer* create_renderer(const Gx2RenderOptions& options) {
 }
 
 struct TargetView {
-    GuestSurface surface;
+    NlSurface surface{};
     uint32_t mip{};
     uint32_t slice{};
 };
@@ -118,8 +118,8 @@ void clear_depth(Gx2RenderBridge::State& state, const Gx2State& gx2) {
 
 void copy_surface(Gx2RenderBridge::State& state, const Gx2State& gx2) {
     const auto& args = gx2.last_surface_copy.args;
-    GuestSurface source;
-    GuestSurface destination;
+    NlSurface source{};
+    NlSurface destination{};
     std::string read_error;
     if (!read_guest_surface(state.memory, args[0], source, read_error) ||
         !read_guest_surface(state.memory, args[3], destination, read_error)) {

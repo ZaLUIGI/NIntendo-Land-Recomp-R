@@ -1,0 +1,12 @@
+language = "C"
+cpp_compat = true
+pragma_once = true
+usize_is_size_t = true
+header = "/* Written by cbindgen from nl-surface/src; change the Rust and rebuild. */"
+
+[enum]
+prefix_with_name = true
+rename_variants = "ScreamingSnakeCase"
+
+[export]
+item_types = ["enums", "structs", "typedefs", "functions"]
