@@ -11,14 +11,11 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/latte_shader_fetch.cpp
                                   src/latte_shader_pack.cpp
                                   src/latte_program_id.cpp
-                                  src/gx2_vertex_fetch.cpp
                                   src/gx2_shader_lookup.cpp
                                   src/guest_surface.cpp
-                                  src/gx2_draw_description.cpp
                                   src/gx2_commands.cpp
                                   src/gx2_display_lists.cpp
                                   src/gx2_surface_copy.cpp
-                                  src/gx2_draw_bindings.cpp
                                   src/cafe_coreinit.cpp
                                   src/rust_library.cpp
                                   src/machine.cpp src/native_hooks.cpp
@@ -44,11 +41,12 @@ add_custom_target(nl_core_build
 add_dependencies(nwiiu_runtime nl_core_build)
 target_include_directories(nwiiu_runtime PRIVATE
     "${nl_workspace}/nl-files/include"
-    "${nl_workspace}/nl-guest/include"
     "${nl_workspace}/nl-kernel/include"
+    "${nl_workspace}/nl-shader/include"
     "${nl_workspace}/nl-sound/include"
     "${nl_workspace}/nl-system/include")
 target_include_directories(nwiiu_runtime PUBLIC
+    "${nl_workspace}/nl-guest/include"
     "${nl_workspace}/nl-ppc/include"
     "${nl_workspace}/nl-surface/include")
 target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
@@ -97,16 +95,17 @@ endif()
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
     target_sources(nwiiu_runtime PRIVATE src/nl_hooks.cpp
-        src/gx2_render_bridge.cpp src/gx2_render_draw.cpp
-        src/gx2_render_textures.cpp)
+        src/gx2_render_bridge.cpp src/gx2_render_draw.cpp)
     target_compile_definitions(nwiiu_runtime PRIVATE NWIIU_NL_CORE)
     target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-ffi/include"
+        "${nl_workspace}/nl-draw/include"
         "${nl_workspace}/nl-render/include")
     # The renderer test compares the Rust declarations with SDL's headers.
     find_package(SDL3 3.2 REQUIRED CONFIG)
     add_executable(gx2_render_test tests/gx2_render_test.cpp)
     target_link_libraries(gx2_render_test PRIVATE nwiiu_runtime SDL3::SDL3)
     target_include_directories(gx2_render_test PRIVATE ../nWiiUAnalyzer/tests src
+        "${nl_workspace}/nl-draw/include"
         "${nl_workspace}/nl-render/include")
     add_test(NAME gx2_render_test COMMAND gx2_render_test)
     set_tests_properties(gx2_render_test PROPERTIES SKIP_RETURN_CODE 77)
@@ -157,20 +156,10 @@ target_link_libraries(latte_shader_pack_test PRIVATE nwiiu_runtime)
 target_include_directories(latte_shader_pack_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME latte_shader_pack_test COMMAND latte_shader_pack_test)
 
-add_executable(gx2_vertex_fetch_test tests/gx2_vertex_fetch_test.cpp)
-target_link_libraries(gx2_vertex_fetch_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_vertex_fetch_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_vertex_fetch_test COMMAND gx2_vertex_fetch_test)
-
 add_executable(gx2_shader_lookup_test tests/gx2_shader_lookup_test.cpp)
 target_link_libraries(gx2_shader_lookup_test PRIVATE nwiiu_runtime)
 target_include_directories(gx2_shader_lookup_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME gx2_shader_lookup_test COMMAND gx2_shader_lookup_test)
-
-add_executable(gx2_draw_description_test tests/gx2_draw_description_test.cpp)
-target_link_libraries(gx2_draw_description_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_draw_description_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_draw_description_test COMMAND gx2_draw_description_test)
 
 add_executable(cafe_coreinit_test tests/cafe_coreinit_test.cpp)
 target_link_libraries(cafe_coreinit_test PRIVATE nwiiu_runtime)

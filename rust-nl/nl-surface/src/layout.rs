@@ -56,6 +56,17 @@ pub fn new_surface(shape: &NlSurfaceShape) -> Result<NlSurfaceLayout, NlLayoutEr
     Ok(compute(shape)?.0)
 }
 
+impl NlSurface {
+    /// Where the bytes of the mip levels start.
+    pub fn mip_start(&self) -> u32 {
+        let macro_tiled = self.mip_data(true) != self.mip_address
+            && levels(&self.description).is_ok_and(|(_, levels)| {
+                levels.get(1).is_some_and(|l| l.tile_mode == TILE_2D_THIN)
+            });
+        self.mip_data(macro_tiled)
+    }
+}
+
 /// The layout of a surface that has its tile mode, with every level's place.
 pub fn levels(shape: &NlSurfaceShape) -> Result<(NlSurfaceLayout, Vec<Level>), NlLayoutError> {
     if shape.aa == 0 && shape.dim <= DIM_2D_ARRAY && shape.tile_mode == TILE_DEFAULT {

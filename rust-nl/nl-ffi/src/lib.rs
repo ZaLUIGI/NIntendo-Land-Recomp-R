@@ -14,12 +14,14 @@ mod test_guest;
 pub use guest::NlGuest;
 
 // The functions of these crates are part of the same library.
+use nl_draw as _;
 use nl_files as _;
 use nl_guest as _;
 use nl_kernel as _;
 use nl_ppc as _;
 use nl_recompiler as _;
 use nl_render as _;
+use nl_shader as _;
 use nl_sound as _;
 use nl_surface as _;
 use nl_system as _;

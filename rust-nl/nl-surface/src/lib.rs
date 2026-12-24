@@ -12,8 +12,7 @@ mod test_pictures;
 mod texture;
 mod tiling;
 
-pub use ffi::NlReason;
 pub use format::HostFormat;
 pub use layout::{Level, NlLayoutError, NlSurfaceLayout};
-pub use surface::{NlSurface, NlSurfaceShape};
+pub use surface::{NlSurface, NlSurfaceShape, SURFACE_BYTES};
 pub use texture::{Texture, TextureLevel, decode};

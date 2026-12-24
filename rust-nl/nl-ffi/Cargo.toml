@@ -12,6 +12,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 nl-input = { path = "../nl-input" }
+nl-draw = { path = "../nl-draw" }
 nl-files = { path = "../nl-files" }
 nl-guest = { path = "../nl-guest" }
 nl-kernel = { path = "../nl-kernel" }
@@ -20,6 +21,7 @@ nl-net = { path = "../nl-net" }
 nl-ppc = { path = "../nl-ppc" }
 nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }
+nl-shader = { path = "../nl-shader" }
 nl-sound = { path = "../nl-sound" }
 nl-surface = { path = "../nl-surface" }
 nl-system = { path = "../nl-system" }

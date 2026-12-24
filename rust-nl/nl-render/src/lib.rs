@@ -22,3 +22,5 @@ mod surfaces;
 mod targets;
 mod textures;
 mod title;
+
+pub use renderer::{Renderer, TextureId};

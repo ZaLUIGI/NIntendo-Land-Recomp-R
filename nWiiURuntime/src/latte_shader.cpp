@@ -1,6 +1,6 @@
 #include "runtime/latte_shader.h"
 
-#include "runtime/gx2_vertex_fetch.h"
+#include "nl_shader.h"
 #include "runtime/latte_shader_emitter.h"
 
 #include <shaderc/shaderc.hpp>
@@ -47,6 +47,26 @@ constexpr const char* kStageLocals =
     "  bool execActive=true, predicateState=false; "
     "bool execStack[16]; int execStackIndex=0;\n";
 
+std::vector<LatteVertexInput>
+read_vertex_inputs(std::span<const uint8_t> program) {
+    std::array<NlVertexInput, 64> found{};
+    NlReason reason{};
+    const size_t count =
+        nl_fetch_shader_inputs(program.data(), program.size(), found.data(),
+                               found.size(), &reason);
+    if (count == 0) {
+        throw LatteShaderError(reason.text, "fetch");
+    }
+    std::vector<LatteVertexInput> inputs;
+    for (const NlVertexInput& input : std::span{found}.first(count)) {
+        inputs.push_back({input.semantic, input.buffer, input.offset,
+                          input.data_format, input.num_format,
+                          input.is_signed, std::to_array(input.select),
+                          input.endian, input.per_instance, input.step_rate});
+    }
+    return inputs;
+}
+
 std::vector<uint32_t> compile(const std::string& source,
                               shaderc_shader_kind kind, const char* name,
                               bool optimize = false) {
@@ -87,7 +107,7 @@ uint32_t decode_latte_vertex_word(uint32_t word, uint32_t endian) {
 
 LatteTranslation translate_latte(const LatteShaderInput& input) {
     LatteTranslation result;
-    result.vertex_inputs = parse_fetch_shader(input.fetch_program);
+    result.vertex_inputs = read_vertex_inputs(input.fetch_program);
     for (const auto& value : result.vertex_inputs) {
         static_cast<void>(components(value.data_format));
     }

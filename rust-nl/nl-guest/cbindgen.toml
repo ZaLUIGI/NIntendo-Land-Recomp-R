@@ -9,3 +9,4 @@ rename_variants = "ScreamingSnakeCase"
 
 [export]
 exclude = ["BASE"]
+include = ["NlReason"]

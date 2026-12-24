@@ -3,25 +3,8 @@
 use crate::copy::{self, NlSurfaceSlice};
 use crate::layout::{self, NlLayoutError, NlSurfaceLayout};
 use crate::scan::{self, NlScanBuffer, NlScanError};
-use crate::surface::{NlSurface, NlSurfaceShape, SURFACE_BYTES, TILE_2D_THIN};
-use std::ffi::c_char;
-
-/// Why something failed, as text that ends with a zero.
-#[repr(C)]
-pub struct NlReason {
-    pub text: [c_char; 128],
-}
-
-impl From<&str> for NlReason {
-    fn from(reason: &str) -> Self {
-        let mut text = [0; 128];
-        let (_, room) = text.split_last_mut().expect("the text has room");
-        for (to, from) in room.iter_mut().zip(reason.bytes()) {
-            *to = from as c_char;
-        }
-        Self { text }
-    }
-}
+use crate::surface::{NlSurface, NlSurfaceShape, SURFACE_BYTES};
+use nl_guest::NlReason;
 
 unsafe fn answer<T, E>(result: Result<T, E>, value: *mut T, error: *mut E) -> bool {
     match result {
@@ -109,19 +92,6 @@ pub unsafe extern "C" fn nl_surface_read(
 ) -> bool {
     let structure = unsafe { &*structure.cast::<[u8; SURFACE_BYTES]>() };
     unsafe { answer_or_reason(NlSurface::from_guest(structure), surface, reason) }
-}
-
-/// Where the bytes of the mip levels start.
-///
-/// # Safety
-/// `surface` must be readable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_surface_mip_data(surface: *const NlSurface) -> u32 {
-    let surface = unsafe { &*surface };
-    let macro_tiled = surface.mip_data(true) != surface.mip_address
-        && layout::levels(&surface.description)
-            .is_ok_and(|(_, levels)| levels.get(1).is_some_and(|l| l.tile_mode == TILE_2D_THIN));
-    surface.mip_data(macro_tiled)
 }
 
 /// # Safety

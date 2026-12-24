@@ -2,10 +2,12 @@
 
 // What the parts of the render bridge share.
 
+#include "nl_draw.h"
 #include "nl_render.h"
-#include "runtime/gx2_draw_description.h"
 #include "runtime/gx2_render_bridge.h"
+#include "runtime/gx2_runtime.h"
 #include "runtime/gx2_shader_lookup.h"
+#include "runtime/guest_surface.h"
 #include "runtime/latte_shader_pack.h"
 #include "runtime/memory.h"
 
@@ -22,6 +24,10 @@ class CafeRuntime;
 
 struct RendererDeleter {
     void operator()(Renderer* renderer) const { nl_render_destroy(renderer); }
+};
+
+struct DrawerDeleter {
+    void operator()(Drawer* drawer) const { nl_drawer_destroy(drawer); }
 };
 
 // Why the renderer refused a call.
@@ -43,21 +49,14 @@ struct CachedShader {
     std::optional<LattePixelShaderView> pixel;
 };
 
-struct CachedFetch {
-    uint64_t frame{};
-    std::vector<LatteVertexInput> inputs;
-};
-
 struct Gx2RenderBridge::State {
     GuestMemory& memory;
     Gx2Runtime& gx2;
     CafeRuntime& cafe;
     LatteShaderPack pack{};
     std::unique_ptr<Renderer, RendererDeleter> renderer{};
+    std::unique_ptr<Drawer, DrawerDeleter> drawer{nl_drawer_create()};
     std::map<std::pair<uint32_t, uint8_t>, CachedShader> shaders{};
-    std::map<uint32_t, CachedFetch> fetches{};
-    std::vector<uint8_t> image_bytes{};
-    std::vector<uint8_t> mip_bytes{};
     uint64_t frame{1};
     uint64_t draws{};
     uint64_t drawn{};
@@ -68,14 +67,12 @@ struct Gx2RenderBridge::State {
     void skip(std::string_view reason) { ++skipped[std::string(reason)]; }
 };
 
-// The texture a unit or a scan-out reads; 0 when there is none to be had.
+// The texture that shows a level and slice of a surface; 0 when there is none
+// to be had.
 uint64_t render_texture(Gx2RenderBridge::State& state,
-                        const TextureBinding& binding);
+                        const NlSurface& surface, uint32_t mip,
+                        uint32_t slice);
 
-// The level and slice of a surface as a render target.
-NlImage render_image(const NlSurface& surface, uint32_t mip,
-                     uint32_t slice);
-
-void render_draw(Gx2RenderBridge::State& state, const Gx2State& gx2_state);
+void render_draw(Gx2RenderBridge::State& state, const Gx2State& gx2);
 
 }  // namespace nwii::runtime

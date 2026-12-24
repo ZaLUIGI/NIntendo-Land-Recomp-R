@@ -6,7 +6,7 @@ mod library;
 #[cfg(feature = "testing")]
 pub mod testing;
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 
 pub use guest::{Console, Fault, Guest, Memory};
 pub use library::{Call, Library, Module, Name};
@@ -64,6 +64,23 @@ impl NlText {
         }
         // SAFETY: the caller vouches for the pointer and the length.
         std::str::from_utf8(unsafe { std::slice::from_raw_parts(self.bytes, self.length) }).ok()
+    }
+}
+
+/// Why something failed, as text that ends with a zero.
+#[repr(C)]
+pub struct NlReason {
+    pub text: [c_char; 128],
+}
+
+impl From<&str> for NlReason {
+    fn from(reason: &str) -> Self {
+        let mut text = [0; 128];
+        let (_, room) = text.split_last_mut().expect("the text has room");
+        for (to, from) in room.iter_mut().zip(reason.bytes()) {
+            *to = from as c_char;
+        }
+        Self { text }
     }
 }
 

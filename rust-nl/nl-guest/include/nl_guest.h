@@ -54,6 +54,13 @@ typedef struct NlCaller {
   struct NlConsole console;
 } NlCaller;
 
+/**
+ * Why something failed, as text that ends with a zero.
+ */
+typedef struct NlReason {
+  char text[128];
+} NlReason;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus

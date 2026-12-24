@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include "nl_guest.h"
 
 typedef enum NlLayoutError {
   NL_LAYOUT_ERROR_DIMENSION,
@@ -67,13 +68,6 @@ typedef struct NlSurface {
   uint32_t mip_size;
   uint32_t mip_address;
 } NlSurface;
-
-/**
- * Why something failed, as text that ends with a zero.
- */
-typedef struct NlReason {
-  char text[128];
-} NlReason;
 
 /**
  * One mip level as the addressing sees it. An element is a pixel, or a 4x4
@@ -151,15 +145,7 @@ bool nl_gamepad_scan_buffer(uint32_t mode,
  * `structure` must have 0x74 readable bytes, `surface` and `reason` must be
  * writable.
  */
-bool nl_surface_read(const uint8_t *structure, struct NlSurface *surface, struct NlReason *reason);
-
-/**
- * Where the bytes of the mip levels start.
- *
- * # Safety
- * `surface` must be readable.
- */
-uint32_t nl_surface_mip_data(const struct NlSurface *surface);
+bool nl_surface_read(const uint8_t *structure, struct NlSurface *surface, NlReason *reason);
 
 /**
  * # Safety
@@ -169,7 +155,7 @@ bool nl_surface_slice(const struct NlSurface *surface,
                       uint32_t level,
                       uint32_t slice,
                       struct NlSurfaceSlice *view,
-                      struct NlReason *reason);
+                      NlReason *reason);
 
 /**
  * Copies between two slices whose elements have the same size.
@@ -182,7 +168,7 @@ bool nl_surface_copy(const struct NlSurfaceSlice *from,
                      const uint8_t *input,
                      const struct NlSurfaceSlice *to,
                      uint8_t *output,
-                     struct NlReason *reason);
+                     NlReason *reason);
 
 #ifdef __cplusplus
 }  // extern "C"

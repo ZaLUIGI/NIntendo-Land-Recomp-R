@@ -87,7 +87,8 @@ void clear_color(Gx2RenderBridge::State& state, const Gx2State& gx2) {
     if (!read_target(state, args[0], view)) {
         return;
     }
-    const NlImage image = render_image(view.surface, view.mip, view.slice);
+    const NlImage image =
+        nl_surface_image(&view.surface, view.mip, view.slice);
     float color[4];
     for (size_t i = 0; i < 4; ++i) {
         color[i] = std::bit_cast<float>(args[i + 1]);
@@ -105,7 +106,7 @@ void clear_depth(Gx2RenderBridge::State& state, const Gx2State& gx2) {
     if (!read_target(state, args[0], view)) {
         return;
     }
-    NlImage image = render_image(view.surface, view.mip, view.slice);
+    NlImage image = nl_surface_image(&view.surface, view.mip, view.slice);
     image.depth = true;
     RenderError error;
     if (!nl_render_clear_depth(
@@ -126,8 +127,8 @@ void copy_surface(Gx2RenderBridge::State& state, const Gx2State& gx2) {
         state.skip("copy: " + read_error);
         return;
     }
-    const NlImage from = render_image(source, args[1], args[2]);
-    const NlImage to = render_image(destination, args[4], args[5]);
+    const NlImage from = nl_surface_image(&source, args[1], args[2]);
+    const NlImage to = nl_surface_image(&destination, args[4], args[5]);
     RenderError error;
     if (!nl_render_copy_surface(state.renderer.get(), &from, &to, error.data(),
                                 error.size())) {
@@ -146,17 +147,8 @@ void scan_out(Gx2RenderBridge::State& state, const Gx2State& gx2) {
     if (!scan.valid || !read_target(state, gx2.last_scan_copy.args[0], view)) {
         return;
     }
-    TextureBinding binding;
-    binding.bound = true;
-    binding.kind = LatteSamplerKind::Plain2D;
-    binding.surface = view.surface;
-    binding.first_mip = view.mip;
-    binding.mip_count = 1;
-    binding.first_slice = view.slice;
-    binding.slice_count = 1;
-    binding.swizzle = {ComponentSelect::Red, ComponentSelect::Green,
-                       ComponentSelect::Blue, ComponentSelect::Alpha};
-    const uint64_t texture = render_texture(state, binding);
+    const uint64_t texture =
+        render_texture(state, view.surface, view.mip, view.slice);
     RenderError error;
     if (!nl_render_scan_out(state.renderer.get(),
                             target == kTvScanTarget ? 0 : 1, texture,
