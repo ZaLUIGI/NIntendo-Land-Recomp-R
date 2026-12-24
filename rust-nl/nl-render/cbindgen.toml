@@ -1,0 +1,15 @@
+language = "C"
+cpp_compat = true
+pragma_once = true
+usize_is_size_t = true
+header = "/* Written by cbindgen from nl-render/src; change the Rust and rebuild. */"
+
+after_includes = """
+
+/* The renderer behind the functions; C++ only holds a pointer. */
+typedef struct Renderer Renderer;"""
+
+[export]
+include = ["NlTextureState"]
+# The SDL constants stay inside the crate.
+item_types = ["enums", "structs", "opaque", "typedefs", "functions"]

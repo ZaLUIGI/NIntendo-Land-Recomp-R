@@ -1,0 +1,128 @@
+//! Turns the windows' events into the GamePad the game reads.
+
+use crate::screen::letterbox;
+use crate::sdl::{self, Handle};
+use nl_input::HostInput;
+use std::ptr::null_mut;
+
+/// An SDL event, read through whichever struct its kind names.
+#[repr(C, align(8))]
+pub struct Event([u8; 128]);
+
+impl Event {
+    fn read<T: Copy>(&self) -> T {
+        const { assert!(size_of::<T>() <= size_of::<Event>()) };
+        // Only the plain event structs are asked for, and all fit.
+        unsafe { std::ptr::read((self as *const Self).cast()) }
+    }
+}
+
+pub struct Input {
+    pub host: HostInput,
+    pad: Handle,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            host: HostInput::default(),
+            pad: null_mut(),
+        }
+    }
+}
+
+/// The GamePad's window and the size of the picture shown in it.
+#[derive(Clone, Copy)]
+pub struct TouchScreen {
+    pub window: Handle,
+    pub picture: (u32, u32),
+}
+
+impl TouchScreen {
+    /// A point of the window as fractions of the picture, when the event came
+    /// from this window.
+    fn point(&self, window: u32, x: f32, y: f32) -> Option<(f32, f32)> {
+        let (mut width, mut height) = (0, 0);
+        unsafe {
+            if self.window.is_null()
+                || sdl::SDL_GetWindowID(self.window) != window
+                || !sdl::SDL_GetWindowSize(self.window, &mut width, &mut height)
+            {
+                return None;
+            }
+        }
+        let size = (width.max(1) as u32, height.max(1) as u32);
+        let (left, top, w, h) = letterbox(self.picture, size);
+        Some((
+            (x - left as f32) / w.max(1) as f32,
+            (y - top as f32) / h.max(1) as f32,
+        ))
+    }
+}
+
+impl Input {
+    /// False when the event asks for the game to close.
+    pub fn handle(&mut self, event: &Event, screen: TouchScreen) -> bool {
+        let head: sdl::EventHead = event.read();
+        match head.kind {
+            sdl::EVENT_QUIT | sdl::EVENT_WINDOW_CLOSE_REQUESTED => return false,
+            sdl::EVENT_WINDOW_FOCUS_LOST => self.host.release_all(),
+            sdl::EVENT_KEY_DOWN | sdl::EVENT_KEY_UP => {
+                let key: sdl::KeyboardEvent = event.read();
+                self.host.key(key.scancode, key.down);
+            }
+            sdl::EVENT_MOUSE_BUTTON_DOWN | sdl::EVENT_MOUSE_BUTTON_UP => {
+                self.click(&event.read(), screen);
+            }
+            sdl::EVENT_MOUSE_MOTION => {
+                let motion: sdl::MouseMotionEvent = event.read();
+                if let Some((x, y)) = screen.point(head.id, motion.x, motion.y) {
+                    self.host.touch_move(x, y);
+                }
+            }
+            _ => self.handle_gamepad(head, event),
+        }
+        true
+    }
+
+    fn click(&mut self, click: &sdl::MouseButtonEvent, screen: TouchScreen) {
+        if click.button != sdl::MOUSE_BUTTON_LEFT {
+            return;
+        }
+        if !click.down {
+            self.host.touch_up();
+        } else if let Some((x, y)) = screen.point(click.head.id, click.x, click.y) {
+            self.host.touch_down(x, y);
+        }
+    }
+
+    /// The first gamepad to appear is the one that plays.
+    fn handle_gamepad(&mut self, head: sdl::EventHead, event: &Event) {
+        let ours = !self.pad.is_null() && unsafe { sdl::SDL_GetGamepadID(self.pad) } == head.id;
+        match head.kind {
+            sdl::EVENT_GAMEPAD_ADDED if self.pad.is_null() => {
+                self.pad = unsafe { sdl::SDL_OpenGamepad(head.id) };
+            }
+            sdl::EVENT_GAMEPAD_REMOVED if ours => {
+                self.release();
+                self.host.pad_removed();
+            }
+            sdl::EVENT_GAMEPAD_BUTTON_DOWN | sdl::EVENT_GAMEPAD_BUTTON_UP if ours => {
+                let button: sdl::GamepadButtonEvent = event.read();
+                self.host.pad_button(button.button, button.down);
+            }
+            sdl::EVENT_GAMEPAD_AXIS_MOTION if ours => {
+                let axis: sdl::GamepadAxisEvent = event.read();
+                self.host.pad_axis(axis.axis, axis.value);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn release(&mut self) {
+        if !self.pad.is_null() {
+            unsafe { sdl::SDL_CloseGamepad(self.pad) };
+            self.pad = null_mut();
+        }
+    }
+}

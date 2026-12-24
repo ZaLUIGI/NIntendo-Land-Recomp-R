@@ -1,0 +1,9 @@
+[package]
+name = "nl-net"
+description = "Lobby and per-frame controller input for online play over TCP"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+nl-mii = { path = "../nl-mii" }

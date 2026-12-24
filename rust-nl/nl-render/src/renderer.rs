@@ -1,0 +1,181 @@
+//! The renderer's state and the textures it owns.
+
+use crate::api::{NlRenderConfig, NlSpirv};
+use crate::arena::Batch;
+use crate::audio::Audio;
+use crate::gpu::{Gpu, TextureShape, View};
+use crate::input::Input;
+use crate::pipelines::Pipelines;
+use crate::screen::Screens;
+use crate::sdl::{self, Handle};
+use crate::targets::Targets;
+use crate::textures::Cache;
+use crate::title::window_title;
+
+/// Names a texture across the C boundary; zero is no texture.
+pub type TextureId = u64;
+
+#[derive(Clone, Copy)]
+pub struct Texture {
+    pub raw: Handle,
+    pub format: i32,
+    pub width: u32,
+    pub height: u32,
+    pub levels: u32,
+    pub view: View,
+    pub depth: bool,
+}
+
+#[derive(Default)]
+pub struct Store {
+    slots: Vec<Option<Texture>>,
+    free: Vec<usize>,
+}
+
+impl Store {
+    pub fn get(&self, id: TextureId) -> Option<Texture> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        self.slots.get(index).copied().flatten()
+    }
+
+    fn insert(&mut self, texture: Texture) -> TextureId {
+        let index = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(None);
+            self.slots.len() - 1
+        });
+        self.slots[index] = Some(texture);
+        index as TextureId + 1
+    }
+
+    fn remove(&mut self, id: TextureId) -> Option<Texture> {
+        let index = usize::try_from(id).ok()?.checked_sub(1)?;
+        let texture = self.slots.get_mut(index)?.take();
+        if texture.is_some() {
+            self.free.push(index);
+        }
+        texture
+    }
+}
+
+pub struct Renderer {
+    pub gpu: Gpu,
+    pub batch: Batch,
+    pub store: Store,
+    pub cache: Cache,
+    pub targets: Targets,
+    pub pipelines: Pipelines,
+    pub screens: Screens,
+    pub audio: Audio,
+    pub input: Input,
+    pub frame: u64,
+    pub has_d24: bool,
+    /// The attachments of the open render pass.
+    pub pass_key: Vec<Handle>,
+}
+
+/// # Safety
+/// The words must be readable for the length given.
+pub unsafe fn words<'a>(code: &NlSpirv) -> &'a [u32] {
+    unsafe { slice(code.words, code.count) }
+}
+
+/// # Safety
+/// A non-null pointer must be readable for `length` elements.
+pub unsafe fn slice<'a, T>(data: *const T, length: usize) -> &'a [T] {
+    if data.is_null() || length == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(data, length) }
+    }
+}
+
+unsafe fn text(data: *const u8, length: usize) -> String {
+    String::from_utf8_lossy(unsafe { slice(data, length) }).into_owned()
+}
+
+impl Renderer {
+    /// # Safety
+    /// Every pointer in `config` must be valid for its length.
+    pub unsafe fn new(config: &NlRenderConfig) -> Result<Self, String> {
+        let gpu = Gpu::new(config.debug)?;
+        let title = unsafe {
+            window_title(
+                &text(config.title_root, config.title_root_length),
+                &text(config.program_name, config.program_name_length),
+            )
+        };
+        let pipelines = unsafe {
+            Pipelines::new(
+                gpu,
+                words(&config.swizzle_vertex),
+                words(&config.swizzle_fragment),
+                words(&config.empty_fragment),
+            )?
+        };
+        let has_d24 = gpu.supports(sdl::FORMAT_D24S8, sdl::USAGE_DEPTH_TARGET);
+        let mut renderer = Self {
+            gpu,
+            batch: Batch::new(gpu)?,
+            store: Store::default(),
+            cache: Cache::default(),
+            targets: Targets::default(),
+            pipelines,
+            screens: Screens::new(gpu, config.windows.then_some(title.as_str()))?,
+            audio: Audio::silent(),
+            input: Input::default(),
+            frame: 1,
+            has_d24,
+            pass_key: Vec::new(),
+        };
+        renderer.create_fallbacks()?;
+        if config.windows {
+            renderer.open_controls_and_sound();
+        }
+        Ok(renderer)
+    }
+
+    /// A PC without a gamepad or a sound device still plays.
+    fn open_controls_and_sound(&mut self) {
+        unsafe { sdl::SDL_InitSubSystem(sdl::INIT_GAMEPAD) };
+        self.audio = Audio::open();
+    }
+
+    pub fn create_texture(&mut self, shape: &TextureShape) -> Result<TextureId, String> {
+        let raw = self.gpu.texture(shape)?;
+        Ok(self.store.insert(Texture {
+            raw,
+            format: shape.format,
+            width: shape.width,
+            height: shape.height,
+            levels: shape.levels,
+            view: shape.view,
+            depth: shape.usage & sdl::USAGE_DEPTH_TARGET != 0,
+        }))
+    }
+
+    pub fn release_texture(&mut self, id: TextureId) {
+        if let Some(texture) = self.store.remove(id) {
+            unsafe { sdl::SDL_ReleaseGPUTexture(self.gpu.device, texture.raw) };
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.input.release();
+        self.audio.release();
+        self.batch.release();
+        self.screens.release(self.gpu);
+        self.pipelines.release(self.gpu);
+        for texture in std::mem::take(&mut self.store).textures() {
+            unsafe { sdl::SDL_ReleaseGPUTexture(self.gpu.device, texture.raw) };
+        }
+        unsafe { sdl::SDL_DestroyGPUDevice(self.gpu.device) };
+    }
+}
+
+impl Store {
+    fn textures(self) -> impl Iterator<Item = Texture> {
+        self.slots.into_iter().flatten()
+    }
+}

@@ -1,0 +1,331 @@
+//! Colour and depth buffers. They live on the GPU, found again by the address,
+//! format and size of the guest surface.
+
+use crate::api::{NlImage, NlTextureKey};
+use crate::gpu::{TextureShape, View};
+use crate::renderer::{Renderer, Texture, TextureId};
+use crate::sdl;
+use crate::state::{color_format, depth_format, has_stencil, select_is_identity};
+use crate::textures::KIND_DEPTH_COMPARE;
+use std::collections::HashMap;
+use std::ptr::null_mut;
+
+const IDENTITY: [u8; 4] = [0, 1, 2, 3];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TargetKey {
+    address: u32,
+    mip: u32,
+    slice: u32,
+    format: i32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub texture: TextureId,
+    /// When its contents last changed, in `Targets::clock` steps.
+    pub written: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ViewKey {
+    pub source: TextureId,
+    pub format: i32,
+    pub width: u32,
+    pub height: u32,
+    pub select: [u8; 4],
+}
+
+#[derive(Default)]
+pub struct Targets {
+    targets: HashMap<TargetKey, Target>,
+    /// Copies of textures in another format, size or channel order.
+    views: HashMap<ViewKey, (TextureId, u64)>,
+    /// Cubes, arrays and volumes put together from their slices.
+    pub composed: HashMap<NlTextureKey, (TextureId, u64)>,
+    clock: u64,
+}
+
+impl Targets {
+    /// The target written last among those at this place.
+    pub fn latest(&self, address: u32, mip: u32, slice: u32) -> Option<Target> {
+        self.targets
+            .iter()
+            .filter(|(key, _)| key.address == address && key.mip == mip && key.slice == slice)
+            .map(|(_, target)| *target)
+            .max_by_key(|target| target.written)
+    }
+
+    pub fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    pub fn mark_written(&mut self, texture: TextureId) {
+        self.clock += 1;
+        if let Some(target) = self.targets.values_mut().find(|t| t.texture == texture) {
+            target.written = self.clock;
+        }
+    }
+}
+
+impl Renderer {
+    /// The GPU texture of a colour or depth buffer, made cleared if new.
+    pub fn target(&mut self, image: &NlImage) -> Result<TextureId, String> {
+        let format = if image.depth {
+            depth_format(image.format, self.has_d24)
+        } else {
+            color_format(image.format)
+        }
+        .ok_or_else(|| format!("unsupported target format {:#x}", image.format))?;
+        let key = TargetKey {
+            address: image.address,
+            mip: image.mip,
+            slice: image.slice,
+            format,
+            width: image.width.max(1),
+            height: image.height.max(1),
+        };
+        if let Some(target) = self.targets.targets.get(&key) {
+            return Ok(target.texture);
+        }
+        let attachment = if image.depth {
+            sdl::USAGE_DEPTH_TARGET
+        } else {
+            sdl::USAGE_COLOR_TARGET
+        };
+        let texture = self.create_texture(&TextureShape {
+            format,
+            usage: sdl::USAGE_SAMPLER | attachment,
+            width: key.width,
+            height: key.height,
+            levels: 1,
+            view: View::Flat,
+        })?;
+        if image.depth {
+            self.clear_depth_texture(texture, 1.0, 0, true, true);
+        } else {
+            self.clear_color_texture(texture, sdl::Color::default());
+        }
+        self.targets.targets.insert(
+            key,
+            Target {
+                texture,
+                written: 0,
+            },
+        );
+        self.targets.mark_written(texture);
+        Ok(texture)
+    }
+
+    pub fn clear_color(&mut self, image: &NlImage, color: [f32; 4]) -> Result<(), String> {
+        let texture = self.target(image)?;
+        let [r, g, b, a] = color;
+        self.clear_color_texture(texture, sdl::Color { r, g, b, a });
+        self.targets.mark_written(texture);
+        Ok(())
+    }
+
+    fn clear_color_texture(&mut self, id: TextureId, color: sdl::Color) {
+        let Some(texture) = self.store.get(id) else {
+            return;
+        };
+        self.batch.end_pass();
+        let commands = self.batch.commands();
+        let info = color_attachment(texture.raw, 0, sdl::CLEAR, color);
+        unsafe {
+            let pass = sdl::SDL_BeginGPURenderPass(commands, &info, 1, null_mut());
+            sdl::SDL_EndGPURenderPass(pass);
+        }
+    }
+
+    pub fn clear_depth(
+        &mut self,
+        image: &NlImage,
+        depth: f32,
+        stencil: u8,
+        flags: (bool, bool),
+    ) -> Result<(), String> {
+        let texture = self.target(image)?;
+        self.clear_depth_texture(texture, depth, stencil, flags.0, flags.1);
+        self.targets.mark_written(texture);
+        Ok(())
+    }
+
+    pub fn clear_depth_texture(
+        &mut self,
+        id: TextureId,
+        depth: f32,
+        stencil: u8,
+        clear_depth: bool,
+        clear_stencil: bool,
+    ) {
+        let Some(texture) = self.store.get(id) else {
+            return;
+        };
+        self.batch.end_pass();
+        let commands = self.batch.commands();
+        let op = |clear| if clear { sdl::CLEAR } else { sdl::LOAD };
+        let mut info = depth_attachment(texture);
+        info.clear_depth = depth.clamp(0.0, 1.0);
+        info.clear_stencil = stencil;
+        info.load_op = op(clear_depth);
+        if has_stencil(texture.format) {
+            info.stencil_load_op = op(clear_stencil);
+        }
+        unsafe {
+            let pass = sdl::SDL_BeginGPURenderPass(commands, null_mut(), 0, &info);
+            sdl::SDL_EndGPURenderPass(pass);
+        }
+    }
+
+    /// Copies between buffers when the source lives on the GPU. Otherwise the
+    /// destination's GPU copy is dropped, as guest memory holds the newer one.
+    pub fn copy_surface(&mut self, source: &NlImage, destination: &NlImage) -> Result<(), String> {
+        let Some(from) = self
+            .targets
+            .latest(source.address, source.mip, source.slice)
+        else {
+            self.drop_targets(destination);
+            return Ok(());
+        };
+        let mut wanted = *destination;
+        wanted.depth = self.store.get(from.texture).is_some_and(|t| t.depth);
+        let to = self.target(&wanted)?;
+        if to != from.texture {
+            self.convert(from.texture, to, IDENTITY)?;
+            self.targets.mark_written(to);
+        }
+        Ok(())
+    }
+
+    fn drop_targets(&mut self, image: &NlImage) {
+        let stale: Vec<TargetKey> = self
+            .targets
+            .targets
+            .keys()
+            .filter(|k| k.address == image.address && k.mip == image.mip && k.slice == image.slice)
+            .copied()
+            .collect();
+        for key in stale {
+            if let Some(target) = self.targets.targets.remove(&key) {
+                self.release_views(target.texture);
+                self.release_texture(target.texture);
+            }
+        }
+    }
+
+    fn release_views(&mut self, source: TextureId) {
+        let stale: Vec<ViewKey> = self
+            .targets
+            .views
+            .keys()
+            .filter(|key| key.source == source)
+            .copied()
+            .collect();
+        for key in stale {
+            if let Some((texture, _)) = self.targets.views.remove(&key) {
+                self.release_texture(texture);
+            }
+        }
+    }
+
+    /// What a texture unit sees when a buffer lives at the texture's address.
+    pub fn target_texture(&mut self, key: &NlTextureKey) -> Option<TextureId> {
+        let target = self
+            .targets
+            .latest(key.image, key.first_mip, key.first_slice)?;
+        let source = self.store.get(target.texture)?;
+        if source.depth {
+            return Some(target.texture);
+        }
+        if key.kind == KIND_DEPTH_COMPARE {
+            return Some(0);
+        }
+        let view = ViewKey {
+            source: target.texture,
+            format: color_format(key.format).unwrap_or(source.format),
+            width: (key.width >> key.first_mip).max(1),
+            height: (key.height >> key.first_mip).max(1),
+            select: key.select,
+        };
+        if view.format == source.format
+            && view.width == source.width
+            && view.height == source.height
+            && select_is_identity(view.format, view.select)
+        {
+            return Some(target.texture);
+        }
+        self.view(view, target.written).ok()
+    }
+
+    /// A converted copy of `key.source`, redone when `written` has moved on.
+    pub fn view(&mut self, key: ViewKey, written: u64) -> Result<TextureId, String> {
+        let existing = self.targets.views.get(&key).copied();
+        if let Some((texture, at)) = existing
+            && at == written
+        {
+            return Ok(texture);
+        }
+        let texture = match existing {
+            Some((texture, _)) => texture,
+            None => self.create_texture(&TextureShape {
+                format: key.format,
+                usage: sdl::USAGE_SAMPLER | sdl::USAGE_COLOR_TARGET,
+                width: key.width,
+                height: key.height,
+                levels: 1,
+                view: View::Flat,
+            })?,
+        };
+        self.convert(key.source, texture, key.select)?;
+        self.targets.views.insert(key, (texture, written));
+        Ok(texture)
+    }
+}
+
+pub fn color_attachment(
+    texture: sdl::Handle,
+    level: u32,
+    load_op: i32,
+    clear_color: sdl::Color,
+) -> sdl::ColorTargetInfo {
+    sdl::ColorTargetInfo {
+        texture,
+        mip_level: level,
+        layer_or_depth_plane: 0,
+        clear_color,
+        load_op,
+        store_op: sdl::STORE,
+        resolve_texture: null_mut(),
+        resolve_mip_level: 0,
+        resolve_layer: 0,
+        cycle: false,
+        cycle_resolve_texture: false,
+        padding1: 0,
+        padding2: 0,
+    }
+}
+
+/// Keeps what the buffer holds.
+pub fn depth_attachment(texture: Texture) -> sdl::DepthStencilTargetInfo {
+    let stencil = has_stencil(texture.format);
+    sdl::DepthStencilTargetInfo {
+        texture: texture.raw,
+        clear_depth: 1.0,
+        load_op: sdl::LOAD,
+        store_op: sdl::STORE,
+        stencil_load_op: if stencil { sdl::LOAD } else { sdl::DONT_CARE },
+        stencil_store_op: if stencil {
+            sdl::STORE
+        } else {
+            sdl::STORE_DONT_CARE
+        },
+        cycle: false,
+        clear_stencil: 0,
+        mip_level: 0,
+        layer: 0,
+    }
+}

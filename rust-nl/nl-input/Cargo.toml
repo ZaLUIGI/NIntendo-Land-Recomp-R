@@ -1,0 +1,6 @@
+[package]
+name = "nl-input"
+description = "GamePad samples as the game reads them, recorded and played back"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true

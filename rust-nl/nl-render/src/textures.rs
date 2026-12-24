@@ -1,0 +1,313 @@
+//! Textures that come from guest memory, cached by what describes them and a
+//! hash of their bytes.
+
+use crate::api::{NlTextureAnswer, NlTextureData, NlTextureKey, NlTextureState};
+use crate::gpu::{TextureShape, View};
+use crate::layered::Place;
+use crate::renderer::{Renderer, TextureId, slice};
+use crate::sdl;
+use crate::signed_blocks::{unpack_levels, unpacked_format};
+use crate::state::{host_format, select_is_identity, swizzled_format};
+use std::collections::HashMap;
+
+pub const KIND_DEPTH_COMPARE: u32 = 1;
+pub const KIND_CUBE: u32 = 2;
+pub const KIND_CUBE_ARRAY: u32 = 3;
+pub const KIND_VOLUME: u32 = 4;
+pub const KIND_ARRAY: u32 = 5;
+const CUBE_FACES: u32 = 6;
+
+pub fn view_of(kind: u32, layers: u32) -> View {
+    match kind {
+        KIND_CUBE => View::Cube,
+        KIND_CUBE_ARRAY => View::CubeArray(layers.max(CUBE_FACES)),
+        KIND_VOLUME => View::Volume(layers.max(1)),
+        KIND_ARRAY => View::Array(layers.max(1)),
+        _ => View::Flat,
+    }
+}
+
+/// Whether a shader can read such a texture through a sampler of this kind.
+pub fn suits_kind(view: View, kind: u32) -> bool {
+    match view {
+        View::Flat => kind < KIND_CUBE,
+        View::Cube => kind == KIND_CUBE,
+        View::CubeArray(_) => kind == KIND_CUBE_ARRAY,
+        View::Volume(_) => kind == KIND_VOLUME,
+        View::Array(_) => kind == KIND_ARRAY,
+    }
+}
+
+struct Cached {
+    texture: TextureId,
+    hash: u64,
+    checked: u64,
+}
+
+#[derive(Default)]
+pub struct Cache {
+    entries: HashMap<NlTextureKey, Cached>,
+    /// Hashes of textures that were asked for and are not yet decoded.
+    pending: HashMap<NlTextureKey, u64>,
+    /// Stand-ins for units without a usable texture, by sampler kind.
+    pub fallbacks: [TextureId; 6],
+}
+
+/// A quick 64-bit mix; it only has to notice that bytes changed.
+pub fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
+    const PRIME: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mix = |hash: u64, word: u64| (hash ^ word).wrapping_mul(PRIME).rotate_left(29);
+    let (chunks, rest) = bytes.as_chunks::<8>();
+    let mut hash = seed ^ bytes.len() as u64;
+    for chunk in chunks {
+        hash = mix(hash, u64::from_le_bytes(*chunk));
+    }
+    rest.iter()
+        .fold(hash, |hash, &byte| mix(hash, u64::from(byte)))
+}
+
+fn ready(handle: TextureId) -> NlTextureAnswer {
+    NlTextureAnswer {
+        state: NlTextureState::Ready,
+        handle,
+    }
+}
+
+fn need(state: NlTextureState) -> NlTextureAnswer {
+    NlTextureAnswer { state, handle: 0 }
+}
+
+impl Renderer {
+    pub fn find_texture(&mut self, key: &NlTextureKey) -> NlTextureAnswer {
+        let drawn = if key.kind < KIND_CUBE {
+            self.target_texture(key)
+        } else {
+            self.composed_texture(key)
+        };
+        if let Some(view) = drawn {
+            return ready(view);
+        }
+        if key.kind == KIND_DEPTH_COMPARE {
+            // Comparing needs a depth texture, which only a target is.
+            return ready(0);
+        }
+        match self.cache.entries.get(key) {
+            Some(cached) if cached.checked == self.frame => ready(cached.texture),
+            _ => need(NlTextureState::NeedBytes),
+        }
+    }
+
+    pub fn check_texture(
+        &mut self,
+        key: &NlTextureKey,
+        image: &[u8],
+        mips: &[u8],
+    ) -> NlTextureAnswer {
+        let hash = hash_bytes(hash_bytes(0, image), mips);
+        if let Some(cached) = self.cache.entries.get_mut(key)
+            && cached.hash == hash
+        {
+            cached.checked = self.frame;
+            return ready(cached.texture);
+        }
+        self.cache.pending.insert(*key, hash);
+        need(NlTextureState::NeedData)
+    }
+
+    /// Makes the texture; one that cannot be made is remembered as none, so it
+    /// is not decoded again until its bytes change.
+    ///
+    /// # Safety
+    /// The levels and their data must be readable.
+    pub unsafe fn upload_texture(&mut self, key: &NlTextureKey, data: &NlTextureData) -> TextureId {
+        let hash = self.cache.pending.remove(key).unwrap_or_default();
+        let texture = unsafe { self.make_texture(key, data) }.unwrap_or_else(|error| {
+            eprintln!("renderer: texture format {}: {error}", data.format);
+            0
+        });
+        let cached = Cached {
+            texture,
+            hash,
+            checked: self.frame,
+        };
+        if let Some(old) = self.cache.entries.insert(*key, cached) {
+            self.release_texture(old.texture);
+        }
+        texture
+    }
+
+    unsafe fn make_texture(
+        &mut self,
+        key: &NlTextureKey,
+        data: &NlTextureData,
+    ) -> Result<TextureId, String> {
+        let mut levels = unsafe { slice(data.levels, data.level_count as usize) };
+        let unpacked;
+        let format = if let Some((format, channels)) = unpacked_format(data.format) {
+            unpacked = unsafe { unpack_levels(levels, channels) };
+            levels = &unpacked.1;
+            format
+        } else {
+            host_format(data.format).ok_or("no matching GPU format")?
+        };
+        let base = levels.first().ok_or("no levels")?;
+        let view = view_of(key.kind, data.layers);
+        let mut shape = TextureShape {
+            format,
+            usage: sdl::USAGE_SAMPLER,
+            width: base.width,
+            height: base.height,
+            levels: levels.len() as u32,
+            view,
+        };
+        let identity = select_is_identity(format, key.select);
+        if view != View::Flat && !identity {
+            return unsafe { self.make_reordered(&shape, levels, key.select) };
+        }
+        let source = self.create_texture(&shape)?;
+        for (number, level) in levels.iter().enumerate() {
+            let bytes = unsafe { slice(level.data, level.length) };
+            self.upload_level(source, number as u32, level.width, level.height, bytes)?;
+        }
+        if identity {
+            return Ok(source);
+        }
+        shape.format = swizzled_format(format);
+        shape.usage = sdl::USAGE_SAMPLER | sdl::USAGE_COLOR_TARGET;
+        let target = self.create_texture(&shape)?;
+        for level in 0..shape.levels {
+            self.swizzle_level(source, level, target, Place { level, layer: 0 }, key.select)?;
+        }
+        self.release_texture(source);
+        Ok(target)
+    }
+
+    /// Fills one level, every layer following the one before.
+    pub fn upload_level(
+        &mut self,
+        id: TextureId,
+        level: u32,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let texture = self.store.get(id).ok_or("no such texture")?;
+        // The slices of a volume go up as one box, layers one at a time.
+        let (layers, depth) = match texture.view {
+            View::Volume(depth) => (1, (depth >> level).max(1)),
+            view => (view.layers(), 1),
+        };
+        let staging = self
+            .gpu
+            .transfer_buffer(sdl::TRANSFER_UPLOAD, bytes.len().max(1) as u32)?;
+        self.gpu.write(staging, bytes)?;
+        let commands = self.batch.uploads();
+        unsafe {
+            let copy = sdl::SDL_BeginGPUCopyPass(commands);
+            for layer in 0..layers {
+                let source = sdl::TextureTransferInfo {
+                    transfer_buffer: staging,
+                    offset: (bytes.len() / layers as usize) as u32 * layer,
+                    pixels_per_row: 0,
+                    rows_per_layer: 0,
+                };
+                let destination = sdl::TextureRegion {
+                    texture: texture.raw,
+                    mip_level: level,
+                    layer,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    w: width,
+                    h: height,
+                    d: depth,
+                };
+                sdl::SDL_UploadToGPUTexture(copy, &source, &destination, false);
+            }
+            sdl::SDL_EndGPUCopyPass(copy);
+            sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, staging);
+        }
+        Ok(())
+    }
+
+    /// A unit the game left empty reads as zero.
+    pub fn create_fallbacks(&mut self) -> Result<(), String> {
+        let mut shape = TextureShape {
+            format: sdl::FORMAT_RGBA8,
+            usage: sdl::USAGE_SAMPLER,
+            width: 1,
+            height: 1,
+            levels: 1,
+            view: View::Flat,
+        };
+        let plain = self.create_texture(&shape)?;
+        self.upload_level(plain, 0, 1, 1, &[0; 4])?;
+        let mut blank = |kind| -> Result<TextureId, String> {
+            shape.view = view_of(kind, 1);
+            let texture = self.create_texture(&shape)?;
+            self.upload_level(
+                texture,
+                0,
+                1,
+                1,
+                &[0; 24][..shape.view.layers() as usize * 4],
+            )?;
+            Ok(texture)
+        };
+        let cube = blank(KIND_CUBE)?;
+        let cubes = blank(KIND_CUBE_ARRAY)?;
+        let volume = blank(KIND_VOLUME)?;
+        let array = blank(KIND_ARRAY)?;
+        shape.view = View::Flat;
+        shape.format = sdl::FORMAT_D32F;
+        shape.usage = sdl::USAGE_SAMPLER | sdl::USAGE_DEPTH_TARGET;
+        let depth = self.create_texture(&shape)?;
+        self.clear_depth_texture(depth, 1.0, 0, true, false);
+        self.cache.fallbacks = [plain, depth, cube, cubes, volume, array];
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_notices_a_changed_byte_and_length() {
+        let data = [7u8; 27];
+        let mut changed = data;
+        changed[26] = 8;
+        assert_ne!(hash_bytes(0, &data), hash_bytes(0, &changed));
+        assert_ne!(hash_bytes(0, &data), hash_bytes(0, &data[..26]));
+        assert_eq!(hash_bytes(0, &data), hash_bytes(0, &[7u8; 27]));
+    }
+
+    #[test]
+    fn each_sampler_kind_takes_only_its_own_view() {
+        for kind in 0..=KIND_ARRAY {
+            let view = view_of(kind, 12);
+            assert!(suits_kind(view, kind));
+            for other in KIND_CUBE..=KIND_ARRAY {
+                assert_eq!(suits_kind(view, other), kind == other);
+            }
+        }
+        assert_eq!(view_of(KIND_CUBE_ARRAY, 12).layers(), 12);
+        assert_eq!(view_of(KIND_CUBE, 12).layers(), 6);
+    }
+
+    #[test]
+    fn keys_tell_views_of_one_surface_apart() {
+        let key = NlTextureKey {
+            image: 0x1000,
+            select: [0, 1, 2, 3],
+            ..Default::default()
+        };
+        let mut other = key;
+        other.select = [0, 0, 0, 0];
+        let mut set = std::collections::HashSet::new();
+        set.insert(key);
+        set.insert(other);
+        set.insert(key);
+        assert_eq!(set.len(), 2);
+    }
+}

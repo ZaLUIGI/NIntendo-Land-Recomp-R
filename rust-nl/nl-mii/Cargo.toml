@@ -1,0 +1,6 @@
+[package]
+name = "nl-mii"
+description = "Reads, writes and generates Wii U Mii store data"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true

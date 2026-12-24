@@ -1,0 +1,288 @@
+//! The TV and GamePad pictures: scan-out into them, presenting them in their
+//! windows and reading them back.
+
+use crate::gpu::{Gpu, TextureShape, View, last_error};
+use crate::input::{Event, TouchScreen};
+use crate::renderer::{Renderer, TextureId};
+use crate::sdl::{self, Handle};
+use crate::state::is_srgb;
+use crate::targets::ViewKey;
+use std::ffi::CString;
+use std::ptr::null_mut;
+
+const TV_SIZE: (i32, i32) = (1280, 720);
+const GAMEPAD_SIZE: (i32, i32) = (854, 480);
+
+#[derive(Clone, Copy)]
+struct Screen {
+    window: Handle,
+    picture: TextureId,
+}
+
+pub struct Screens {
+    screens: [Screen; 2],
+}
+
+fn open_window(gpu: Gpu, title: &str, (width, height): (i32, i32)) -> Result<Handle, String> {
+    let title = CString::new(title.replace('\0', "")).map_err(|error| error.to_string())?;
+    unsafe {
+        let window = sdl::SDL_CreateWindow(title.as_ptr(), width, height, 0);
+        if window.is_null() || !sdl::SDL_ClaimWindowForGPUDevice(gpu.device, window) {
+            return Err(last_error());
+        }
+        Ok(window)
+    }
+}
+
+impl Screens {
+    /// No title means no windows.
+    pub fn new(gpu: Gpu, title: Option<&str>) -> Result<Self, String> {
+        let mut screens = [Screen {
+            window: null_mut(),
+            picture: 0,
+        }; 2];
+        if let Some(title) = title {
+            screens[0].window = open_window(gpu, title, TV_SIZE)?;
+            screens[1].window = open_window(gpu, &format!("{title} - GamePad"), GAMEPAD_SIZE)?;
+        }
+        Ok(Self { screens })
+    }
+
+    pub fn release(&mut self, gpu: Gpu) {
+        for screen in &self.screens {
+            if !screen.window.is_null() {
+                unsafe {
+                    sdl::SDL_ReleaseWindowFromGPUDevice(gpu.device, screen.window);
+                    sdl::SDL_DestroyWindow(screen.window);
+                }
+            }
+        }
+    }
+}
+
+/// The largest rectangle of the picture's shape inside the window.
+pub(crate) fn letterbox(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (pw, ph) = (u64::from(picture.0.max(1)), u64::from(picture.1.max(1)));
+    let (ww, wh) = (u64::from(window.0), u64::from(window.1));
+    let (w, h) = if ww * ph > wh * pw {
+        (wh * pw / ph, wh)
+    } else {
+        (ww, ww * ph / pw)
+    };
+    (
+        ((ww - w) / 2) as u32,
+        ((wh - h) / 2) as u32,
+        w as u32,
+        h as u32,
+    )
+}
+
+impl Renderer {
+    /// False once a window has been asked to close.
+    pub fn pump_events(&mut self) -> bool {
+        let screen = self.screens.screens[1];
+        let picture = self
+            .store
+            .get(screen.picture)
+            .map_or((GAMEPAD_SIZE.0 as u32, GAMEPAD_SIZE.1 as u32), |p| {
+                (p.width, p.height)
+            });
+        let touch = TouchScreen {
+            window: screen.window,
+            picture,
+        };
+        let mut event: Event = unsafe { std::mem::zeroed() };
+        let mut open = true;
+        while unsafe { sdl::SDL_PollEvent((&raw mut event).cast()) } {
+            open &= self.input.handle(&event, touch);
+        }
+        open
+    }
+
+    /// Scales a colour buffer into the picture of screen `index`, whose size
+    /// is the scan buffer's.
+    pub fn scan_out(
+        &mut self,
+        index: usize,
+        source: TextureId,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        let mut from = self.store.get(source).ok_or("no colour buffer to show")?;
+        let screen = *self.screens.screens.get(index).ok_or("no such screen")?;
+        let current = self.store.get(screen.picture);
+        if current.is_none_or(|p| p.width != width || p.height != height) {
+            let picture = self.create_texture(&TextureShape {
+                format: sdl::FORMAT_RGBA8,
+                usage: sdl::USAGE_SAMPLER | sdl::USAGE_COLOR_TARGET,
+                width,
+                height,
+                levels: 1,
+                view: View::Flat,
+            })?;
+            self.release_texture(screen.picture);
+            self.screens.screens[index].picture = picture;
+        }
+        // A blit would linearise an sRGB source; the screen wants its bytes.
+        if is_srgb(from.format) {
+            let raw = ViewKey {
+                source,
+                format: sdl::FORMAT_RGBA8,
+                width: from.width,
+                height: from.height,
+                select: [0, 1, 2, 3],
+            };
+            let written = self.targets.tick();
+            let view = self.view(raw, written)?;
+            from = self.store.get(view).ok_or("no converted copy")?;
+        }
+        let picture = self.screens.screens[index].picture;
+        let to = self.store.get(picture).ok_or("no screen picture")?;
+        self.blit(from.raw, (from.width, from.height), to.raw, (width, height));
+        Ok(())
+    }
+
+    pub fn swap(&mut self) {
+        self.batch.end_pass();
+        // The TV's swapchain sets the pace; the GamePad never holds it back.
+        for (index, wait) in [(0, true), (1, false)] {
+            self.present(index, wait);
+        }
+        self.batch.submit(false);
+        self.frame += 1;
+    }
+
+    fn present(&mut self, index: usize, wait: bool) {
+        let screen = self.screens.screens[index];
+        let Some(picture) = self.store.get(screen.picture) else {
+            return;
+        };
+        if screen.window.is_null() {
+            return;
+        }
+        let commands = self.batch.commands();
+        let mut texture = null_mut();
+        let (mut width, mut height) = (0, 0);
+        let acquire = if wait {
+            sdl::SDL_WaitAndAcquireGPUSwapchainTexture
+        } else {
+            sdl::SDL_AcquireGPUSwapchainTexture
+        };
+        let acquired = unsafe {
+            acquire(
+                commands,
+                screen.window,
+                &mut texture,
+                &mut width,
+                &mut height,
+            )
+        };
+        // A minimised window has no texture to draw to.
+        if !acquired || texture.is_null() {
+            return;
+        }
+        let (x, y, w, h) = letterbox((picture.width, picture.height), (width, height));
+        let info = sdl::BlitInfo {
+            source: sdl::BlitRegion {
+                texture: picture.raw,
+                mip_level: 0,
+                layer_or_depth_plane: 0,
+                x: 0,
+                y: 0,
+                w: picture.width,
+                h: picture.height,
+            },
+            destination: sdl::BlitRegion {
+                texture,
+                mip_level: 0,
+                layer_or_depth_plane: 0,
+                x,
+                y,
+                w,
+                h,
+            },
+            load_op: sdl::CLEAR,
+            clear_color: sdl::Color::default(),
+            flip_mode: 0,
+            filter: sdl::FILTER_LINEAR,
+            cycle: false,
+            padding1: 0,
+            padding2: 0,
+            padding3: 0,
+        };
+        unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
+    }
+
+    pub fn screen_size(&self, index: usize) -> Option<(u32, u32)> {
+        let screen = self.screens.screens.get(index)?;
+        let picture = self.store.get(screen.picture)?;
+        Some((picture.width, picture.height))
+    }
+
+    /// The picture of a screen as RGBA rows from the top.
+    pub fn read_screen(&mut self, index: usize, out: &mut [u8]) -> Result<(), String> {
+        let screen = self.screens.screens.get(index).ok_or("no such screen")?;
+        self.read_texture(screen.picture, out)
+    }
+
+    /// Level 0 of a four-byte-per-texel texture, as its bytes are.
+    pub fn read_texture(&mut self, id: TextureId, out: &mut [u8]) -> Result<(), String> {
+        let texture = self.store.get(id).ok_or("nothing to read")?;
+        let size = texture.width as usize * texture.height as usize * 4;
+        if out.len() < size {
+            return Err("the buffer is too small".to_owned());
+        }
+        let download = self
+            .gpu
+            .transfer_buffer(sdl::TRANSFER_DOWNLOAD, size as u32)?;
+        self.batch.end_pass();
+        let commands = self.batch.commands();
+        let source = sdl::TextureRegion {
+            texture: texture.raw,
+            mip_level: 0,
+            layer: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+            w: texture.width,
+            h: texture.height,
+            d: 1,
+        };
+        let destination = sdl::TextureTransferInfo {
+            transfer_buffer: download,
+            offset: 0,
+            pixels_per_row: 0,
+            rows_per_layer: 0,
+        };
+        unsafe {
+            let pass = sdl::SDL_BeginGPUCopyPass(commands);
+            sdl::SDL_DownloadFromGPUTexture(pass, &source, &destination);
+            sdl::SDL_EndGPUCopyPass(pass);
+        }
+        self.batch.submit(true);
+        unsafe {
+            let mapped = sdl::SDL_MapGPUTransferBuffer(self.gpu.device, download, false);
+            if !mapped.is_null() {
+                std::ptr::copy_nonoverlapping(mapped.cast(), out.as_mut_ptr(), size);
+                sdl::SDL_UnmapGPUTransferBuffer(self.gpu.device, download);
+            }
+            sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, download);
+            if mapped.is_null() {
+                return Err(last_error());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::letterbox;
+
+    #[test]
+    fn pictures_keep_their_shape() {
+        assert_eq!(letterbox((1280, 720), (1280, 720)), (0, 0, 1280, 720));
+        assert_eq!(letterbox((1280, 720), (1280, 800)), (0, 40, 1280, 720));
+        assert_eq!(letterbox((854, 480), (2000, 480)), (573, 0, 854, 480));
+    }
+}
