@@ -1,6 +1,7 @@
 // The renderer behind the GX2 events: its hand-written SDL declarations
 // against SDL's headers, and a triangle drawn without a window.
 
+#include "gx2_helper_shaders.h"
 #include "nl_render.h"
 #include "test_support.h"
 
@@ -17,6 +18,8 @@
 #include <vector>
 
 namespace {
+using namespace nwii::runtime;
+
 constexpr int kSkipped = 77;
 
 #define SIZE(type) table.push_back(sizeof(type))
@@ -275,28 +278,6 @@ layout(std430, set = 2, binding = 1) readonly buffer PsBlocks { vec4 v[]; };
 layout(location = 0) out vec4 color;
 void main() { color = texture(s, vec2(0.5)) * v[block_base[0].x + 1]; }
 )";
-constexpr const char* kSwizzleVertex = R"(#version 450
-void main() {
-    vec2 corner = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
-)";
-constexpr const char* kSwizzleFragment = R"(#version 450
-layout(set = 2, binding = 0) uniform sampler2D source;
-layout(std140, set = 3, binding = 0) uniform Pick {
-    uvec4 select;
-    vec4 size_and_level;
-};
-layout(location = 0) out vec4 color;
-void main() {
-    vec4 t = textureLod(source, gl_FragCoord.xy / size_and_level.xy,
-                        size_and_level.z);
-    float from[6] = float[6](t.r, t.g, t.b, t.a, 0.0, 1.0);
-    color = vec4(from[select.x], from[select.y], from[select.z],
-                 from[select.w]);
-}
-)";
-
 struct Shaders {
     std::vector<uint32_t> vertex =
         compile(kVertex, shaderc_glsl_vertex_shader);
@@ -306,8 +287,10 @@ struct Shaders {
         compile(kSwizzleVertex, shaderc_glsl_vertex_shader);
     std::vector<uint32_t> swizzle_fragment =
         compile(kSwizzleFragment, shaderc_glsl_fragment_shader);
-    std::vector<uint32_t> empty = compile("#version 450\nvoid main() {}\n",
-                                          shaderc_glsl_fragment_shader);
+    std::vector<uint32_t> block =
+        compile(kBlockFragment, shaderc_glsl_fragment_shader);
+    std::vector<uint32_t> empty =
+        compile(kEmptyFragment, shaderc_glsl_fragment_shader);
 };
 
 Renderer* headless(const Shaders& shaders) {
@@ -317,6 +300,7 @@ Renderer* headless(const Shaders& shaders) {
                              shaders.swizzle_vertex.size()};
     config.swizzle_fragment = {shaders.swizzle_fragment.data(),
                                shaders.swizzle_fragment.size()};
+    config.block_fragment = {shaders.block.data(), shaders.block.size()};
     config.empty_fragment = {shaders.empty.data(), shaders.empty.size()};
     std::array<uint8_t, 256> error{};
     Renderer* renderer = nl_render_create(&config, error.data(), error.size());
@@ -472,6 +456,40 @@ void draw_triangle(Renderer* renderer, const Shaders& shaders,
     test::require(drawn, reinterpret_cast<const char*>(error.data()));
 }
 
+// Drawing over an sRGB picture through the plain format keeps the rest of it.
+void test_srgb_and_plain_share_memory(Renderer* renderer,
+                                      const Shaders& shaders,
+                                      uint64_t texture) {
+    const std::array<float, 4> white{1, 1, 1, 1};
+    std::array<uint8_t, 256> error{};
+    NlImage image = screen_buffer();
+    image.format = 0x41A;
+    test::require(nl_render_clear_color(renderer, &image, white.data(),
+                                        error.data(), error.size()),
+                  "the sRGB form is cleared");
+    draw_triangle(renderer, shaders, texture);
+    NlTextureKey key{};
+    key.image = image.address;
+    key.format = 0x1A;
+    key.width = key.height = 64;
+    for (uint8_t i = 0; i < 4; ++i) {
+        key.select[i] = i;
+    }
+    const auto shown = nl_render_find_texture(renderer, &key);
+    test::require(nl_render_scan_out(renderer, 0, shown.handle, 64, 64,
+                                     error.data(), error.size()),
+                  "shared memory scan-out");
+    nl_render_swap(renderer);
+    std::vector<uint8_t> pixels(64 * 64 * 4);
+    test::require(nl_render_read_screen(renderer, 0, pixels.data(),
+                                        pixels.size(), error.data(),
+                                        error.size()),
+                  "shared memory read back");
+    const uint8_t* outside = pixels.data() + (8 * 64 + 56) * 4;
+    test::require(outside[0] == 255 && outside[1] == 255 && outside[2] == 255,
+                  "the sRGB picture is still there outside the triangle");
+}
+
 void test_triangle(Renderer* renderer, const Shaders& shaders) {
     const uint64_t texture = blue_texture(renderer);
     const NlImage image = screen_buffer();
@@ -512,7 +530,63 @@ void test_triangle(Renderer* renderer, const Shaders& shaders) {
                   "triangle shows the swizzled texture");
     test::require(at(56, 8) == std::array<int, 3>{255, 0, 0},
                   "outside the triangle keeps the clear colour");
+    test_srgb_and_plain_share_memory(renderer, shaders, texture);
 }
+
+
+struct DrawnBlock {
+    uint32_t address;
+    uint32_t target_format;
+    uint32_t texture_format;
+    std::array<uint32_t, 4> bits;
+};
+
+// Red and green ends; two rows of green, then two a third of the way.
+constexpr DrawnBlock kBc3Block{
+    0xB000, 0x122, 0x033, {0x0000FFFF, 0, 0x07E0F800, 0xAAAA5555}};
+constexpr DrawnBlock kBc1Block{
+    0xC000, 0x11F, 0x031, {0xF800, 0x07E0, 0x5555, 0xAAAA}};
+
+void test_drawn_blocks_are_unpacked(Renderer* renderer,
+                                    const DrawnBlock& block) {
+    const auto color = std::bit_cast<std::array<float, 4>>(block.bits);
+    std::array<uint8_t, 256> error{};
+    NlImage image = screen_buffer();
+    image.address = block.address;
+    image.format = block.target_format;
+    image.width = image.height = 16;
+    test::require(nl_render_clear_color(renderer, &image, color.data(),
+                                        error.data(), error.size()),
+                  "blocks are written");
+    NlTextureKey key{};
+    key.image = image.address;
+    key.format = block.texture_format;
+    key.width = key.height = 64;
+    for (uint8_t i = 0; i < 4; ++i) {
+        key.select[i] = i;
+    }
+    const auto shown = nl_render_find_texture(renderer, &key);
+    test::require(shown.state == Ready && shown.handle != 0,
+                  "drawn blocks are found as a texture");
+    test::require(nl_render_scan_out(renderer, 0, shown.handle, 64, 64,
+                                     error.data(), error.size()),
+                  "blocks scan-out");
+    nl_render_swap(renderer);
+    std::vector<uint8_t> pixels(64 * 64 * 4);
+    test::require(nl_render_read_screen(renderer, 0, pixels.data(),
+                                        pixels.size(), error.data(),
+                                        error.size()),
+                  "blocks read back");
+    const auto at = [&](int x, int y) {
+        const uint8_t* p = pixels.data() + (y * 64 + x) * 4;
+        return std::array<int, 3>{p[0], p[1], p[2]};
+    };
+    test::require(at(9, 4) == std::array<int, 3>{0, 255, 0},
+                  "a block's first rows show its second colour");
+    test::require(at(9, 7) == std::array<int, 3>{170, 85, 0},
+                  "a block's last rows show the mix");
+}
+
 // Events go through the same pump the windows' events do.
 void test_controls(Renderer* renderer) {
     std::array<uint8_t, 0xAC> sample{};
@@ -548,6 +622,8 @@ int main() {
         return kSkipped;
     }
     test_triangle(renderer, shaders);
+    test_drawn_blocks_are_unpacked(renderer, kBc3Block);
+    test_drawn_blocks_are_unpacked(renderer, kBc1Block);
     test_controls(renderer);
     nl_render_destroy(renderer);
     return 0;

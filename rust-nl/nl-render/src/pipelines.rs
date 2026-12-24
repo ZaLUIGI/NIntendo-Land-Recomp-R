@@ -30,21 +30,29 @@ pub struct Pipelines {
     samplers: HashMap<SamplerKey, Handle>,
     pub swizzle_vertex: Handle,
     pub swizzle_fragment: Handle,
+    pub block_fragment: Handle,
     empty_fragment: Handle,
-    /// By destination format.
-    pub swizzles: HashMap<i32, Handle>,
+    /// By fragment shader and destination format.
+    pub fills: HashMap<(Handle, i32), Handle>,
 }
 
 impl Pipelines {
-    pub fn new(gpu: Gpu, swizzle: &[u32], pick: &[u32], empty: &[u32]) -> Result<Self, String> {
+    pub fn new(
+        gpu: Gpu,
+        swizzle: &[u32],
+        pick: &[u32],
+        block: &[u32],
+        empty: &[u32],
+    ) -> Result<Self, String> {
         Ok(Self {
             shaders: HashMap::new(),
             pipelines: HashMap::new(),
             samplers: HashMap::new(),
             swizzle_vertex: gpu.shader(swizzle, sdl::STAGE_VERTEX, 0, 0, 0)?,
             swizzle_fragment: gpu.shader(pick, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
+            block_fragment: gpu.shader(block, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             empty_fragment: gpu.shader(empty, sdl::STAGE_FRAGMENT, 0, 0, 0)?,
-            swizzles: HashMap::new(),
+            fills: HashMap::new(),
         })
     }
 
@@ -114,12 +122,13 @@ impl Pipelines {
 
     pub fn release(&mut self, gpu: Gpu) {
         unsafe {
-            for &pipeline in self.pipelines.values().chain(self.swizzles.values()) {
+            for &pipeline in self.pipelines.values().chain(self.fills.values()) {
                 sdl::SDL_ReleaseGPUGraphicsPipeline(gpu.device, pipeline);
             }
             let fixed = [
                 self.swizzle_vertex,
                 self.swizzle_fragment,
+                self.block_fragment,
                 self.empty_fragment,
             ];
             for &shader in self.shaders.values().chain(&fixed) {

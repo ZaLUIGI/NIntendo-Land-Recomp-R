@@ -56,6 +56,10 @@ typedef struct NlRenderConfig {
   struct NlSpirv swizzle_vertex;
   struct NlSpirv swizzle_fragment;
   /**
+   * Unpacks BC1 and BC3 blocks the game drew as texels.
+   */
+  struct NlSpirv block_fragment;
+  /**
    * For draws that have no pixel shader.
    */
   struct NlSpirv empty_fragment;

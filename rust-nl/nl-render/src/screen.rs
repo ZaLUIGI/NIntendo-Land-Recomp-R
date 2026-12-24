@@ -131,6 +131,7 @@ impl Renderer {
                 width: from.width,
                 height: from.height,
                 select: [0, 1, 2, 3],
+                blocks: None,
             };
             let written = self.targets.tick();
             let view = self.view(raw, written)?;

@@ -40,7 +40,26 @@ pub fn host_format(format: u32) -> Option<i32> {
     })
 }
 
-/// A GX2 colour buffer format. Integer targets are not supported.
+/// Compressed blocks the game can draw as texels.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Blocks {
+    Bc1,
+    Bc3,
+}
+
+/// The blocks of a GX2 texture format and what they unpack to.
+pub fn drawn_blocks(format: u32) -> Option<(Blocks, i32)> {
+    match format {
+        0x031 => Some((Blocks::Bc1, sdl::FORMAT_RGBA8)),
+        0x431 => Some((Blocks::Bc1, sdl::FORMAT_RGBA8_SRGB)),
+        0x033 => Some((Blocks::Bc3, sdl::FORMAT_RGBA8)),
+        0x433 => Some((Blocks::Bc3, sdl::FORMAT_RGBA8_SRGB)),
+        _ => None,
+    }
+}
+
+/// A GX2 colour buffer format. Of the integer ones only those that hold blocks
+/// are supported: their shaders write the bits, which a 32-bit float keeps.
 pub fn color_format(format: u32) -> Option<i32> {
     use sdl::*;
     Some(match format {
@@ -59,7 +78,7 @@ pub fn color_format(format: u32) -> Option<i32> {
         0x01F => FORMAT_RGBA16,
         0x820 => FORMAT_RGBA16F,
         0x81E => FORMAT_RG32F,
-        0x823 => FORMAT_RGBA32F,
+        0x11F | 0x122 | 0x823 => FORMAT_RGBA32F,
         _ => return None,
     })
 }

@@ -22,6 +22,8 @@ pub struct NlRenderConfig {
     /// Copies a texture with its channels rearranged.
     pub swizzle_vertex: NlSpirv,
     pub swizzle_fragment: NlSpirv,
+    /// Unpacks BC1 and BC3 blocks the game drew as texels.
+    pub block_fragment: NlSpirv,
     /// For draws that have no pixel shader.
     pub empty_fragment: NlSpirv,
 }

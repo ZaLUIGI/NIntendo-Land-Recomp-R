@@ -2,10 +2,13 @@
 //! format and size of the guest surface.
 
 use crate::api::{NlImage, NlTextureKey};
+use crate::convert::differ_in_srgb;
 use crate::gpu::{TextureShape, View};
 use crate::renderer::{Renderer, Texture, TextureId};
 use crate::sdl;
-use crate::state::{color_format, depth_format, has_stencil, select_is_identity};
+use crate::state::{
+    Blocks, color_format, depth_format, drawn_blocks, has_stencil, select_is_identity,
+};
 use crate::textures::KIND_DEPTH_COMPARE;
 use std::collections::HashMap;
 use std::ptr::null_mut;
@@ -36,6 +39,8 @@ pub struct ViewKey {
     pub width: u32,
     pub height: u32,
     pub select: [u8; 4],
+    /// What the source's texels hold, if not colours.
+    pub blocks: Option<Blocks>,
 }
 
 #[derive(Default)]
@@ -88,7 +93,9 @@ impl Renderer {
             width: image.width.max(1),
             height: image.height.max(1),
         };
-        if let Some(target) = self.targets.targets.get(&key) {
+        let newest = self.targets.latest(image.address, image.mip, image.slice);
+        if let Some(&target) = self.targets.targets.get(&key) {
+            self.catch_up(target, newest)?;
             return Ok(target.texture);
         }
         let attachment = if image.depth {
@@ -109,15 +116,33 @@ impl Renderer {
         } else {
             self.clear_color_texture(texture, sdl::Color::default());
         }
-        self.targets.targets.insert(
-            key,
-            Target {
-                texture,
-                written: 0,
-            },
-        );
+        let target = Target {
+            texture,
+            written: 0,
+        };
+        self.targets.targets.insert(key, target);
+        self.catch_up(target, newest)?;
         self.targets.mark_written(texture);
         Ok(texture)
+    }
+
+    /// The game may go on drawing in the same memory with the other of the
+    /// plain and sRGB formats; each is a texture of its own here.
+    fn catch_up(&mut self, target: Target, newest: Option<Target>) -> Result<(), String> {
+        let Some(newest) = newest.filter(|newest| newest.written > target.written) else {
+            return Ok(());
+        };
+        let (Some(from), Some(to)) = (
+            self.store.get(newest.texture),
+            self.store.get(target.texture),
+        ) else {
+            return Ok(());
+        };
+        if differ_in_srgb(&from, &to) && from.width == to.width && from.height == to.height {
+            self.convert(newest.texture, target.texture, IDENTITY)?;
+            self.targets.mark_written(target.texture);
+        }
+        Ok(())
     }
 
     pub fn clear_color(&mut self, image: &NlImage, color: [f32; 4]) -> Result<(), String> {
@@ -244,12 +269,17 @@ impl Renderer {
         if key.kind == KIND_DEPTH_COMPARE {
             return Some(0);
         }
+        let unpacked = drawn_blocks(key.format).filter(|_| source.format == sdl::FORMAT_RGBA32F);
         let view = ViewKey {
             source: target.texture,
-            format: color_format(key.format).unwrap_or(source.format),
+            format: unpacked
+                .map(|(_, format)| format)
+                .or(color_format(key.format))
+                .unwrap_or(source.format),
             width: (key.width >> key.first_mip).max(1),
             height: (key.height >> key.first_mip).max(1),
             select: key.select,
+            blocks: unpacked.map(|(blocks, _)| blocks),
         };
         if view.format == source.format
             && view.width == source.width
@@ -280,7 +310,11 @@ impl Renderer {
                 view: View::Flat,
             })?,
         };
-        self.convert(key.source, texture, key.select)?;
+        if let Some(blocks) = key.blocks {
+            self.unpack_blocks(key.source, blocks, texture, key.select)?;
+        } else {
+            self.convert(key.source, texture, key.select)?;
+        }
         self.targets.views.insert(key, (texture, written));
         Ok(texture)
     }

@@ -5,7 +5,7 @@ use crate::api::NlSampler;
 use crate::layered::Place;
 use crate::renderer::{Renderer, Texture, TextureId};
 use crate::sdl::{self, Handle};
-use crate::state::{is_srgb, select_is_identity};
+use crate::state::{Blocks, is_srgb, select_is_identity};
 use crate::targets::color_attachment;
 use std::ptr::null_mut;
 
@@ -24,17 +24,12 @@ const LEVEL_SAMPLER: NlSampler = NlSampler {
 
 const FIRST: Place = Place { level: 0, layer: 0 };
 
-/// Formats whose bits mean the same texel size, so a copy reinterprets them as
-/// the console's memory would.
-fn same_bits(a: &Texture, b: &Texture) -> bool {
-    let word = |format| {
-        matches!(
-            format,
-            sdl::FORMAT_RGBA8 | sdl::FORMAT_RGBA8_SRGB | sdl::FORMAT_RGB10A2
-        )
-    };
-    a.format == b.format
-        || (word(a.format) && word(b.format) && is_srgb(a.format) != is_srgb(b.format))
+/// Whether one is the plain and the other the sRGB form of the same bytes.
+pub fn differ_in_srgb(a: &Texture, b: &Texture) -> bool {
+    matches!(
+        (a.format, b.format),
+        (sdl::FORMAT_RGBA8, sdl::FORMAT_RGBA8_SRGB) | (sdl::FORMAT_RGBA8_SRGB, sdl::FORMAT_RGBA8)
+    )
 }
 
 impl Renderer {
@@ -50,10 +45,11 @@ impl Renderer {
             .get(destination)
             .ok_or("no destination texture")?;
         let same_size = from.width == to.width && from.height == to.height;
-        if !select_is_identity(from.format, select) && !from.depth {
+        let recoded = differ_in_srgb(&from, &to);
+        if (recoded || !select_is_identity(from.format, select)) && !from.depth {
             return self.swizzle_level(source, 0, destination, FIRST, select);
         }
-        if same_size && same_bits(&from, &to) {
+        if same_size && from.format == to.format {
             self.copy(&from, &to);
         } else if from.depth || to.depth {
             return Err("depth buffers cannot be converted".to_owned());
@@ -121,8 +117,8 @@ impl Renderer {
         unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
     }
 
-    fn swizzle_pipeline(&mut self, format: i32) -> Result<Handle, String> {
-        if let Some(&pipeline) = self.pipelines.swizzles.get(&format) {
+    fn fill_pipeline(&mut self, fragment: Handle, format: i32) -> Result<Handle, String> {
+        if let Some(&pipeline) = self.pipelines.fills.get(&(fragment, format)) {
             return Ok(pipeline);
         }
         let target = sdl::ColorTargetDescription {
@@ -131,7 +127,7 @@ impl Renderer {
         };
         let pipeline = self.gpu.pipeline(&sdl::GraphicsPipelineCreateInfo {
             vertex_shader: self.pipelines.swizzle_vertex,
-            fragment_shader: self.pipelines.swizzle_fragment,
+            fragment_shader: fragment,
             vertex_input_state: sdl::VertexInputState {
                 vertex_buffer_descriptions: std::ptr::null(),
                 num_vertex_buffers: 0,
@@ -153,7 +149,7 @@ impl Renderer {
             },
             props: 0,
         })?;
-        self.pipelines.swizzles.insert(format, pipeline);
+        self.pipelines.fills.insert((fragment, format), pipeline);
         Ok(pipeline)
     }
 
@@ -167,6 +163,28 @@ impl Renderer {
         place: Place,
         select: [u8; 4],
     ) -> Result<(), String> {
+        self.fill_level((source, source_level), None, destination, place, select)
+    }
+
+    /// Draws `destination` from the blocks in `source`'s texels.
+    pub fn unpack_blocks(
+        &mut self,
+        source: TextureId,
+        blocks: Blocks,
+        destination: TextureId,
+        select: [u8; 4],
+    ) -> Result<(), String> {
+        self.fill_level((source, 0), Some(blocks), destination, FIRST, select)
+    }
+
+    fn fill_level(
+        &mut self,
+        (source, source_level): (TextureId, u32),
+        blocks: Option<Blocks>,
+        destination: TextureId,
+        place: Place,
+        select: [u8; 4],
+    ) -> Result<(), String> {
         let from = self.store.get(source).ok_or("no source texture")?;
         let to = self
             .store
@@ -175,14 +193,24 @@ impl Renderer {
         if place.level >= to.levels {
             return Err("no such level in the destination".into());
         }
-        let pipeline = self.swizzle_pipeline(to.format)?;
+        let fragment = match blocks {
+            Some(_) => self.pipelines.block_fragment,
+            None => self.pipelines.swizzle_fragment,
+        };
+        let pipeline = self.fill_pipeline(fragment, to.format)?;
         let sampler = self.pipelines.sampler(self.gpu, &LEVEL_SAMPLER, false)?;
         let width = (to.width >> place.level).max(1) as f32;
         let height = (to.height >> place.level).max(1) as f32;
-        let mut parameters = [0u32; 8];
+        let mut parameters = [0u32; 12];
         parameters[..4].copy_from_slice(&select.map(u32::from));
-        parameters[4..]
+        parameters[4..8]
             .copy_from_slice(&[width, height, source_level as f32, 0.0].map(f32::to_bits));
+        let flags = match blocks {
+            Some(blocks) => (is_srgb(to.format), blocks == Blocks::Bc1),
+            None if differ_in_srgb(&from, &to) => (is_srgb(to.format), is_srgb(from.format)),
+            None => (false, false),
+        };
+        (parameters[8], parameters[9]) = (flags.0.into(), flags.1.into());
         self.batch.end_pass();
         let commands = self.batch.commands();
         let info = sdl::ColorTargetInfo {

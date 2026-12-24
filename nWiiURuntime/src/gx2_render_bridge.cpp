@@ -1,3 +1,4 @@
+#include "gx2_helper_shaders.h"
 #include "gx2_render_internal.h"
 
 #include "runtime/cafe_runtime.h"
@@ -25,30 +26,6 @@ constexpr std::chrono::milliseconds kSoundFrame{3};
 // A longer stall than this is dropped, not caught up with.
 constexpr int64_t kMostSoundFrames = 16;
 
-// Copies a texture with its channels picked by a uniform.
-constexpr const char* kSwizzleVertex = R"(#version 450
-void main() {
-    vec2 corner = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
-)";
-constexpr const char* kSwizzleFragment = R"(#version 450
-layout(set = 2, binding = 0) uniform sampler2D source;
-layout(std140, set = 3, binding = 0) uniform Pick {
-    uvec4 select;
-    vec4 size_and_level;
-};
-layout(location = 0) out vec4 color;
-void main() {
-    vec4 t = textureLod(source, gl_FragCoord.xy / size_and_level.xy,
-                        size_and_level.z);
-    float from[6] = float[6](t.r, t.g, t.b, t.a, 0.0, 1.0);
-    color = vec4(from[select.x], from[select.y], from[select.z],
-                 from[select.w]);
-}
-)";
-constexpr const char* kEmptyFragment = "#version 450\nvoid main() {}\n";
-
 std::vector<uint32_t> compile(const char* source, shaderc_shader_kind kind) {
     const shaderc::Compiler compiler;
     const auto result = compiler.CompileGlslToSpv(source, kind, "renderer");
@@ -63,6 +40,7 @@ Renderer* create_renderer(const Gx2RenderOptions& options) {
     const auto vertex = compile(kSwizzleVertex, shaderc_glsl_vertex_shader);
     const auto fragment =
         compile(kSwizzleFragment, shaderc_glsl_fragment_shader);
+    const auto block = compile(kBlockFragment, shaderc_glsl_fragment_shader);
     const auto empty = compile(kEmptyFragment, shaderc_glsl_fragment_shader);
     const std::u8string root = options.title_root.u8string();
     NlRenderConfig config{};
@@ -75,6 +53,7 @@ Renderer* create_renderer(const Gx2RenderOptions& options) {
     config.debug = options.debug;
     config.swizzle_vertex = {vertex.data(), vertex.size()};
     config.swizzle_fragment = {fragment.data(), fragment.size()};
+    config.block_fragment = {block.data(), block.size()};
     config.empty_fragment = {empty.data(), empty.size()};
     RenderError error;
     Renderer* renderer = nl_render_create(&config, error.data(), error.size());

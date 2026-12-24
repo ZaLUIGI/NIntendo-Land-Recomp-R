@@ -202,6 +202,7 @@ impl Renderer {
             width: texture.width,
             height: texture.height,
             select: [0, 1, 2, 3],
+            blocks: None,
         };
         let written = self.targets.tick();
         self.view(key, written)

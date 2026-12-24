@@ -109,6 +109,7 @@ impl Renderer {
                 gpu,
                 words(&config.swizzle_vertex),
                 words(&config.swizzle_fragment),
+                words(&config.block_fragment),
                 words(&config.empty_fragment),
             )?
         };
