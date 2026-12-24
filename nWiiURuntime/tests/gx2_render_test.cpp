@@ -205,11 +205,16 @@ void host_structs(std::vector<uint32_t>& table) {
          offsetof(SDL_MouseButtonEvent, x),
          offsetof(SDL_MouseButtonEvent, y)});
     add({offsetof(SDL_MouseMotionEvent, x),
-         offsetof(SDL_MouseMotionEvent, y)});
+         offsetof(SDL_MouseMotionEvent, y),
+         offsetof(SDL_MouseMotionEvent, xrel),
+         offsetof(SDL_MouseMotionEvent, yrel)});
     add({offsetof(SDL_GamepadButtonEvent, button),
          offsetof(SDL_GamepadButtonEvent, down)});
     add({offsetof(SDL_GamepadAxisEvent, axis),
          offsetof(SDL_GamepadAxisEvent, value)});
+    add({offsetof(SDL_GamepadSensorEvent, sensor),
+         offsetof(SDL_GamepadSensorEvent, data),
+         offsetof(SDL_GamepadSensorEvent, sensor_timestamp)});
     add({sizeof(SDL_AudioSpec), offsetof(SDL_AudioSpec, format),
          offsetof(SDL_AudioSpec, channels), offsetof(SDL_AudioSpec, freq)});
     add({SDL_INIT_AUDIO, SDL_INIT_GAMEPAD, SDL_EVENT_WINDOW_FOCUS_LOST,
@@ -217,7 +222,9 @@ void host_structs(std::vector<uint32_t>& table) {
          SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP,
          SDL_EVENT_GAMEPAD_AXIS_MOTION, SDL_EVENT_GAMEPAD_BUTTON_DOWN,
          SDL_EVENT_GAMEPAD_BUTTON_UP, SDL_EVENT_GAMEPAD_ADDED,
-         SDL_EVENT_GAMEPAD_REMOVED, SDL_BUTTON_LEFT, SDL_AUDIO_S16LE,
+         SDL_EVENT_GAMEPAD_REMOVED, SDL_EVENT_GAMEPAD_SENSOR_UPDATE,
+         SDL_BUTTON_LEFT, SDL_BUTTON_RIGHT, SDL_SENSOR_ACCEL,
+         SDL_SENSOR_GYRO, SDL_AUDIO_S16LE,
          SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK});
 }
 

@@ -1,6 +1,8 @@
 //! One reading of the GamePad, kept in the console's own layout so it can go
 //! back to the game unchanged.
 
+use crate::motion::MotionReading;
+
 /// Bytes in one sample, as the game's read call fills it.
 pub const SAMPLE_SIZE: usize = 0xAC;
 
@@ -16,11 +18,15 @@ const TOUCH_READINGS: usize = 3;
 const TOUCH_SIZE: usize = 8;
 /// Says which coordinates of a reading cannot be used, one bit each.
 const TOUCH_INVALID: u16 = 3;
-/// What a GamePad lying still reports: gravity across the screen's height and
-/// its own axes as the direction matrix.
-const ACCELEROMETER_VERTICAL: usize = 0x30;
+const ACCELERATION: usize = 0x1C;
+const ACCELERATION_SIZE: usize = 0x28;
+const ACCELERATION_CHANGE: usize = 0x2C;
+/// Gravity along the screen's height and out of it.
+const ACCELERATION_UPRIGHT: usize = 0x30;
+const TURNING: usize = 0x38;
+const TURNED: usize = 0x44;
 const DIRECTION: usize = 0x6C;
-const DIRECTION_ROW: usize = 0x10;
+const DIRECTION_ROW: usize = 0x0C;
 const BATTERY: usize = 0xA1;
 const BATTERY_FULL: u8 = 0xC0;
 
@@ -32,13 +38,14 @@ pub struct Controls {
     pub left_stick: (f32, f32),
     pub right_stick: (f32, f32),
     pub touch: Option<(u16, u16)>,
+    pub motion: MotionReading,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GamepadSample(pub [u8; SAMPLE_SIZE]);
 
 impl GamepadSample {
-    /// A still GamePad with these controls. The pressed and released words
+    /// A GamePad with these controls. The pressed and released words
     /// stay empty for the read call to fill.
     pub fn new(controls: &Controls) -> Self {
         let mut sample = Self::default();
@@ -47,8 +54,7 @@ impl GamepadSample {
             (LEFT_STICK, controls.left_stick),
             (RIGHT_STICK, controls.right_stick),
         ] {
-            sample.put(at, &x.to_be_bytes());
-            sample.put(at + 4, &y.to_be_bytes());
+            sample.put_floats(at, &[x, y]);
         }
         for reading in 0..TOUCH_READINGS {
             let at = TOUCH + reading * TOUCH_SIZE;
@@ -60,13 +66,28 @@ impl GamepadSample {
                 sample.put(at + index * 2, &word.to_be_bytes());
             }
         }
-        let one = 1.0f32.to_be_bytes();
-        sample.put(ACCELEROMETER_VERTICAL, &one);
-        for axis in 0..3 {
-            sample.put(DIRECTION + axis * DIRECTION_ROW, &one);
-        }
+        sample.put_motion(&controls.motion);
         sample.0[BATTERY] = BATTERY_FULL;
         sample
+    }
+
+    fn put_motion(&mut self, motion: &MotionReading) {
+        let [x, y, z] = motion.acceleration;
+        self.put_floats(ACCELERATION, &motion.acceleration);
+        self.put_floats(ACCELERATION_SIZE, &[x.hypot(y).hypot(z)]);
+        self.put_floats(ACCELERATION_CHANGE, &[motion.acceleration_change]);
+        self.put_floats(ACCELERATION_UPRIGHT, &[x.hypot(y), -z]);
+        self.put_floats(TURNING, &motion.turning);
+        self.put_floats(TURNED, &motion.turned);
+        for (row, axis) in motion.direction.iter().enumerate() {
+            self.put_floats(DIRECTION + row * DIRECTION_ROW, axis);
+        }
+    }
+
+    fn put_floats(&mut self, at: usize, values: &[f32]) {
+        for (index, value) in values.iter().enumerate() {
+            self.put(at + index * 4, &value.to_be_bytes());
+        }
     }
 
     pub fn left_stick(&self) -> (f32, f32) {
@@ -118,6 +139,7 @@ mod tests {
             left_stick: (1.0, -0.5),
             right_stick: (0.25, 0.0),
             touch: Some((100, 200)),
+            ..Controls::default()
         });
         assert_eq!(sample.0[0x0C..0x10], 1.0f32.to_be_bytes());
         assert_eq!(sample.0[0x10..0x14], (-0.5f32).to_be_bytes());
@@ -128,6 +150,33 @@ mod tests {
         let untouched = GamepadSample::new(&Controls::default());
         assert_eq!(untouched.touch(), None);
         assert_eq!(untouched.0[0x58..0x5A], [0, 3]);
+    }
+
+    #[test]
+    fn places_motion_where_the_console_does() {
+        let sample = GamepadSample::new(&Controls {
+            motion: MotionReading {
+                acceleration: [0.0, 0.0, -1.0],
+                acceleration_change: 0.5,
+                turning: [1.0, 2.0, 3.0],
+                turned: [4.0, 5.0, 6.0],
+                direction: [[7.0, 8.0, 9.0], [10.0, 11.0, 12.0], [13.0, 14.0, 15.0]],
+            },
+            ..Controls::default()
+        });
+        let float = |at: usize| f32::from_be_bytes(sample.0[at..at + 4].try_into().unwrap());
+        let motion: Vec<f32> = (0x1C..0x50).step_by(4).map(float).collect();
+        assert_eq!(
+            motion,
+            [
+                0.0, 0.0, -1.0, 1.0, 0.5, 0.0, 1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0
+            ]
+        );
+        let direction: Vec<f32> = (0x6C..0x90).step_by(4).map(float).collect();
+        assert_eq!(
+            direction,
+            [7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+        );
     }
 
     #[test]

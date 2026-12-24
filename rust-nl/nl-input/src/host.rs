@@ -2,6 +2,7 @@
 
 use crate::buttons::gamepad::*;
 use crate::gamepad::{Controls, GamepadSample};
+use crate::motion::Motion;
 
 /// What a key or a pad button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +107,7 @@ pub struct HostInput {
     /// top left corner.
     touch: Option<(f32, f32)>,
     unread_touch: Option<(f32, f32)>,
+    pub motion: Motion,
 }
 
 impl HostInput {
@@ -126,6 +128,7 @@ impl HostInput {
     pub fn pad_removed(&mut self) {
         self.pad = Held::default();
         self.axes = Default::default();
+        self.motion.pad_removed();
     }
 
     /// A press outside the picture touches nothing.
@@ -151,6 +154,7 @@ impl HostInput {
     pub fn release_all(&mut self) {
         self.keys.down.clear();
         self.touch = None;
+        self.motion.drag_end();
     }
 
     /// The GamePad as the next read finds it.
@@ -190,6 +194,7 @@ impl HostInput {
             left_stick: left,
             right_stick: right,
             touch: touch.map(panel_point),
+            motion: self.motion.read(),
         })
     }
 }

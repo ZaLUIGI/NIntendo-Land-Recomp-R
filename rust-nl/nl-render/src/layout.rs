@@ -253,9 +253,10 @@ fn pipeline_structs(t: &mut Vec<u32>) {
 fn host_structs(t: &mut Vec<u32>) {
     offsets!(t, KeyboardEvent, scancode, down);
     offsets!(t, MouseButtonEvent, button, down, x, y);
-    offsets!(t, MouseMotionEvent, x, y);
+    offsets!(t, MouseMotionEvent, x, y, xrel, yrel);
     offsets!(t, GamepadButtonEvent, button, down);
     offsets!(t, GamepadAxisEvent, axis, value);
+    offsets!(t, GamepadSensorEvent, sensor, data, sensor_timestamp);
     fields!(t, AudioSpec, format, channels, freq);
     t.extend([INIT_AUDIO, INIT_GAMEPAD, EVENT_WINDOW_FOCUS_LOST]);
     t.extend([EVENT_KEY_DOWN, EVENT_KEY_UP, EVENT_MOUSE_MOTION]);
@@ -265,8 +266,11 @@ fn host_structs(t: &mut Vec<u32>) {
         EVENT_GAMEPAD_BUTTON_UP,
         EVENT_GAMEPAD_ADDED,
         EVENT_GAMEPAD_REMOVED,
+        EVENT_GAMEPAD_SENSOR_UPDATE,
     ]);
-    t.extend([u32::from(MOUSE_BUTTON_LEFT), AUDIO_S16, DEFAULT_PLAYBACK]);
+    t.extend([MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT].map(u32::from));
+    t.extend([SENSOR_ACCELEROMETER as u32, SENSOR_GYROSCOPE as u32]);
+    t.extend([AUDIO_S16, DEFAULT_PLAYBACK]);
 }
 
 fn values(t: &mut Vec<u32>) {

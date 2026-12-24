@@ -25,7 +25,11 @@ pub const EVENT_GAMEPAD_BUTTON_DOWN: u32 = 0x651;
 pub const EVENT_GAMEPAD_BUTTON_UP: u32 = 0x652;
 pub const EVENT_GAMEPAD_ADDED: u32 = 0x653;
 pub const EVENT_GAMEPAD_REMOVED: u32 = 0x654;
+pub const EVENT_GAMEPAD_SENSOR_UPDATE: u32 = 0x659;
 pub const MOUSE_BUTTON_LEFT: u8 = 1;
+pub const MOUSE_BUTTON_RIGHT: u8 = 3;
+pub const SENSOR_ACCELEROMETER: i32 = 1;
+pub const SENSOR_GYROSCOPE: i32 = 2;
 pub const AUDIO_S16: u32 = 0x8010;
 pub const DEFAULT_PLAYBACK: u32 = 0xFFFF_FFFF;
 
@@ -75,6 +79,8 @@ pub struct MouseMotionEvent {
     pub state: u32,
     pub x: f32,
     pub y: f32,
+    pub xrel: f32,
+    pub yrel: f32,
 }
 
 #[repr(C)]
@@ -92,6 +98,15 @@ pub struct GamepadAxisEvent {
     pub axis: u8,
     pub padding: [u8; 3],
     pub value: i16,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GamepadSensorEvent {
+    pub head: EventHead,
+    pub sensor: i32,
+    pub data: [f32; 3],
+    pub sensor_timestamp: u64,
 }
 
 #[repr(C)]
@@ -511,6 +526,7 @@ unsafe extern "C" {
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
     pub fn SDL_GetGamepadID(gamepad: Handle) -> u32;
     pub fn SDL_CloseGamepad(gamepad: Handle);
+    pub fn SDL_SetGamepadSensorEnabled(gamepad: Handle, sensor: i32, enabled: bool) -> bool;
     pub fn SDL_OpenAudioDeviceStream(
         device: u32,
         spec: *const AudioSpec,

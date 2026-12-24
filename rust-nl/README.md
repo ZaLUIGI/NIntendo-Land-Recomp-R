@@ -37,8 +37,13 @@ named by their place on a US keyboard:
 | home | escape |
 
 On a gamepad the buttons keep their places, so the bottom face button is B and
-the right one A, and the analog triggers are ZL and ZR. Motion is not
-simulated: the sample always reads as a GamePad lying still.
+the right one A, and the analog triggers are ZL and ZR.
+
+`Motion` works out how the GamePad is held. With nothing moving it, it lies flat
+with its screen up. Holding the right mouse button and dragging up stands it
+upright, about 300 pixels for a right angle, and dragging sideways turns it.
+Letting go puts it back down. A gamepad with a gyroscope and an accelerometer
+moves the GamePad with it.
 
 It also holds one reading of a Wii Remote (0xF0 bytes) and
 `remote_from_gamepad`, which turns a GamePad sample into what a remote held

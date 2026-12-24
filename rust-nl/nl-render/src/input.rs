@@ -76,6 +76,7 @@ impl Input {
             }
             sdl::EVENT_MOUSE_MOTION => {
                 let motion: sdl::MouseMotionEvent = event.read();
+                self.host.motion.drag(motion.xrel, motion.yrel);
                 if let Some((x, y)) = screen.point(head.id, motion.x, motion.y) {
                     self.host.touch_move(x, y);
                 }
@@ -86,6 +87,14 @@ impl Input {
     }
 
     fn click(&mut self, click: &sdl::MouseButtonEvent, screen: TouchScreen) {
+        if click.button == sdl::MOUSE_BUTTON_RIGHT {
+            if click.down {
+                self.host.motion.drag_start();
+            } else {
+                self.host.motion.drag_end();
+            }
+            return;
+        }
         if click.button != sdl::MOUSE_BUTTON_LEFT {
             return;
         }
@@ -102,6 +111,10 @@ impl Input {
         match head.kind {
             sdl::EVENT_GAMEPAD_ADDED if self.pad.is_null() => {
                 self.pad = unsafe { sdl::SDL_OpenGamepad(head.id) };
+                // A pad without them just refuses.
+                for sensor in [sdl::SENSOR_ACCELEROMETER, sdl::SENSOR_GYROSCOPE] {
+                    unsafe { sdl::SDL_SetGamepadSensorEnabled(self.pad, sensor, true) };
+                }
             }
             sdl::EVENT_GAMEPAD_REMOVED if ours => {
                 self.release();
@@ -114,6 +127,17 @@ impl Input {
             sdl::EVENT_GAMEPAD_AXIS_MOTION if ours => {
                 let axis: sdl::GamepadAxisEvent = event.read();
                 self.host.pad_axis(axis.axis, axis.value);
+            }
+            sdl::EVENT_GAMEPAD_SENSOR_UPDATE if ours => {
+                let reading: sdl::GamepadSensorEvent = event.read();
+                let motion = &mut self.host.motion;
+                match reading.sensor {
+                    sdl::SENSOR_ACCELEROMETER => motion.pad_acceleration(reading.data),
+                    sdl::SENSOR_GYROSCOPE => {
+                        motion.pad_turning(reading.data, reading.sensor_timestamp);
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
