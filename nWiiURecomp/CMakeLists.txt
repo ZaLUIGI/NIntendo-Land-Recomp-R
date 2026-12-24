@@ -1,5 +1,4 @@
 add_library(nwiiu_recomp STATIC
-    src/native_generator.cpp
     src/project_generator.cpp
     src/recompile_cli.cpp
     src/runner_cli.cpp
@@ -15,6 +14,9 @@ add_library(nwiiu_recomp STATIC
 set_target_properties(nwiiu_recomp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_recomp PUBLIC include)
 find_package(Threads REQUIRED)
+target_include_directories(nwiiu_recomp PRIVATE
+    "${PROJECT_SOURCE_DIR}/rust-nl/nl-guest/include"
+    "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/include")
 target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime Threads::Threads)
 target_compile_options(nwiiu_recomp PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
@@ -29,14 +31,19 @@ target_link_libraries(nwiiu-recompile PRIVATE nwiiu_recomp)
 target_compile_options(nwiiu-recompile PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
-add_executable(native_test tests/native_test.cpp tests/generated/native_fixture.cpp)
-target_link_libraries(native_test PRIVATE nwiiu_recomp)
-target_include_directories(native_test PRIVATE ../nWiiUAnalyzer/tests)
-target_compile_definitions(native_test PRIVATE
-    NWIIU_NATIVE_FIXTURE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/tests/generated/native_fixture.cpp")
-target_compile_options(native_test PRIVATE
+set(instructions_fixture
+    "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/fixtures/instructions.rs")
+nwiiu_add_recompiled_code(recompiled_instructions "${instructions_fixture}")
+add_executable(recompiled_code_test tests/recompiled_code_test.cpp
+    $<TARGET_PROPERTY:recompiled_instructions,RECOMPILED_OBJECTS>)
+add_dependencies(recompiled_code_test recompiled_instructions)
+target_link_libraries(recompiled_code_test PRIVATE nwiiu_recomp)
+target_include_directories(recompiled_code_test PRIVATE ../nWiiUAnalyzer/tests)
+target_compile_definitions(recompiled_code_test PRIVATE
+    NWIIU_INSTRUCTIONS_FIXTURE="${instructions_fixture}")
+target_compile_options(recompiled_code_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-add_test(NAME native_test COMMAND native_test)
+add_test(NAME recompiled_code_test COMMAND recompiled_code_test)
 
 add_executable(runner_cli_test tests/runner_cli_test.cpp)
 target_link_libraries(runner_cli_test PRIVATE nwiiu_recomp)

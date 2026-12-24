@@ -17,6 +17,8 @@ nl-guest = { path = "../nl-guest" }
 nl-kernel = { path = "../nl-kernel" }
 nl-mii = { path = "../nl-mii" }
 nl-net = { path = "../nl-net" }
+nl-ppc = { path = "../nl-ppc" }
+nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }
 nl-system = { path = "../nl-system" }
 

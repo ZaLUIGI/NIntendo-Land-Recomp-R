@@ -87,6 +87,20 @@ thread, and the main thread never leaves core 1. The runtime's `Machine` keeps
 the threads and calls it through `nl-kernel/include/nl_kernel.h`, so every
 build of the runtime links this workspace.
 
+`nl-ppc` is what recompiled game code is made of: the state of a processor core,
+the game's memory, and one function for each instruction. The functions are
+inlined into the code that calls them. It has no dependencies, because every
+file of game code is compiled against it. It also keeps the list of
+instructions that a host changed after loading the title, whose blocks do not
+run.
+
+`nl-recompiler` writes that code. It turns the blocks that the analyzer found
+into Rust files: a function for each block, one call for each instruction, and a
+dispatcher that runs block after block until it meets an address in another
+file. `fixtures/instructions.rs` has every instruction once. Its unit test
+writes that file again when the output changes, and the runtime's
+`recompiled_code_test` compares each instruction with the interpreter.
+
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the
 windows' events, and plays the TV's sound, resampled to 48 kHz stereo. The
@@ -97,8 +111,10 @@ anything that draws needs an `SDL3.dll` built with Vulkan (vcpkg's `sdl3[vulkan]
 
 ## Building
 
-The runtime's CMake runs `cargo build --release --package nl-ffi` and links
-`target/release/nl_core`. It needs `cargo` on the PATH. `NWIIU_NL_CORE` adds the
+The runtime's CMake runs `cargo build --release` for `nl-ffi` and `nl-ppc` and
+links `target/release/nl_core`. It calls `rustc` itself for each file of game
+code, so a change in `nl-ppc` compiles the whole game again. It needs `cargo`
+and `rustc` on the PATH. `NWIIU_NL_CORE` adds the
 game's hooks and the renderer; `tools/build-port.ps1` turns it on for a profile
 with `rust_core = true`.
 

@@ -1,0 +1,8 @@
+language = "C"
+cpp_compat = true
+pragma_once = true
+header = "/* Written by cbindgen from nl-ppc/src; change the Rust and rebuild. */"
+
+[export]
+exclude = ["Access", "Cpu", "Memory", "nl_ppc_fault"]
+

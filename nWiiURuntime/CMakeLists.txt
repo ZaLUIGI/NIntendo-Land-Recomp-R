@@ -27,7 +27,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/cafe_report.cpp
                                   src/cafe_zlib.cpp
                                   src/machine.cpp src/native_hooks.cpp
-                                  src/patch_guard.cpp)
+                                  src/rust_blocks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
 target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer OpenSSL::Crypto
@@ -39,11 +39,12 @@ find_program(CARGO cargo REQUIRED)
 set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
 set(nl_core_library
     "${nl_workspace}/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}nl_core${CMAKE_STATIC_LIBRARY_SUFFIX}")
+set(nl_ppc_library "${nl_workspace}/target/release/libnl_ppc.rlib")
 # Cargo decides what is stale, so this runs on every build.
 add_custom_target(nl_core_build
-    COMMAND "${CARGO}" build --release --package nl-ffi
+    COMMAND "${CARGO}" build --release --package nl-ffi --package nl-ppc
     WORKING_DIRECTORY "${nl_workspace}"
-    BYPRODUCTS "${nl_core_library}"
+    BYPRODUCTS "${nl_core_library}" "${nl_ppc_library}"
     COMMENT "Building the Nintendo Land core")
 add_dependencies(nwiiu_runtime nl_core_build)
 target_include_directories(nwiiu_runtime PRIVATE
@@ -51,7 +52,40 @@ target_include_directories(nwiiu_runtime PRIVATE
     "${nl_workspace}/nl-guest/include"
     "${nl_workspace}/nl-kernel/include"
     "${nl_workspace}/nl-system/include")
+target_include_directories(nwiiu_runtime PUBLIC "${nl_workspace}/nl-ppc/include")
 target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
+
+# The rustup shim would look the toolchain up again for every file.
+execute_process(COMMAND rustc --print sysroot
+    WORKING_DIRECTORY "${nl_workspace}"
+    OUTPUT_VARIABLE nl_rust_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+file(TO_CMAKE_PATH "${nl_rust_sysroot}/bin/rustc${CMAKE_EXECUTABLE_SUFFIX}" nl_rustc)
+set(NWIIU_RUSTC "${nl_rustc}" CACHE INTERNAL "Compiler for recompiled code")
+set(NWIIU_PPC_LIBRARY "${nl_ppc_library}" CACHE INTERNAL "Instructions for recompiled code")
+
+# Compiles files of recompiled code and gives their objects to `target`. The
+# functions they share come with the runtime.
+function(nwiiu_add_recompiled_code target)
+    set(objects)
+    foreach(source IN LISTS ARGN)
+        get_filename_component(name "${source}" NAME_WE)
+        set(object "${CMAKE_CURRENT_BINARY_DIR}/${target}.dir/${name}${CMAKE_CXX_OUTPUT_EXTENSION}")
+        add_custom_command(OUTPUT "${object}"
+            COMMAND "${NWIIU_RUSTC}" --edition 2024 --crate-type lib
+                --crate-name "${name}" --emit "obj=${object}"
+                -C opt-level=3 -C codegen-units=1
+                --extern "nl_ppc=${NWIIU_PPC_LIBRARY}" "${source}"
+            DEPENDS "${source}" "${NWIIU_PPC_LIBRARY}"
+            COMMENT "Building recompiled code ${name}"
+            VERBATIM)
+        list(APPEND objects "${object}")
+    endforeach()
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${target}.dir")
+    add_custom_target(${target} DEPENDS ${objects})
+    add_dependencies(${target} nl_core_build)
+    set_target_properties(${target} PROPERTIES RECOMPILED_OBJECTS "${objects}")
+endfunction()
 # What Rust's standard library needs from the system.
 if(WIN32)
     target_link_libraries(nwiiu_runtime PUBLIC
@@ -84,11 +118,6 @@ add_executable(memory_test tests/memory_test.cpp)
 target_link_libraries(memory_test PRIVATE nwiiu_runtime)
 target_include_directories(memory_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME memory_test COMMAND memory_test)
-
-add_executable(patch_guard_test tests/patch_guard_test.cpp)
-target_link_libraries(patch_guard_test PRIVATE nwiiu_runtime)
-target_include_directories(patch_guard_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME patch_guard_test COMMAND patch_guard_test)
 
 add_executable(paired_single_test tests/paired_single_test.cpp)
 target_link_libraries(paired_single_test PRIVATE nwiiu_runtime)

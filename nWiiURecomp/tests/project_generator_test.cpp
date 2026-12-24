@@ -120,7 +120,7 @@ void test_deterministic_project() {
         generate_native_project(image, analysis, second, profile());
 
     const std::vector<std::filesystem::path> expected_files{
-        "block_0000.cpp", "registry.cpp", "main.cpp", "module.cpp",
+        "block_0000.rs", "registry.cpp", "main.cpp", "module.cpp",
         "program.cmake"};
     test::require(first_summary.block_count == 3, "summary block count");
     test::require(first_summary.instruction_count == 4,
@@ -136,47 +136,28 @@ void test_deterministic_project() {
                       "generated files are byte-identical");
     }
 
-    const auto shard = read_file(first / "block_0000.cpp");
-    require_contains(shard, "recomp_02000000", "stable first symbol");
+    const auto shard = read_file(first / "block_0000.rs");
+    require_contains(shard, "fn block_02000000(", "stable first symbol");
     require_contains(shard, "0x02000000: 0x60000000",
                      "big-endian fallthrough extraction");
-    require_contains(shard, "recomp_02000004", "stable second symbol");
+    require_contains(shard, "fn block_02000004(", "stable second symbol");
     require_contains(shard, "0x02000004: 0x4E800020",
                      "big-endian blr extraction");
     require_contains(shard, "0x0200000C: 0x3D80C001",
                      "ADDR16_HA relocation reaches native instruction");
     require_contains(shard, "0x02000010: 0x818CA908",
                      "ADDR16_LO relocation reaches native instruction");
-    require_contains(shard, "switch (cpu.pc)",
-                     "shard dispatches local blocks without executor lookup");
-    require_contains(shard, "cpu.native_executor->is_patched(cpu.pc)",
-                     "shard yields to runtime patches between blocks");
     require_contains(shard,
-                     "memory.read32(0x0200000C, 0x0200000C) != 0x3D80C001",
-                     "external host verifies a relocated word before running "
-                     "the block that contains it");
+                     "0x02000000 if cpu.may_run(memory, 0x02000000, 1, "
+                     "&[(0x02000000, 0x60000000)])",
+                     "external host defers blocks modified after recompilation");
     require_contains(shard,
-                     "memory.read32(0x02000010, 0x02000010) != 0x818CA908",
-                     "every relocated word is verified, not just the first "
-                     "instruction");
-    require_contains(shard, "nwii::runtime::range_has_patch(0x02000000, 1)",
-                     "every block refuses to run if the host patched any word "
-                     "inside it, which a first-instruction check cannot see");
-    require_contains(
-        shard,
-        "memory.read32(0x02000000, 0x02000000) != 0x60000000",
-        "external host defers blocks modified after recompilation");
-
-    require_contains(
-        shard,
-        "executor.register_native(0x02000000, 1, "
-        "&dispatch_recompiled_blocks_0000);",
-        "first block registers the shard dispatcher");
-    require_contains(
-        shard,
-        "executor.register_native(0x02000004, 1, "
-        "&dispatch_recompiled_blocks_0000);",
-        "second block registers the shard dispatcher");
+                     "0x0200000C if cpu.may_run(memory, 0x0200000C, 2, "
+                     "&[(0x0200000C, 0x3D80C001), (0x02000010, 0x818CA908)])",
+                     "external host verifies every relocated word before "
+                     "running the block that contains it");
+    require_contains(shard, "(0x02000000, 1),", "first block is registered");
+    require_contains(shard, "(0x02000004, 1),", "second block is registered");
 
     const auto registry = read_file(first / "registry.cpp");
     require_contains(registry, "register_recompiled_blocks_0000(executor);",
@@ -244,7 +225,9 @@ void test_deterministic_project() {
     const auto cmake = read_file(first / "program.cmake");
     require_contains(cmake, "add_executable(wwhd-native",
                      "cmake defines the generated build-hook target");
-    require_contains(cmake, "${CMAKE_CURRENT_LIST_DIR}/block_0000.cpp",
+    require_contains(cmake, "nwiiu_add_recompiled_code(wwhd-code\n",
+                     "cmake compiles the recompiled code");
+    require_contains(cmake, "${CMAKE_CURRENT_LIST_DIR}/block_0000.rs",
                      "cmake locates shard beside fragment");
     require_contains(cmake, "${CMAKE_CURRENT_LIST_DIR}/registry.cpp",
                      "cmake locates registry beside fragment");
@@ -311,13 +294,12 @@ void test_profile_names_and_gates_reach_the_generated_project() {
     const auto registry = read_file(root / "registry.cpp");
     require_contains(registry, "{0x02000000, \"Yaz0Decode\"},",
                      "the module carries the profile's hooks");
-    const auto shard = read_file(root / "block_0000.cpp");
+    const auto shard = read_file(root / "block_0000.rs");
     require_contains(shard,
-                     "hook_at_02000000 = recompiled_hook(0x02000000);",
+                     "Hook::new(0x02000000, || Hook::find(0x02000000));",
                      "a hooked block looks its hook up once");
     require_contains(shard,
-                     "hook_at_02000000(cpu, memory);\n"
-                     "                if (cpu.pc != 0x02000000) {",
+                     "if !HOOK_02000000.run(cpu, memory) {",
                      "the hook runs before its block and may leave it");
     require_contains(module,
                      "return recompiled_hooks_resolved() ? &kModule : nullptr;",
@@ -347,7 +329,7 @@ void test_hooks_must_name_a_routine_and_start_a_block() {
 
     config.hle_hooks = {{kTextAddress + 0x1000, "Yaz0Decode"}};
     generate_native_project(image, analysis, root, config);
-    test::require(read_file(root / "block_0000.cpp").find("hook_at_") ==
+    test::require(read_file(root / "block_0000.rs").find("HOOK_") ==
                       std::string::npos,
                   "a hook outside the code is left out");
     std::filesystem::remove_all(root);
@@ -366,12 +348,14 @@ void test_branch_override_is_sliced_into_own_block() {
                         "nwiiu_project_generator_override_test";
     std::filesystem::remove_all(output);
     generate_native_project(image, analysis, output, profile());
-    const auto shard = read_file(output / "block_0000.cpp");
+    const auto shard = read_file(output / "block_0000.rs");
     require_contains(
         shard,
-        "relocated_branch_target(memory, 0x02000000, 0x48000000, "
+        "relocated_target(memory, 0x02000000, 0x48000000, "
         "0x03000000)",
         "branch relocation override reaches its block");
+    require_contains(shard, "may_run(memory, 0x02000000, 1, &[])",
+                     "a block that starts with a moved branch checks nothing");
     require_contains(shard, "0x02000004: 0x60000000",
                      "unrelated block translated without override");
     std::filesystem::remove_all(output);

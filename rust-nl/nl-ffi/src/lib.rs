@@ -17,6 +17,8 @@ pub use guest::NlGuest;
 use nl_files as _;
 use nl_guest as _;
 use nl_kernel as _;
+use nl_ppc as _;
+use nl_recompiler as _;
 use nl_render as _;
 use nl_system as _;
 

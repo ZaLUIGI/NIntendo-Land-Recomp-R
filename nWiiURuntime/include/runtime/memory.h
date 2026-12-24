@@ -148,6 +148,8 @@ public:
     void patch32(uint32_t address, uint32_t value);
 
 private:
+    friend struct RustLayout;
+
     static constexpr uint32_t kPageSize = 0x1000;
 
     struct Mapping {
@@ -176,8 +178,9 @@ private:
     void write32_slow(uint32_t address, uint32_t value, uint32_t pc);
     void write64_slow(uint32_t address, uint64_t value, uint32_t pc);
 
-    GuestMemoryCallbacks callbacks_{};
+    // Recompiled code expects this field first.
     const uint8_t* flat_base_{};
+    GuestMemoryCallbacks callbacks_{};
     std::unique_ptr<FlatGuestSpace> flat_space_;
     std::vector<Mapping> mappings_;
     std::unordered_map<uint32_t, Page> pages_;

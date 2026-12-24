@@ -1,7 +1,7 @@
 #include "nwiiu/recomp/project_generator.h"
 
 #include "nwiiu/analyzer/analysis.h"
-#include "nwiiu/recomp/native_generator.h"
+#include "nl_recompiler.h"
 #include "runtime/execution_image.h"
 #include "runtime/native_hooks.h"
 
@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <memory>
 #include <set>
 #include <span>
 #include <sstream>
@@ -72,15 +73,12 @@ uint64_t title_id_value(std::string_view text) {
 
 struct TranslatedBlock {
     analyzer::BasicBlock block;
-    std::string symbol;
-    uint32_t first_instruction;
-    bool external_safe;
-    bool external_check;
-    // Instruction words inside this block that the loader relocates, paired
-    // with the value the generated code was built from. An external host has
-    // to agree on these before the block may run.
-    std::vector<std::pair<uint32_t, uint32_t>> relocated_words;
-    std::string source;
+    std::vector<uint32_t> instructions;
+    // Branches that a loader may move, with their targets in this image.
+    std::vector<NlCodeWord> moved_branches;
+    // Instructions that an external host has to agree on before the block may
+    // run.
+    std::vector<NlCodeWord> checked_words;
 };
 
 std::string hex32(uint32_t value) {
@@ -90,24 +88,10 @@ std::string hex32(uint32_t value) {
     return output.str();
 }
 
-std::string hook_name(uint32_t address) {
-    std::ostringstream output;
-    output << "hook_at_" << std::uppercase << std::hex << std::setw(8)
-           << std::setfill('0') << address;
-    return output.str();
-}
-
-std::string symbol_name(uint32_t address) {
-    std::ostringstream output;
-    output << "recomp_" << std::uppercase << std::hex << std::setw(8)
-           << std::setfill('0') << address;
-    return output.str();
-}
-
 std::string shard_name(size_t index) {
     std::ostringstream output;
     output << "block_" << std::setw(4) << std::setfill('0') << index
-           << ".cpp";
+           << ".rs";
     return output.str();
 }
 
@@ -179,15 +163,68 @@ std::vector<uint32_t> extract_instructions(
     return instructions;
 }
 
-std::map<uint32_t, uint32_t> block_overrides(
+std::vector<NlCodeWord> moved_branches(
     const std::map<uint32_t, uint32_t>& overrides,
     const analyzer::BasicBlock& block) {
-    std::map<uint32_t, uint32_t> result;
+    std::vector<NlCodeWord> result;
     for (auto entry = overrides.lower_bound(block.start);
          entry != overrides.end() && entry->first < block.end; ++entry) {
-        result.insert(*entry);
+        result.push_back({entry->first, entry->second});
     }
     return result;
+}
+
+// The execution image already applied the loader's relocations, so the
+// recompiled code is right as long as the host loaded the same image. A block
+// with relocated words checks those, any other its first instruction.
+std::vector<NlCodeWord> checked_words(
+    const std::set<uint32_t>& relocations,
+    const nwii::runtime::GuestMemory& memory,
+    const analyzer::BasicBlock& block,
+    std::span<const NlCodeWord> moved_branches) {
+    std::vector<NlCodeWord> result;
+    for (auto entry = relocations.lower_bound(block.start);
+         entry != relocations.end() && *entry < block.end; ++entry) {
+        const uint32_t address = *entry & ~uint32_t{3};
+        if (result.empty() || result.back().address != address) {
+            result.push_back({address, memory.fetch32(address)});
+        }
+    }
+    const bool starts_with_moved_branch =
+        !moved_branches.empty() &&
+        moved_branches.front().address == block.start;
+    if (result.empty() && !starts_with_moved_branch) {
+        result.push_back({block.start, memory.fetch32(block.start)});
+    }
+    return result;
+}
+
+struct ShardText {
+    bool failed;
+    std::string text;
+};
+
+ShardText shard_text(size_t index, std::span<const TranslatedBlock> blocks,
+                     const std::map<uint32_t, std::string>& hooks) {
+    std::vector<NlBlock> list;
+    list.reserve(blocks.size());
+    for (const auto& block : blocks) {
+        list.push_back({
+            .instructions = block.instructions.data(),
+            .instruction_count = block.instructions.size(),
+            .moved_branches = block.moved_branches.data(),
+            .moved_branch_count = block.moved_branches.size(),
+            .checked_words = block.checked_words.data(),
+            .checked_word_count = block.checked_words.size(),
+            .start = block.block.start,
+            .hooked = hooks.contains(block.block.start),
+        });
+    }
+    const std::unique_ptr<NlShard, decltype(&nl_shard_free)> shard(
+        nl_shard_new(index, list.data(), list.size()), &nl_shard_free);
+    const NlText text = nl_shard_text(shard.get());
+    return {nl_shard_failed(shard.get()),
+            {reinterpret_cast<const char*>(text.bytes), text.length}};
 }
 
 // A hook is called on the way into a block, so it must sit on the first
@@ -237,7 +274,7 @@ std::string registry_source(std::span<const TranslatedBlock> blocks,
         output << "extern \"C\" void " << dispatch_name(shard)
                << "(nwii::runtime::CPUContext&, "
                   "nwii::runtime::GuestMemory&);\n";
-        output << "void " << registration_name(shard)
+        output << "extern \"C\" void " << registration_name(shard)
                << "(nwii::runtime::Executor& executor);\n";
     }
     output << "\nnamespace {\n"
@@ -310,7 +347,8 @@ std::string registry_source(std::span<const TranslatedBlock> blocks,
               "!= nullptr;\n"
               "        });\n"
               "}\n\n"
-              "nwii::runtime::NativeThunk recompiled_hook(uint32_t address) {\n"
+              "extern \"C\" nwii::runtime::NativeThunk nl_recompiled_hook("
+              "uint32_t address) {\n"
               "    // The host's differential check replays each block on its\n"
               "    // interpreter, which knows nothing of hooks.\n"
               "    if (std::getenv(\"NWIIU_DIFF\") != nullptr) {\n"
@@ -481,7 +519,7 @@ std::string module_source(const analyzer::GameConfig& config) {
 #include "runtime/cpu_context.h"
 #include "runtime/executor.h"
 #include "runtime/memory.h"
-#include "runtime/patch_guard.h"
+#include "nl_ppc.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -558,8 +596,7 @@ uint32_t run(nwiiu_static_cpu_state* cpu,
                 static_cast<const uint8_t*>(memory->flat_base),
                 memory->flat_size,
             });
-        nwii::runtime::set_patched_addresses(memory->patched_addresses,
-                                             memory->patched_count);
+        nl_ppc_set_patches(memory->patched_addresses, memory->patched_count);
         // Chain blocks inside the module. Returning after each one made the
         // host marshal the whole CPU state four times per block, twice on its
         // side and twice here, for an average of about thirty guest
@@ -613,16 +650,21 @@ extern "C" const nwiiu_static_module* nwiiu_static_module_v1() {
 }
 
 std::string program_cmake_source(size_t shard_count, const std::string& prefix) {
+    const std::string code = prefix + "-code";
+    const std::string code_objects =
+        "    $<TARGET_PROPERTY:" + code + ",RECOMPILED_OBJECTS>\n";
     const std::string objects = prefix + "-recompiled";
     const std::string native = prefix + "-native";
     const std::string module = prefix + "-module";
     std::ostringstream output;
-    output << "add_library(" << objects << " OBJECT\n"
-           << "    ${CMAKE_CURRENT_LIST_DIR}/registry.cpp\n";
+    output << "nwiiu_add_recompiled_code(" << code << "\n";
     for (size_t index = 0; index < shard_count; ++index) {
         output << "    ${CMAKE_CURRENT_LIST_DIR}/" << shard_name(index) << '\n';
     }
     output << ")\n"
+           << "add_library(" << objects << " OBJECT\n"
+           << "    ${CMAKE_CURRENT_LIST_DIR}/registry.cpp\n"
+           << ")\n"
            << "set_target_properties(" << objects
            << " PROPERTIES POSITION_INDEPENDENT_CODE ON)\n"
            << "target_link_libraries(" << objects
@@ -630,14 +672,16 @@ std::string program_cmake_source(size_t shard_count, const std::string& prefix) 
            << "add_executable(" << native << "\n"
            << "    ${CMAKE_CURRENT_LIST_DIR}/main.cpp\n"
            << "    $<TARGET_OBJECTS:" << objects << ">\n"
-           << ")\n"
+           << code_objects << ")\n"
+           << "add_dependencies(" << native << ' ' << code << ")\n"
            << "find_package(SDL3 3.2 REQUIRED CONFIG)\n"
            << "target_link_libraries(" << native
            << " PRIVATE nwiiu_recomp SDL3::SDL3)\n"
            << "add_library(" << module << " SHARED\n"
            << "    ${CMAKE_CURRENT_LIST_DIR}/module.cpp\n"
            << "    $<TARGET_OBJECTS:" << objects << ">\n"
-           << ")\n"
+           << code_objects << ")\n"
+           << "add_dependencies(" << module << ' ' << code << ")\n"
            << "set_target_properties(" << module << " PROPERTIES OUTPUT_NAME "
            << module << ")\n"
            << "target_link_libraries(" << module
@@ -704,62 +748,27 @@ ProjectSummary generate_native_project(
     const auto blocks = ordered_blocks(analysis);
     std::vector<TranslatedBlock> translated;
     translated.reserve(blocks.size());
-    std::vector<std::pair<uint32_t, std::string>> diagnostics;
+    std::string diagnostics;
     uint64_t instruction_count = 0;
-    std::set<uint32_t> external_unsafe_relocations;
+    std::set<uint32_t> relocations;
     for (const auto& relocation : image.relocations) {
         if (relocation.type != analyzer::kRppcRel24) {
-            external_unsafe_relocations.insert(relocation.source_address);
+            relocations.insert(relocation.source_address);
         }
     }
 
     for (const auto& block : blocks) {
         try {
-            auto instructions =
-                extract_instructions(image, execution_image.memory, block);
-            auto overrides =
-                block_overrides(execution_image.branch_overrides, block);
-            const auto symbol = symbol_name(block.start);
-            const auto unsafe =
-                external_unsafe_relocations.lower_bound(block.start);
-            const bool external_safe =
-                unsafe == external_unsafe_relocations.end() ||
-                *unsafe >= block.end;
-            // The execution image already applied these relocations, so the
-            // generated code is correct as long as the host's loaded image
-            // matches. Verify the exact words instead of refusing the block.
-            std::vector<std::pair<uint32_t, uint32_t>> relocated_words;
-            for (auto it = external_unsafe_relocations.lower_bound(block.start);
-                 it != external_unsafe_relocations.end() && *it < block.end;
-                 ++it) {
-                const uint32_t word_address = *it & ~uint32_t{3};
-                if (!relocated_words.empty() &&
-                    relocated_words.back().first == word_address) {
-                    continue;
-                }
-                relocated_words.emplace_back(
-                    word_address,
-                    execution_image.memory.fetch32(word_address));
-            }
-            translated.push_back(
-                {block, symbol, instructions.front(), external_safe,
-                 external_safe && !overrides.contains(block.start),
-                 std::move(relocated_words),
-                 generate_native_block(symbol, block.start, instructions,
-                                       overrides)});
+            const auto& memory = execution_image.memory;
+            auto instructions = extract_instructions(image, memory, block);
+            auto moved = moved_branches(execution_image.branch_overrides, block);
+            auto checked = checked_words(relocations, memory, block, moved);
+            translated.push_back({block, std::move(instructions),
+                                  std::move(moved), std::move(checked)});
             instruction_count += block.instruction_count;
         } catch (const std::exception& error) {
-            diagnostics.emplace_back(block.start, error.what());
+            diagnostics += "  " + hex32(block.start) + ": " + error.what() + '\n';
         }
-    }
-
-    if (!diagnostics.empty()) {
-        std::ostringstream message;
-        message << "unsupported blocks:";
-        for (const auto& [address, reason] : diagnostics) {
-            message << "\n  " << hex32(address) << ": " << reason;
-        }
-        throw std::runtime_error(message.str());
     }
 
     const auto bound_hooks = hooks_on_block_starts(config.hle_hooks, translated);
@@ -769,115 +778,19 @@ ProjectSummary generate_native_project(
     std::vector<std::pair<std::filesystem::path, std::string>> files;
     files.reserve(shard_count + 4);
     for (size_t shard = 0; shard < shard_count; ++shard) {
-        std::string source;
         const size_t begin = shard * kBlocksPerShard;
-        const size_t end = std::min(begin + kBlocksPerShard, translated.size());
-        for (size_t index = begin; index < end; ++index) {
-            if (!source.empty()) {
-                source.push_back('\n');
-            }
-            source += translated[index].source;
+        const size_t count = std::min(kBlocksPerShard, translated.size() - begin);
+        auto [failed, text] =
+            shard_text(shard, std::span(translated).subspan(begin, count),
+                       bound_hooks);
+        if (failed) {
+            diagnostics += text;
+        } else {
+            files.emplace_back(shard_name(shard), std::move(text));
         }
-        std::string hook_declarations;
-        for (size_t index = begin; index < end; ++index) {
-            const uint32_t start = translated[index].block.start;
-            if (bound_hooks.contains(start)) {
-                hook_declarations +=
-                    "static const nwii::runtime::NativeThunk " +
-                    hook_name(start) + " = recompiled_hook(" + hex32(start) +
-                    ");\n";
-            }
-        }
-        if (!hook_declarations.empty()) {
-            hook_declarations.insert(
-                0, "nwii::runtime::NativeThunk recompiled_hook("
-                   "uint32_t address);\n");
-            hook_declarations.push_back('\n');
-        }
-        source.insert(0, "#include \"runtime/executor.h\"\n"
-                      "#include \"runtime/patch_guard.h\"\n\n" +
-                      hook_declarations);
-        const std::string dispatcher = dispatch_name(shard);
-        source += "\nextern \"C\" void " + dispatcher +
-                  "(nwii::runtime::CPUContext& cpu, "
-                  "nwii::runtime::GuestMemory& memory) {\n"
-                  "    while (cpu.instruction_count < "
-                  "cpu.native_instruction_endpoint) {\n"
-                  "        if (cpu.native_executor != nullptr &&\n"
-                  "            cpu.native_executor->is_patched(cpu.pc)) return;\n"
-                  "        switch (cpu.pc) {\n";
-        for (size_t index = begin; index < end; ++index) {
-            const auto& translated_block = translated[index];
-            source += "        case " +
-                      hex32(translated_block.block.start) + ":\n"
-                      "            if (nwii::runtime::range_has_patch(" +
-                      hex32(translated_block.block.start) + ", " +
-                      std::to_string(translated_block.block.instruction_count) +
-                      ")) return;\n";
-            if (!translated_block.external_safe) {
-                // These blocks hold loader-relocated words. The execution image
-                // already applied those relocations, so the baked code is
-                // correct as long as the host loaded the same image; verify each
-                // relocated word rather than refusing the block outright.
-                for (const auto& [word_address, expected] :
-                     translated_block.relocated_words) {
-                    source +=
-                        "            if (cpu.native_executor == nullptr &&\n"
-                        "                memory.read32(" +
-                        hex32(word_address) + ", " + hex32(word_address) +
-                        ") != " + hex32(expected) + ") return;\n";
-                }
-            }
-            if (translated_block.external_check) {
-                source +=
-                    "            // ponytail: one host read per block; add a "
-                    "code-patch generation callback if profiling warrants it.\n"
-                    "            if (cpu.native_executor == nullptr &&\n"
-                    "                memory.read32(" +
-                    hex32(translated_block.block.start) + ", " +
-                    hex32(translated_block.block.start) + ") != " +
-                    hex32(translated_block.first_instruction) + ") return;\n";
-            }
-            source +=
-                "            if (" +
-                std::to_string(translated_block.block.instruction_count) +
-                " > cpu.native_instruction_endpoint - "
-                "cpu.instruction_count) return;\n";
-            if (bound_hooks.contains(translated_block.block.start)) {
-                const std::string hook =
-                    hook_name(translated_block.block.start);
-                source +=
-                    "            if (" + hook + " != nullptr) {\n"
-                    "                " + hook + "(cpu, memory);\n"
-                    "                if (cpu.pc != " +
-                    hex32(translated_block.block.start) + ") {\n"
-                    "                    // The caller reads no progress as a "
-                    "refusal.\n"
-                    "                    ++cpu.instruction_count;\n"
-                    "                    break;\n"
-                    "                }\n"
-                    "            }\n";
-            }
-            source += "            " + translated_block.symbol +
-                      "(cpu, memory);\n"
-                      "            break;\n";
-        }
-        source += "        default:\n"
-                  "            return;\n"
-                  "        }\n"
-                  "    }\n"
-                  "}\n";
-
-        source += "\nvoid " + registration_name(shard) +
-                  "(nwii::runtime::Executor& executor) {\n";
-        for (size_t index = begin; index < end; ++index) {
-            source += "    executor.register_native(" +
-                      hex32(translated[index].block.start) + ", " +
-                      std::to_string(translated[index].block.instruction_count) +
-                      ", &" + dispatcher + ");\n";
-        }
-        source += "}\n";
-        files.emplace_back(shard_name(shard), std::move(source));
+    }
+    if (!diagnostics.empty()) {
+        throw std::runtime_error("unsupported blocks:\n" + diagnostics);
     }
     files.emplace_back("registry.cpp",
                        registry_source(translated, shard_count, bound_hooks));
