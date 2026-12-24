@@ -1,0 +1,30 @@
+# Nintendo Land, USA disc release, title version 0. The executable is
+# code/Lunch.rpx; the values below are what nwiiu-analyze prints for it.
+project_name = "Nintendo Land"
+target_prefix = "nintendoland"
+# The nl_* hooks below are answered by the Rust core in rust-nl.
+rust_core = true
+
+[target]
+product_code = "WUP-P-ALCE"
+name = "Nintendo Land (USA)"
+title_id = "0005000010102000"
+title_version = 0
+sha256 = "7fc66fee104a9076881ddc732d5f5156cdfef9ac150fd947f49ad0984efb5749"
+entry_point = 0x02AFD9CC
+
+[port]
+# The GamePad has a picture of its own, so the game starts in a window with
+# the GamePad screen in a second one.
+fullscreen = false
+gamepad_window = true
+# Player one holds the GamePad and everyone else a Wii Remote.
+controllers = "gamepad-and-remotes"
+
+[hle_hooks]
+# Start of the end-of-frame routine, the one that calls GX2SwapScanBuffers.
+"0292E1D8" = "nl_frame_tick"
+# Where the game's only VPADRead call returns.
+"02921CEC" = "nl_vpad_hook"
+# Where the game's only KPADReadEx call returns.
+"0292124C" = "nl_padscore_hook"

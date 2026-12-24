@@ -1,0 +1,20 @@
+# Starting point for a new game. It pins nothing: any RPX that parses is
+# accepted and the entry point comes from the image. Copy this file, run
+# nwiiu-analyze on the RPX, then fill [target] from what it prints.
+project_name = "generic"
+
+[target]
+# product_code = "WUP-P-XXXX"
+# title_id     = "0005000000000000"
+# sha256       = "<64 hex digits>"
+# entry_point  = 0x02000000
+
+[port]
+# How the windowed port presents the game; these are the defaults.
+# fullscreen     = true
+# gamepad_window = false
+# controllers    = "pro"    # or "gamepad-and-remotes"
+
+[hle_hooks]
+# Guest address -> native routine. nwiiu-run --list-hooks prints the names.
+# "0275F480" = "Yaz0Decode"

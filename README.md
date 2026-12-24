@@ -43,6 +43,7 @@ nWiiURecomp/
 │   └── Ghidra/      — ExportWiiUProfile.java: generates a profile + symbol CSV
 ├── nWiiURecomp/     — Offline static recompiler (PPC → C++)
 ├── nWiiURuntime/    — Checked Cafe runtime foundation
+├── rust-nl/         — Rust core for the Nintendo Land port (see [rust-nl/README.md](rust-nl/README.md))
 └── nWiiUStudio/     — GUI debugging and inspection tool (Raylib + ImGui)
 ```
 
@@ -94,6 +95,39 @@ ctest --test-dir build --output-on-failure
 `nWiiUStudio` is off by default (`-DNWIIU_BUILD_STUDIO=ON` to include it): it
 clones six projects at configure time, so building it needs the network.
 
+### Windows
+
+The tools and the recompiled module build with Clang; the Cemu host builds with
+MSVC. Install the Visual Studio 2022 C++ build tools, LLVM, CMake, Ninja, Git
+and the Vulkan SDK, clone [vcpkg](https://github.com/microsoft/vcpkg) and
+bootstrap it, and set `VCPKG_ROOT` to the clone.
+
+`tools/build-port.ps1` then builds the windowed port for the game a profile
+describes. The profile has to pin `[target] title_id`, because the host checks
+the dump against it.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build-port.ps1 -Config configs\my-game.toml -Game C:\dumps\MyGame
+```
+
+Output lands in `build-port\package` as `<prefix>-recompiled.exe`,
+`<prefix>-module.dll`, any DLLs the module imports, and a `game` junction to
+the dump. The first run builds Cemu's libraries through vcpkg and takes about
+half an hour.
+
+Settings, saves and the shader cache live in `build-port\package\portable`,
+which a rebuild leaves alone. Run the script again after any change under
+`extern\Cemu\src` only once `tools/export-cemu-patch.sh` has refreshed the
+patch, or the packaging step stops.
+
+To build only the CLIs and tests, configure the tree the way the script does:
+from an x64 Native Tools prompt, with `clang++` as the compiler, the vcpkg
+toolchain file, and `PKG_CONFIG_PATH` pointing at a `shaderc.pc` for the Vulkan
+SDK (the script writes one to `build-port\pkgconfig`).
+
+`cafe_filesystem_test` creates symbolic links, which Windows allows only with
+Developer Mode on or from an elevated prompt.
+
 ---
 
 ## Usage
@@ -118,6 +152,17 @@ tools/build-wwhd-port.sh /absolute/path/to/WWHD
 
 Omitting `--config` falls back to the built-in WWHD profile, so every command
 above behaves as it did before profiles existed.
+
+### Keyboard and mouse in the windowed port
+
+With no gamepad connected, the keyboard drives the GamePad. A left click on the
+GamePad picture is a touch on its screen. Holding the right mouse button and
+moving the mouse tilts the GamePad, for a pad that has no motion sensor of its
+own.
+
+With `controllers = "gamepad-and-remotes"` in the profile's `[port]` table, the
+first gamepad is the GamePad and any further ones are Wii Remotes held
+sideways.
 
 ---
 
@@ -152,9 +197,28 @@ runtime does not yet implement.
 | `[target] sha256` | authenticates the exact build. Omit and any RPX is accepted |
 | `[target] entry_point` | pins the entry point. Omit and the image's own is used |
 | `[target] title_id` | reported by the static module to the host |
+| `[target] title_version` | reported the same way; the host refuses a dump of another version |
+| `rust_core` | `true` links the Rust core from [`rust-nl`](rust-nl/README.md) into the runtime; it answers the `nl_*` hook names. Default `false`. `tools/build-port.ps1` passes `-DNWIIU_NL_CORE=ON` and needs `cargo` on the PATH |
+| `[port] fullscreen` | `false` starts the game in a window. Default `true` |
+| `[port] gamepad_window` | `true` opens the GamePad screen in a second window from the start. Default `false` |
+| `[port] controllers` | `"pro"` makes every connected pad a Pro Controller (default). `"gamepad-and-remotes"` makes the first pad the GamePad and the others Wii Remotes held sideways |
 | `[hle_hooks]` | guest address → native routine. `nwiiu-run --list-hooks` lists the accepted names |
 
 An unknown hook name fails at startup rather than silently never firing.
+
+The headless runner applies `[hle_hooks]`, and so does the windowed module: the
+generator builds the table into the generated project. An address has to be the
+first instruction of a block. The generator stops with an error if a hook lands
+inside a block or names a routine the runtime does not have, and it ignores an
+address outside the image's code.
+
+A hook that changes `pc`, for example by setting it to `lr`, replaces the guest
+code at that address. A hook that leaves `pc` alone only looks at the state or
+adjusts it, and the guest code at the address runs after it. Hooks are off under
+`NWIIU_DIFF=1`, because the reference interpreter in that comparison has none.
+A module generated with a hook name that the runtime it is linked against does
+not have refuses to load. `nl_frame_tick` and `nl_vpad_hook` show up in
+`nwiiu-run --list-hooks` only in a build with the Rust core.
 
 Output lands in `build-wwhd-port/package` as `wwhd-recompiled`, `libwwhd-module.so`, and a `game` symlink to the dump.
 
