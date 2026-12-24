@@ -2,12 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::error::{Error, FATAL, Failure, OK, STORAGE_FULL};
-use crate::files::{CALLS, Files};
-use crate::guest::{Guest, Memory};
+use nl_guest::Fault;
+use nl_guest::testing::{BASE, Game};
+
+use crate::error::{Error, FATAL, OK, STORAGE_FULL};
+use crate::files::Files;
 use crate::host::Roots;
 
-const BASE: u32 = 0x1000_0000;
 const PATH: u32 = BASE;
 const MODE: u32 = BASE + 0x400;
 const HANDLE: u32 = BASE + 0x500;
@@ -16,36 +17,9 @@ const CLIENT: u32 = BASE + 0x800;
 const COMMAND: u32 = BASE + 0x900;
 const ALL: u32 = u32::MAX;
 
-struct Ram(Vec<u8>);
-
-impl Ram {
-    fn range(&self, address: u32, length: usize) -> Result<std::ops::Range<usize>, Failure> {
-        let start = address.checked_sub(BASE).ok_or(Failure::Fault)? as usize;
-        let end = start + length;
-        if end > self.0.len() {
-            Err(Failure::Fault)
-        } else {
-            Ok(start..end)
-        }
-    }
-}
-
-impl Memory for Ram {
-    fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Failure> {
-        bytes.copy_from_slice(&self.0[self.range(address, bytes.len())?]);
-        Ok(())
-    }
-
-    fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Failure> {
-        let range = self.range(address, bytes.len())?;
-        self.0[range].copy_from_slice(bytes);
-        Ok(())
-    }
-}
-
 struct Title {
     root: PathBuf,
-    ram: Ram,
+    game: Game,
     files: Files,
 }
 
@@ -62,7 +36,7 @@ impl Title {
         let files = Files::new(Roots::new(&root, Some(&root.join("save"))));
         let mut title = Self {
             root,
-            ram: Ram(vec![0; 0x1000]),
+            game: Game::default(),
             files,
         };
         title.call("FSInit", &[]);
@@ -72,17 +46,10 @@ impl Title {
         title
     }
 
-    fn try_call(&mut self, symbol: &str, arguments: &[u32]) -> Result<i32, Failure> {
-        let call = CALLS.iter().find(|call| call.symbol == symbol).unwrap();
-        let mut gpr = [0; 32];
-        gpr[3..3 + arguments.len()].copy_from_slice(arguments);
-        self.files.run(
-            call,
-            &mut Guest {
-                gpr,
-                memory: &mut self.ram,
-            },
-        )
+    fn try_call(&mut self, symbol: &str, arguments: &[u32]) -> Result<i32, Fault> {
+        self.game
+            .call(&mut self.files, symbol, arguments)
+            .map(|status| status as i32)
     }
 
     fn call(&mut self, symbol: &str, arguments: &[u32]) -> i32 {
@@ -90,14 +57,11 @@ impl Title {
     }
 
     fn text(&mut self, address: u32, text: &str) {
-        self.ram.write(address, text.as_bytes()).unwrap();
-        self.ram.write(address + text.len() as u32, &[0]).unwrap();
+        self.game.text(address, text);
     }
 
-    fn word(&self, address: u32) -> u32 {
-        let mut bytes = [0; 4];
-        self.ram.read(address, &mut bytes).unwrap();
-        u32::from_be_bytes(bytes)
+    fn word(&mut self, address: u32) -> u32 {
+        self.game.word(address)
     }
 
     fn open(&mut self, path: &str, mode: &str) -> i32 {
@@ -136,8 +100,8 @@ impl Title {
         self.call("FSGetLastError", &[CLIENT])
     }
 
-    fn buffer(&self, length: usize) -> &[u8] {
-        &self.ram.0[self.ram.range(BUFFER, length).unwrap()]
+    fn buffer(&mut self, length: usize) -> &[u8] {
+        self.game.bytes(BUFFER, length)
     }
 }
 
@@ -156,6 +120,11 @@ fn a_file_is_read_in_order_up_to_its_end() {
     assert_eq!(title.read(4), 2);
     assert_eq!(title.read(4), 0);
     assert_eq!(title.last_error(), Error::EndOfFile as i32);
+}
+
+#[test]
+fn empty_and_dot_parts_of_a_path_are_skipped() {
+    assert_eq!(Title::new().open("/vol/content//Common/./b.bin", "r"), OK);
 }
 
 #[test]
@@ -210,15 +179,16 @@ fn a_linked_folder_is_refused_and_not_listed() {
     );
     assert_eq!(title.open("/vol/content/link/secret.bin", "r"), FATAL);
     assert_eq!(title.last_error(), Error::InvalidPath as i32);
-    let roots = title.files.roots();
-    let content = roots.content("/vol/content", false).unwrap();
-    let names: Vec<_> = roots
-        .list(&content)
-        .unwrap()
-        .into_iter()
-        .map(|entry| entry.name)
-        .collect();
-    assert_eq!(names, ["Common"]);
+    title.text(PATH, "/vol/content");
+    assert_eq!(
+        title.call("FSOpenDir", &[CLIENT, COMMAND, PATH, HANDLE, ALL]),
+        OK
+    );
+    let handle = title.word(HANDLE);
+    let next = [CLIENT, COMMAND, handle, BUFFER, ALL];
+    assert_eq!(title.call("FSReadDir", &next), OK);
+    assert_eq!(&title.buffer(0x6B)[0x64..], b"Common\0");
+    assert_eq!(title.call("FSReadDir", &next), -2);
 }
 
 #[test]
@@ -277,10 +247,10 @@ fn a_bad_address_leaves_a_save_as_it_was() {
     assert_eq!(title.write("seventy"), 7);
     title.text(MODE, "w");
     let open = [CLIENT, COMMAND, 255, PATH, MODE, 4, ALL];
-    assert_eq!(title.try_call("SAVEOpenFile", &open), Err(Failure::Fault));
+    assert_eq!(title.try_call("SAVEOpenFile", &open), Err(Fault));
     let handle = title.word(HANDLE);
-    let write = [CLIENT, COMMAND, BUFFER, 1, 0x4000, handle, 0, ALL];
-    assert_eq!(title.try_call("FSWriteFile", &write), Err(Failure::Fault));
+    let write = [CLIENT, COMMAND, BUFFER, 1, 0x20000, handle, 0, ALL];
+    assert_eq!(title.try_call("FSWriteFile", &write), Err(Fault));
     assert_eq!(
         fs::read(title.root.join("save/slot-255/best.dat")).unwrap(),
         b"seventy"

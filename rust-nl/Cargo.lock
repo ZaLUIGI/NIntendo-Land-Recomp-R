@@ -123,15 +123,25 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-files",
+ "nl-guest",
  "nl-input",
  "nl-kernel",
  "nl-mii",
  "nl-net",
  "nl-render",
+ "nl-system",
 ]
 
 [[package]]
 name = "nl-files"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "nl-guest",
+]
+
+[[package]]
+name = "nl-guest"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
@@ -165,6 +175,14 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-input",
+]
+
+[[package]]
+name = "nl-system"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "nl-guest",
 ]
 
 [[package]]

@@ -1,5 +1,4 @@
 #include "runtime/cafe_abi.h"
-#include "runtime/cafe_filesystem.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/executor.h"
 #include "test_support.h"
@@ -90,9 +89,9 @@ void test_working_directory_positioned_reads_and_saves() {
         address += 4;
     }
     CafeRuntime runtime(guest.image);
-    CafeFilesystem filesystem(guest.image, directory.path(),
-                              directory.path() / "save");
-    filesystem.register_handlers(runtime);
+    auto files = nwii::runtime::open_files(directory.path(),
+                                           directory.path() / "save");
+    files.register_handlers(runtime);
     Executor executor(guest.image);
     runtime.register_imports(executor);
 

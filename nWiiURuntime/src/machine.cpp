@@ -22,28 +22,22 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
                  std::optional<std::filesystem::path> shared_font,
                  const std::map<uint32_t, std::string>& hle_hooks)
     : image_(image), coreinit_(image, std::move(shared_font)),
-      filesystem_(image, std::move(title_root), std::move(save_root)),
-      locked_cache_(image), olv_(image), cafe_runtime_(image),
+      files_(open_files(title_root, save_root)),
+      locked_cache_(image), cafe_runtime_(image),
       executor_(image), scheduler_(std::make_unique<NlScheduler>()) {
     coreinit_.attach_machine(*this);
     cafe_runtime_.attach_machine(*this);
     locked_cache_.attach_machine(*this);
     serial_interface_.attach_machine(*this);
     coreinit_.register_handlers(cafe_runtime_);
-    filesystem_.register_handlers(cafe_runtime_);
+    files_.register_handlers(cafe_runtime_);
     locked_cache_.register_handlers(cafe_runtime_);
-    olv_.register_handlers(cafe_runtime_);
     register_bus_.register_handlers(cafe_runtime_);
-    system_info_.register_handlers(cafe_runtime_);
-    wpad_.register_handlers(cafe_runtime_);
     camera_.attach_machine(*this);
     camera_.register_handlers(cafe_runtime_);
     mic_.attach_machine(*this);
     mic_.register_handlers(cafe_runtime_);
     zlib_.register_handlers(cafe_runtime_);
-    kpad_settings_.register_handlers(cafe_runtime_);
-    vpad_settings_.register_handlers(cafe_runtime_);
-    driver_registry_.register_handlers(cafe_runtime_);
     cafe_runtime_.register_imports(executor_);
     for (const auto& [address, name] : hle_hooks) {
         const NativeThunk thunk = find_native_hook(name);

@@ -1,4 +1,3 @@
-#include "runtime/cafe_filesystem.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/executor.h"
 #include "test_support.h"
@@ -19,7 +18,6 @@
 
 namespace {
 using nwii::runtime::CPUContext;
-using nwii::runtime::CafeFilesystem;
 using nwii::runtime::CafeRuntime;
 using nwii::runtime::ExecutionImage;
 using nwii::runtime::Executor;
@@ -150,9 +148,9 @@ ExecutionImage make_image() {
 struct Fixture {
     Fixture(const std::filesystem::path& title_root,
             std::optional<std::filesystem::path> save_root)
-        : image(make_image()), filesystem(image, title_root, std::move(save_root)),
+        : image(make_image()), files(nwii::runtime::open_files(title_root, save_root)),
           runtime(image), executor(image) {
-        filesystem.register_handlers(runtime);
+        files.register_handlers(runtime);
         runtime.register_imports(executor);
     }
 
@@ -215,7 +213,7 @@ struct Fixture {
     }
 
     ExecutionImage image;
-    CafeFilesystem filesystem;
+    nwii::runtime::RustLibrary files;
     CafeRuntime runtime;
     Executor executor;
     std::set<std::string_view> called;
@@ -388,22 +386,6 @@ void test_exact_imports_and_end_to_end_io() {
 void test_path_validation_containment_and_deterministic_directories() {
     TempTree tree;
     Fixture fixture(tree.title, tree.save);
-    const auto normalized = fixture.filesystem.resolve_content_path(
-        "/vol/content//Common/./test.bin");
-    test::require(normalized &&
-                      *normalized == std::filesystem::weakly_canonical(
-                                         tree.content / "Common" / "test.bin"),
-                  "resolver normalizes within canonical content root");
-    const std::string nul_path{"/vol/content/Common/test.bin\0/escape", 43};
-    test::require(!fixture.filesystem.resolve_content_path(nul_path),
-                  "resolver seam rejects embedded NUL");
-    test::require(!fixture.filesystem.resolve_content_path(
-                      "/vol/content/Common/../Common/test.bin") &&
-                      !fixture.filesystem.resolve_content_path("/tmp/test.bin") &&
-                      !fixture.filesystem.resolve_content_path(
-                          "/vol/contentish/Common/test.bin"),
-                  "dot-dot, host paths, and unknown namespace rejected");
-
     fixture.initialize();
     const std::array<std::string_view, 3> invalid{
         "/vol/content/Common/../Common/test.bin", "/tmp/test.bin",

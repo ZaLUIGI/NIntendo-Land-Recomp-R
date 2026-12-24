@@ -15,8 +15,10 @@ pub use guest::NlGuest;
 
 // The functions of these crates are part of the same library.
 use nl_files as _;
+use nl_guest as _;
 use nl_kernel as _;
 use nl_render as _;
+use nl_system as _;
 
 /// Runs at the start of the game's end-of-frame routine.
 ///

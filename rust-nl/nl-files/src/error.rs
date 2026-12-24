@@ -1,5 +1,7 @@
 use std::io;
 
+use nl_guest::Fault;
+
 pub const OK: i32 = 0;
 pub const NOT_FOUND: i32 = -6;
 pub const STORAGE_FULL: i32 = -12;
@@ -70,9 +72,14 @@ impl From<io::Error> for Error {
 /// Why a call stopped early.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
-    /// The game passed an address outside its memory.
-    Fault,
+    Fault(Fault),
     Error(Error),
+}
+
+impl From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        Self::Fault(fault)
+    }
 }
 
 impl From<Error> for Failure {

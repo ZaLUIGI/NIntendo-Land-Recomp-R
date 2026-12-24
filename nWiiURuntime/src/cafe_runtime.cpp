@@ -1,6 +1,5 @@
 #include "runtime/cafe_runtime.h"
-#include "runtime/cafe_nn_boss.h"
-#include "runtime/cafe_sysapp.h"
+#include "nl_system.h"
 #include "runtime/gx2_commands.h"
 #include "runtime/machine.h"
 
@@ -11,7 +10,7 @@
 #include <utility>
 
 #ifdef NWIIU_NL_CORE
-#include "nl_hooks.h"
+#include "nl_core.h"
 #endif
 
 namespace nwii::runtime {
@@ -24,18 +23,17 @@ constexpr uint32_t kAxSampleStride = kAxSamples * sizeof(uint32_t);
 constexpr uint32_t kAxSamplesOffset = 0x100;
 constexpr uint32_t kAxVoiceBase = 0x01012000;
 constexpr uint32_t kAxVoiceSize = 0x58;
+
+#ifdef NWIIU_NL_CORE
+constexpr NlMiiSource kAccountMii = &nl_account_mii;
+#else
+constexpr NlMiiSource kAccountMii = nullptr;
+#endif
 }
 
 CafeRuntime::CafeRuntime(ExecutionImage& image)
-    : image_(image), proc_ui_(image), gx2_(image) {
-    proc_ui_.register_handlers(*this);
-    padscore_.register_handlers(*this);
-    act_.register_handlers(*this);
-#ifdef NWIIU_NL_CORE
-    act_.set_mii_source(&core_account_mii);
-#endif
-    register_nn_boss_handlers(*this);
-    register_sysapp_handlers(*this);
+    : image_(image), system_(nl_system_new(kAccountMii)), gx2_(image) {
+    system_.register_handlers(*this);
     gx2_.register_handlers(*this);
     const auto init_audio = [this](CPUContext&, GuestMemory&) {
         ax_voices_.fill({});

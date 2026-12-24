@@ -1,0 +1,39 @@
+//! The console's small system libraries: the ones that only answer for a
+//! console that is offline, in the foreground and without Wii Remotes.
+
+mod act;
+mod boss;
+mod olv;
+mod pads;
+mod process;
+#[cfg(test)]
+mod tests;
+
+use nl_guest::{Library, NlLibrary};
+
+/// Writes the 96 bytes of the account's Mii, or returns false if it has none.
+pub type NlMiiSource = Option<unsafe extern "C" fn(*mut u8) -> bool>;
+
+/// All of the small libraries. `mii` may be null.
+///
+/// # Safety
+/// `mii` must be safe to call with 96 writable bytes for as long as the
+/// result is used.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_system_new(mii: NlMiiSource) -> *mut NlLibrary {
+    NlLibrary::export(libraries(mii))
+}
+
+fn libraries(mii: NlMiiSource) -> Vec<Box<dyn Library>> {
+    vec![
+        Box::new(act::library(mii)),
+        Box::new(boss::library()),
+        Box::new(olv::library()),
+        Box::new(pads::remotes()),
+        Box::new(pads::gamepad()),
+        Box::new(pads::gamepad_base()),
+        Box::new(process::foreground()),
+        Box::new(process::hardware()),
+        Box::new(process::applications()),
+    ]
+}

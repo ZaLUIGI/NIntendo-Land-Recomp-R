@@ -2,3 +2,4 @@ language = "C"
 cpp_compat = true
 pragma_once = true
 header = "/* Written by cbindgen from nl-files/src; change the Rust and rebuild. */"
+includes = ["nl_guest.h"]

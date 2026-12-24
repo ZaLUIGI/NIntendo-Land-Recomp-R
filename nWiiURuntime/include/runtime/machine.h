@@ -2,21 +2,15 @@
 
 #include "runtime/cafe_camera.h"
 #include "runtime/cafe_coreinit.h"
-#include "runtime/cafe_driver_registry.h"
-#include "runtime/cafe_kpad_settings.h"
 #include "runtime/cafe_locked_cache.h"
 #include "runtime/cafe_mic.h"
-#include "runtime/cafe_olv.h"
 #include "runtime/cafe_register_bus.h"
 #include "runtime/cafe_serial_interface.h"
-#include "runtime/cafe_system_info.h"
-#include "runtime/cafe_vpad_settings.h"
-#include "runtime/cafe_wpad.h"
 #include "runtime/cafe_zlib.h"
 #include "runtime/cafe_video_interface.h"
-#include "runtime/cafe_filesystem.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/executor.h"
+#include "runtime/rust_library.h"
 #include "runtime/native_hooks.h"
 
 #include <cstdint>
@@ -158,15 +152,9 @@ private:
 
     ExecutionImage& image_;
     CafeCoreinit coreinit_;
-    CafeFilesystem filesystem_;
+    RustLibrary files_;
     CafeLockedCache locked_cache_;
-    CafeOlv olv_;
     CafeSerialInterface serial_interface_;
-    CafeDriverRegistry driver_registry_;
-    CafeKpadSettings kpad_settings_;
-    CafeSystemInfo system_info_;
-    CafeVpadSettings vpad_settings_;
-    CafeWpad wpad_;
     CafeCamera camera_;
     CafeMic mic_;
     CafeZlib zlib_;

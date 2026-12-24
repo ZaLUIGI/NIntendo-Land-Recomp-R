@@ -1,10 +1,8 @@
 #pragma once
 
 #include "runtime/executor.h"
-#include "runtime/cafe_proc_ui.h"
-#include "runtime/cafe_padscore.h"
-#include "runtime/cafe_act.h"
 #include "runtime/gx2_runtime.h"
+#include "runtime/rust_library.h"
 
 #include <array>
 #include <functional>
@@ -48,12 +46,6 @@ public:
     }
     Gx2Runtime& gx2() { return gx2_; }
     const Gx2Runtime& gx2() const { return gx2_; }
-    CafeProcUi& proc_ui() { return proc_ui_; }
-    const CafeProcUi& proc_ui() const { return proc_ui_; }
-    CafePadscore& padscore() { return padscore_; }
-    const CafePadscore& padscore() const { return padscore_; }
-    CafeAct& act() { return act_; }
-    const CafeAct& act() const { return act_; }
 
 private:
     struct AxVoice {
@@ -101,9 +93,7 @@ private:
     uint32_t vpad_buttons_{};
     uint32_t vpad_last_buttons_{};
     VpadSource vpad_source_;
-    CafeProcUi proc_ui_;
-    CafePadscore padscore_;
-    CafeAct act_;
+    RustLibrary system_;
     Gx2Runtime gx2_;
     std::map<std::string, std::map<std::string, HleHandler>> handlers_;
 };

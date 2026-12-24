@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use nl_guest::{Fault, Guest, Library, Name};
+
 use crate::error::{Error, FATAL, Failure, NOT_FOUND, OK, STORAGE_FULL};
-use crate::guest::Guest;
 use crate::host::{self, Entry, Resolved, Roots};
 
 const PATH_LIMIT: u32 = 0x27F;
@@ -23,22 +24,22 @@ type Plain = fn(&mut Files, &mut Guest) -> Result<i32, Failure>;
 
 /// Where a call finds the errors its title handles.
 #[derive(Clone, Copy)]
-pub enum Mask {
+enum Mask {
     Register(usize),
     Stack,
 }
 
 #[derive(Clone, Copy)]
-pub enum Action {
+enum Action {
     Plain(Plain),
     /// Takes a client and a command block, and records its error.
     Command(Mask, Plain),
 }
 
-pub struct Call {
-    pub module: &'static str,
-    pub symbol: &'static str,
-    pub action: Action,
+struct Call {
+    module: &'static str,
+    symbol: &'static str,
+    action: Action,
 }
 
 const fn plain(module: &'static str, symbol: &'static str, run: Plain) -> Call {
@@ -57,7 +58,7 @@ const fn command(module: &'static str, symbol: &'static str, mask: usize, run: P
     }
 }
 
-pub static CALLS: &[Call] = &[
+static CALLS: &[Call] = &[
     plain("coreinit", "FSInit", Files::init),
     plain("coreinit", "FSShutdown", Files::shutdown),
     plain("coreinit", "FSAddClient", Files::add_client),
@@ -187,21 +188,18 @@ impl Files {
         }
     }
 
-    pub fn roots(&self) -> &Roots {
-        &self.roots
-    }
-
-    pub fn run(&mut self, call: &Call, guest: &mut Guest) -> Result<i32, Failure> {
-        match call.action {
+    fn run(&mut self, action: Action, guest: &mut Guest) -> Result<i32, Fault> {
+        match action {
             Action::Plain(run) => match run(self, guest) {
                 Err(Failure::Error(_)) => Ok(FATAL),
-                result => result,
+                Err(Failure::Fault(fault)) => Err(fault),
+                Ok(status) => Ok(status),
             },
             Action::Command(mask, run) => self.run_command(mask, run, guest),
         }
     }
 
-    fn run_command(&mut self, mask: Mask, run: Plain, guest: &mut Guest) -> Result<i32, Failure> {
+    fn run_command(&mut self, mask: Mask, run: Plain, guest: &mut Guest) -> Result<i32, Fault> {
         let client = guest.gpr[3];
         let mask = match mask {
             Mask::Register(register) => guest.gpr[register],
@@ -218,7 +216,7 @@ impl Files {
         let (error, status) = match result {
             Ok(status) => (OK, status),
             Err(Failure::Error(error)) => (error as i32, error.status(mask)),
-            Err(Failure::Fault) => return Err(Failure::Fault),
+            Err(Failure::Fault(fault)) => return Err(fault),
         };
         if let Some(client) = self.clients.get_mut(&client) {
             client.last_error = error;
@@ -654,6 +652,24 @@ impl Files {
             std::fs::remove_file(target)?;
         }
         Ok(OK)
+    }
+}
+
+impl Library for Files {
+    fn len(&self) -> usize {
+        CALLS.len()
+    }
+
+    fn name(&self, index: usize) -> Name {
+        Name {
+            module: CALLS[index].module,
+            symbol: CALLS[index].symbol,
+        }
+    }
+
+    fn call(&mut self, index: usize, guest: &mut Guest) -> Result<(), Fault> {
+        let status = self.run(CALLS[index].action, guest)?;
+        guest.answer(status as u32)
     }
 }
 

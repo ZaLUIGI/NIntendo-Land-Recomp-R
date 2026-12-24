@@ -60,8 +60,4 @@ void core_gamepad_read(CPUContext& cpu, GuestMemory& memory) {
 void core_remote_read(CPUContext& cpu, GuestMemory& memory) {
     call_core<&nl_padscore_hook>(cpu, memory);
 }
-
-bool core_account_mii(std::span<uint8_t, 96> mii) {
-    return nl_account_mii(mii.data());
-}
 } // namespace nwii::runtime

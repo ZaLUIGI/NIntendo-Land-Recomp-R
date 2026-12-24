@@ -1,0 +1,97 @@
+//! A small stand-in for the game in the tests of the libraries.
+
+use std::ops::Range;
+
+use crate::{Fault, Guest, Library, Memory, NlAccess};
+
+pub const BASE: u32 = 0x1000_0000;
+
+/// Memory from `BASE` up that may be read, written and run.
+pub struct Ram(pub Vec<u8>);
+
+impl Ram {
+    fn range(&self, address: u32, length: usize) -> Result<Range<usize>, Fault> {
+        let start = address.checked_sub(BASE).ok_or(Fault)? as usize;
+        let end = start + length;
+        if end > self.0.len() {
+            Err(Fault)
+        } else {
+            Ok(start..end)
+        }
+    }
+}
+
+impl Memory for Ram {
+    fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
+        bytes.copy_from_slice(&self.0[self.range(address, bytes.len())?]);
+        Ok(())
+    }
+
+    fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Fault> {
+        let range = self.range(address, bytes.len())?;
+        self.0[range].copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn check(&self, address: u32, length: u32, _: NlAccess) -> Result<(), Fault> {
+        self.range(address, length as usize).map(|_| ())
+    }
+
+    fn refuse(&mut self, _: &str, _: u32, _: NlAccess) -> Fault {
+        Fault
+    }
+}
+
+pub struct Game {
+    pub ram: Ram,
+    pub gpr: [u32; 32],
+    pub fpr: [[u64; 2]; 32],
+}
+
+impl Default for Game {
+    fn default() -> Self {
+        Self {
+            ram: Ram(vec![0; 0x10000]),
+            gpr: [0; 32],
+            fpr: [[0; 2]; 32],
+        }
+    }
+}
+
+impl Game {
+    /// Calls `symbol` with `arguments` and returns register 3.
+    pub fn call(
+        &mut self,
+        library: &mut dyn Library,
+        symbol: &str,
+        arguments: &[u32],
+    ) -> Result<u32, Fault> {
+        let index = (0..library.len())
+            .find(|&index| library.name(index).symbol == symbol)
+            .expect("the library has the call");
+        self.gpr[3..3 + arguments.len()].copy_from_slice(arguments);
+        let mut guest = Guest {
+            gpr: &mut self.gpr,
+            fpr: &mut self.fpr,
+            memory: &mut self.ram,
+        };
+        library.call(index, &mut guest)?;
+        Ok(self.gpr[3])
+    }
+
+    pub fn text(&mut self, address: u32, text: &str) {
+        self.bytes(address, text.len() + 1)
+            .copy_from_slice(format!("{text}\0").as_bytes());
+    }
+
+    pub fn word(&mut self, address: u32) -> u32 {
+        let mut word = [0; 4];
+        word.copy_from_slice(self.bytes(address, 4));
+        u32::from_be_bytes(word)
+    }
+
+    pub fn bytes(&mut self, address: u32, length: usize) -> &mut [u8] {
+        let range = self.ram.range(address, length).expect("inside the memory");
+        &mut self.ram.0[range]
+    }
+}

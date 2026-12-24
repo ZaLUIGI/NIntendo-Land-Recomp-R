@@ -71,8 +71,14 @@ saving Mii files in a folder, and `build_database`, which lays Miis out in the
 
 `nl-files` answers the console's file and save calls on folders of the host. A
 title reads its own content, and writes only its saves and the storage beside
-them. It also holds the list of calls, which the runtime's `CafeFilesystem`
-binds through `nl-files/include/nl_files.h`.
+them.
+
+`nl-guest` is what the console libraries share: the thread that makes a call,
+the list of calls, and the C interface the runtime's `RustLibrary` binds them
+by.
+
+`nl-system` holds the small system libraries, which answer for a console that
+is offline, in the foreground and without Wii Remotes.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
