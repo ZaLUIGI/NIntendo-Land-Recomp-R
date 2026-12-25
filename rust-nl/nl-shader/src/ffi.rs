@@ -64,7 +64,7 @@ pub struct NlPairView {
 
 /// # Safety
 /// `data` must have `length` readable items, or `length` must be zero.
-unsafe fn items<'a, T>(data: *const T, length: usize) -> &'a [T] {
+pub(crate) unsafe fn items<'a, T>(data: *const T, length: usize) -> &'a [T] {
     match length {
         0 => &[],
         _ => unsafe { std::slice::from_raw_parts(data, length) },

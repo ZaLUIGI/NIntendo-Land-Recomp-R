@@ -6,6 +6,8 @@ mod alu_ops;
 mod emitter;
 mod fetch;
 mod ffi;
+mod pack;
+mod pack_ffi;
 mod stage;
 #[cfg(test)]
 mod tests;

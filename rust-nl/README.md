@@ -93,7 +93,8 @@ another.
 `nl-shader` reads the console's shader programs. It turns vertex and pixel
 shaders into GLSL, which the C++ side compiles to SPIR-V. It also reads the
 fetch shader, which says where each vertex attribute comes from, and converts
-those attributes into the words a vertex shader gets.
+those attributes into the words a vertex shader gets. It reads and writes the
+pack file of translated shaders too.
 
 `nl-draw` turns each draw the game asks for into one for `nl-render`. It reads
 the indices, vertices, textures and uniform blocks from the game's memory,

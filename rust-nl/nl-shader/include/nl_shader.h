@@ -30,6 +30,16 @@ typedef uint8_t NlSamplerKind;
 #endif // __cplusplus
 
 /**
+ * A loaded shader pack.
+ */
+typedef struct NlShaderPack NlShaderPack;
+
+/**
+ * The shaders of a pack being written, and its bytes once they are made.
+ */
+typedef struct NlShaderPackWriter NlShaderPackWriter;
+
+/**
  * What became of a combined translation.
  */
 typedef struct NlTranslatedPair NlTranslatedPair;
@@ -173,6 +183,33 @@ typedef struct NlPairView {
   size_t fragment_uniform_block_count;
 } NlPairView;
 
+/**
+ * A shader of a pack. Pointers into a loaded pack last as long as the pack.
+ */
+typedef struct NlPackedShader {
+  const uint32_t *spirv;
+  size_t spirv_count;
+  /**
+   * Vertex stage only.
+   */
+  const struct NlVertexSlot *input_slots;
+  size_t input_slot_count;
+  /**
+   * Pixel stage only.
+   */
+  const struct NlPixelInput *pixel_inputs;
+  size_t pixel_input_count;
+  /**
+   * Semantics of a vertex stage, colour targets of a pixel stage.
+   */
+  const uint32_t *outputs;
+  size_t output_count;
+  const struct NlSamplerEntry *samplers;
+  size_t sampler_count;
+  const uint32_t *uniform_blocks;
+  size_t uniform_block_count;
+} NlPackedShader;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -247,6 +284,82 @@ void nl_translated_pair_view(const struct NlTranslatedPair *shader, struct NlPai
  * been freed.
  */
 void nl_translated_pair_free(struct NlTranslatedPair *shader);
+
+/**
+ * Reads a pack from memory. Null, with the reason, if it is damaged. Free it
+ * with `nl_shader_pack_free`.
+ *
+ * # Safety
+ * `bytes` must have `length` readable bytes and `reason` must be writable.
+ */
+struct NlShaderPack *nl_shader_pack_parse(const uint8_t *bytes, size_t length, NlReason *reason);
+
+/**
+ * Reads a pack from a file with a UTF-8 path, otherwise like
+ * `nl_shader_pack_parse`.
+ *
+ * # Safety
+ * `path` must have `length` readable bytes and `reason` must be writable.
+ */
+struct NlShaderPack *nl_shader_pack_load(const uint8_t *path, size_t length, NlReason *reason);
+
+/**
+ * # Safety
+ * `pack` must be null or come from this module, and not have been freed.
+ */
+void nl_shader_pack_free(struct NlShaderPack *pack);
+
+/**
+ * # Safety
+ * `pack` must be a loaded pack.
+ */
+size_t nl_shader_pack_size(const struct NlShaderPack *pack);
+
+/**
+ * Whether the pack has this shader; fills `shader` if so.
+ *
+ * # Safety
+ * `pack` must be a loaded pack, `id` must point at 16 bytes and `shader` must
+ * be writable.
+ */
+bool nl_shader_pack_find(const struct NlShaderPack *pack,
+                         const uint8_t *id,
+                         uint8_t stage,
+                         struct NlPackedShader *shader);
+
+/**
+ * Free the writer with `nl_shader_pack_writer_free`.
+ */
+struct NlShaderPackWriter *nl_shader_pack_writer_create(void);
+
+/**
+ * # Safety
+ * `writer` must be null or a writer that has not been freed.
+ */
+void nl_shader_pack_writer_free(struct NlShaderPackWriter *writer);
+
+/**
+ * Copies a shader into the writer.
+ *
+ * # Safety
+ * `writer` must be a writer, `id` must point at 16 bytes and each list of
+ * `shader` must have as many readable items as its count says.
+ */
+void nl_shader_pack_writer_add(struct NlShaderPackWriter *writer,
+                               const uint8_t *id,
+                               uint8_t stage,
+                               const struct NlPackedShader *shader);
+
+/**
+ * Makes the pack and returns its first byte; null, with the reason, if two
+ * shaders share an id. The bytes last until the writer is used again.
+ *
+ * # Safety
+ * `writer` must be a writer; `length` and `reason` must be writable.
+ */
+const uint8_t *nl_shader_pack_writer_bytes(struct NlShaderPackWriter *writer,
+                                           size_t *length,
+                                           NlReason *reason);
 
 #ifdef __cplusplus
 }  // extern "C"
