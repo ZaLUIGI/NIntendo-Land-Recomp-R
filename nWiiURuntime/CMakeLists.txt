@@ -6,9 +6,6 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/cafe_runtime.cpp
                                   src/gx2_runtime.cpp
                                   src/latte_shader.cpp
-                                  src/latte_shader_emitter.cpp
-                                  src/latte_shader_alu.cpp
-                                  src/latte_shader_fetch.cpp
                                   src/latte_shader_pack.cpp
                                   src/latte_program_id.cpp
                                   src/gx2_shader_lookup.cpp
@@ -106,7 +103,8 @@ if(NWIIU_NL_CORE)
     target_link_libraries(gx2_render_test PRIVATE nwiiu_runtime SDL3::SDL3)
     target_include_directories(gx2_render_test PRIVATE ../nWiiUAnalyzer/tests src
         "${nl_workspace}/nl-draw/include"
-        "${nl_workspace}/nl-render/include")
+        "${nl_workspace}/nl-render/include"
+        "${nl_workspace}/nl-shader/include")
     add_test(NAME gx2_render_test COMMAND gx2_render_test)
     set_tests_properties(gx2_render_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()

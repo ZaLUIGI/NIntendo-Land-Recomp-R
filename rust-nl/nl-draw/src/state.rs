@@ -2,6 +2,7 @@
 //! until the game makes that call.
 
 use nl_render::api::NlSpirv;
+use nl_shader::NlVertexSlot;
 
 pub const TEXTURE_UNITS: usize = 32;
 pub const SAMPLER_UNITS: usize = 18;
@@ -79,13 +80,6 @@ pub struct NlDrawState {
     pub attribute_buffers: [NlAttributeBuffer; 16],
     pub vertex: NlStageState,
     pub pixel: NlStageState,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlVertexSlot {
-    pub slot: u32,
-    pub semantic: u32,
 }
 
 #[repr(C)]

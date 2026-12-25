@@ -1,9 +1,21 @@
-//! The console's shader programs. So far this reads fetch shaders and does the
-//! vertex conversion they ask for; the PC draws from the words that gives.
+//! The console's shader programs: reads fetch shaders, does the vertex
+//! conversion they ask for and turns vertex and pixel shaders into GLSL.
 
+mod alu;
+mod alu_ops;
+mod emitter;
 mod fetch;
 mod ffi;
+mod stage;
+#[cfg(test)]
+mod tests;
+mod texture;
 mod vertices;
 
+pub use emitter::ShaderError;
 pub use fetch::{NlVertexInput, parse_fetch_shader};
+pub use stage::{
+    NlPixelInput, NlSamplerEntry, NlSamplerKind, NlUniformBlockRef, NlVertexSlot, PixelStage,
+    Translation, VertexStage, translate_latte, translate_latte_pixel, translate_latte_vertex,
+};
 pub use vertices::{convert, format_layout, is_integer};

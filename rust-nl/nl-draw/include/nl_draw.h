@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 #include "nl_render.h"
+#include "nl_shader.h"
 #include "nl_surface.h"
 
 typedef struct Drawer Drawer;
@@ -125,11 +126,6 @@ typedef struct NlDrawState {
   struct NlStageState pixel;
 } NlDrawState;
 
-typedef struct NlVertexSlot {
-  uint32_t slot;
-  uint32_t semantic;
-} NlVertexSlot;
-
 typedef struct NlSamplerUse {
   uint32_t unit;
   /**
@@ -144,7 +140,7 @@ typedef struct NlSamplerUse {
 typedef struct NlStageShader {
   NlSpirv code;
   uint8_t id[16];
-  const struct NlVertexSlot *inputs;
+  const NlVertexSlot *inputs;
   size_t input_count;
   const struct NlSamplerUse *samplers;
   size_t sampler_count;

@@ -9,6 +9,114 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 
+enum NlSamplerKind
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+  NlSamplerKind_Plain2D,
+  NlSamplerKind_DepthCompare2D,
+  NlSamplerKind_Cube,
+  NlSamplerKind_CubeArray,
+  NlSamplerKind_Volume,
+  NlSamplerKind_Array2D,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum NlSamplerKind NlSamplerKind;
+#else
+typedef uint8_t NlSamplerKind;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
+ * What became of a combined translation.
+ */
+typedef struct NlTranslatedPair NlTranslatedPair;
+
+/**
+ * What became of one stage's translation.
+ */
+typedef struct NlTranslatedStage NlTranslatedStage;
+
+/**
+ * A vertex attribute register of the one-stage vertex shader.
+ */
+typedef struct NlVertexSlot {
+  /**
+   * Index in the semantic table, and the GLSL location.
+   */
+  uint32_t slot;
+  /**
+   * Semantic id held in that table entry.
+   */
+  uint32_t semantic;
+} NlVertexSlot;
+
+/**
+ * A pixel shader input; input i lands in register i.
+ */
+typedef struct NlPixelInput {
+  /**
+   * The GLSL location.
+   */
+  uint32_t semantic;
+  /**
+   * Which constant stands in when no vertex output feeds the input.
+   */
+  uint32_t default_value;
+  bool flat;
+  /**
+   * Interpolated without perspective.
+   */
+  bool linear;
+  bool centroid;
+  /**
+   * The fragment position, not a vertex output.
+   */
+  bool position;
+} NlPixelInput;
+
+/**
+ * A texture unit seen through one sampler kind; a unit sampled in two kinds
+ * has two entries. The binding is the entry's index in the stage's list.
+ */
+typedef struct NlSamplerEntry {
+  uint32_t unit;
+  NlSamplerKind kind;
+} NlSamplerEntry;
+
+/**
+ * Everything in a one-stage result. The pointers last as long as the result.
+ * When `ok` is false only `reason` and `place` are filled.
+ */
+typedef struct NlStageView {
+  bool ok;
+  NlText reason;
+  NlText place;
+  NlText glsl;
+  /**
+   * Vertex stage only.
+   */
+  const struct NlVertexSlot *input_slots;
+  size_t input_slot_count;
+  /**
+   * Pixel stage only.
+   */
+  const struct NlPixelInput *pixel_inputs;
+  size_t pixel_input_count;
+  /**
+   * Semantics of a vertex stage, colour targets of a pixel stage.
+   */
+  const uint32_t *outputs;
+  size_t output_count;
+  const struct NlSamplerEntry *samplers;
+  size_t sampler_count;
+  const uint32_t *uniform_blocks;
+  size_t uniform_block_count;
+  bool computed_block_index;
+} NlStageView;
+
 typedef struct NlVertexInput {
   uint32_t semantic;
   uint32_t buffer;
@@ -37,23 +145,108 @@ typedef struct NlVertexInput {
   uint32_t step_rate;
 } NlVertexInput;
 
+/**
+ * One vector of a uniform block that the combined shaders read.
+ */
+typedef struct NlUniformBlockRef {
+  uint32_t block;
+  uint32_t vector;
+} NlUniformBlockRef;
+
+/**
+ * Everything in a combined result. The pointers last as long as the result.
+ * When `ok` is false only `reason` and `place` are filled.
+ */
+typedef struct NlPairView {
+  bool ok;
+  NlText reason;
+  NlText place;
+  NlText vertex_glsl;
+  NlText fragment_glsl;
+  const struct NlVertexInput *vertex_inputs;
+  size_t vertex_input_count;
+  const uint32_t *ps_sampler_slots;
+  size_t ps_sampler_slot_count;
+  const struct NlUniformBlockRef *vertex_uniform_blocks;
+  size_t vertex_uniform_block_count;
+  const struct NlUniformBlockRef *fragment_uniform_blocks;
+  size_t fragment_uniform_block_count;
+} NlPairView;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
 /**
- * Reads the attributes of a fetch shader and returns how many there are, or
- * zero with the reason.
+ * Translates a vertex shader on its own. Free the result with
+ * `nl_translated_stage_free`.
  *
  * # Safety
- * `program` must have `length` readable bytes, `inputs` room for `capacity`
- * attributes and `reason` must be writable.
+ * `regs` must have `count` readable words and `program` `length` readable
+ * bytes.
  */
-size_t nl_fetch_shader_inputs(const uint8_t *program,
-                              size_t length,
-                              struct NlVertexInput *inputs,
-                              size_t capacity,
-                              NlReason *reason);
+struct NlTranslatedStage *nl_translate_vertex_shader(const uint32_t *regs,
+                                                     size_t count,
+                                                     const uint8_t *program,
+                                                     size_t length);
+
+/**
+ * Translates a pixel shader on its own. Free the result with
+ * `nl_translated_stage_free`.
+ *
+ * # Safety
+ * `regs` must have `count` readable words and `program` `length` readable
+ * bytes.
+ */
+struct NlTranslatedStage *nl_translate_pixel_shader(const uint32_t *regs,
+                                                    size_t count,
+                                                    const uint8_t *program,
+                                                    size_t length);
+
+/**
+ * # Safety
+ * `shader` must come from one of the one-stage translations and `view` must
+ * be writable.
+ */
+void nl_translated_stage_view(const struct NlTranslatedStage *shader, struct NlStageView *view);
+
+/**
+ * # Safety
+ * `shader` must be null or come from one of the one-stage translations, and
+ * not have been freed.
+ */
+void nl_translated_stage_free(struct NlTranslatedStage *shader);
+
+/**
+ * Translates a vertex shader, its fetch shader and a pixel shader together.
+ * Free the result with `nl_translated_pair_free`.
+ *
+ * # Safety
+ * `vs_regs` must have `vs_count` readable words and each program as many
+ * readable bytes as its length says.
+ */
+struct NlTranslatedPair *nl_translate_shader_pair(const uint32_t *vs_regs,
+                                                  size_t vs_count,
+                                                  const uint8_t *vs_program,
+                                                  size_t vs_length,
+                                                  const uint8_t *ps_program,
+                                                  size_t ps_length,
+                                                  const uint8_t *fetch_program,
+                                                  size_t fetch_length);
+
+/**
+ * # Safety
+ * `shader` must come from `nl_translate_shader_pair` and `view` must be
+ * writable.
+ */
+void nl_translated_pair_view(const struct NlTranslatedPair *shader, struct NlPairView *view);
+
+/**
+ * # Safety
+ * `shader` must be null or come from `nl_translate_shader_pair`, and not have
+ * been freed.
+ */
+void nl_translated_pair_free(struct NlTranslatedPair *shader);
 
 #ifdef __cplusplus
 }  // extern "C"

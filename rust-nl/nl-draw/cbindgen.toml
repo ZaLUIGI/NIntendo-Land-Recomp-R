@@ -2,7 +2,7 @@ language = "C"
 cpp_compat = true
 pragma_once = true
 usize_is_size_t = true
-includes = ["nl_guest.h", "nl_render.h", "nl_surface.h"]
+includes = ["nl_guest.h", "nl_render.h", "nl_shader.h", "nl_surface.h"]
 header = "/* Written by cbindgen from nl-draw/src; change the Rust and rebuild. */"
 
 [export]

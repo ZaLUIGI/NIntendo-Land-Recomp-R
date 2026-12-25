@@ -2,9 +2,11 @@
 
 use crate::guest::{read_bytes, read_words};
 use crate::primitives::MAX_VERTICES;
-use crate::state::{NlAttributeBuffer, NlDrawState, NlVertexSlot};
+use crate::state::{NlAttributeBuffer, NlDrawState};
 use nl_guest::Memory;
-use nl_shader::{NlVertexInput, convert, format_layout, is_integer, parse_fetch_shader};
+use nl_shader::{
+    NlVertexInput, NlVertexSlot, convert, format_layout, is_integer, parse_fetch_shader,
+};
 
 const FETCH_SIZE_OFFSET: u32 = 0x08;
 const FETCH_DIVISORS_OFFSET: u32 = 0x18;

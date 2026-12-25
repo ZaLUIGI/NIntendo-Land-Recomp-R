@@ -90,9 +90,10 @@ size and place of every mip level, finds a pixel in its tiles, and decodes a
 surface into rows that `nl-render` uploads. It also copies one surface into
 another.
 
-`nl-shader` reads the console's shader programs. For now that is the fetch
-shader, which says where each vertex attribute comes from, and the conversion
-of those attributes into the words a vertex shader gets.
+`nl-shader` reads the console's shader programs. It turns vertex and pixel
+shaders into GLSL, which the C++ side compiles to SPIR-V. It also reads the
+fetch shader, which says where each vertex attribute comes from, and converts
+those attributes into the words a vertex shader gets.
 
 `nl-draw` turns each draw the game asks for into one for `nl-render`. It reads
 the indices, vertices, textures and uniform blocks from the game's memory,
