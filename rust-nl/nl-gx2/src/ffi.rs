@@ -8,12 +8,18 @@ use crate::calls::Gx2Calls;
 use crate::commands;
 use crate::display_list::Replayed;
 use crate::gpu_state::NlGx2State;
-use crate::runtime::{self, Shared};
+use crate::runtime::{self, Shared, Subscriber};
 use crate::state;
 use crate::surface_copy::{SliceOf, copy_surface};
 
 /// The graphics library, shared by the title's calls and the runtime.
 pub struct NlGx2(Shared);
+
+impl NlGx2 {
+    pub fn shared(&self) -> &Shared {
+        &self.0
+    }
+}
 
 /// Runs one recorded command: eight general and eight floating-point argument
 /// registers, and the stack pointer unless that is zero. Returns false to stop
@@ -102,34 +108,8 @@ pub unsafe extern "C" fn nl_gx2_set_events(
     // SAFETY: the caller vouches for both pointers.
     let (gx2, hook) = unsafe { (shared(gx2), hook.as_ref()) };
     let mut gx2 = gx2.borrow_mut();
-    gx2.events = hook.copied();
+    gx2.events = hook.copied().map(Subscriber::Hook);
     gx2.gpu_surfaces = gpu_surfaces;
-}
-
-/// The texture descriptors bound to a stage, one after another.
-///
-/// # Safety
-/// `gx2` must come from `nl_gx2_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_texture_bytes(gx2: *const NlGx2, pixel: bool) -> *const u8 {
-    // SAFETY: the caller vouches for the pointer.
-    unsafe { shared(gx2) }
-        .borrow()
-        .bindings
-        .texture_bytes(pixel)
-}
-
-/// The sampler descriptors bound to a stage, one after another.
-///
-/// # Safety
-/// `gx2` must come from `nl_gx2_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_sampler_bytes(gx2: *const NlGx2, pixel: bool) -> *const u8 {
-    // SAFETY: the caller vouches for the pointer.
-    unsafe { shared(gx2) }
-        .borrow()
-        .bindings
-        .sampler_bytes(pixel)
 }
 
 /// Takes the oldest range the title has invalidated. Returns false if there is

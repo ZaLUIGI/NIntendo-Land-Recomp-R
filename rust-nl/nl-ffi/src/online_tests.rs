@@ -123,8 +123,9 @@ fn play(
         memory[GAMEPAD_SAMPLES..GAMEPAD_SAMPLES + SAMPLE_SIZE].copy_from_slice(&before_play);
         let mut guest = gamepad_guest(&mut memory, 1);
         session.gamepad_read(&mut guest);
+        let samples_read = guest.gpr[3];
         if memory[GAMEPAD_SAMPLES..GAMEPAD_SAMPLES + SAMPLE_SIZE] != before_play
-            || guest.gpr[3] != 1
+            || samples_read != 1
         {
             return Err("the guest was touched before play".to_string());
         }

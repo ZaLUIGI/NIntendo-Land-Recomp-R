@@ -21,8 +21,6 @@ const CLEAR_STENCIL_FLAG: u32 = 2;
 pub struct Display {
     pub renderer: Renderer,
     pub sound: SoundClock,
-    /// Holds the text C++ reads the summary from.
-    pub summary_text: String,
     drawer: Drawer,
     pack: ShaderPack,
     shaders: ShaderCache,
@@ -41,7 +39,6 @@ impl Display {
         Ok(Self {
             renderer,
             sound: SoundClock::start(),
-            summary_text: String::new(),
             drawer: Drawer::default(),
             pack,
             shaders: ShaderCache::default(),

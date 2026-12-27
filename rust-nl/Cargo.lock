@@ -179,6 +179,7 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-guest",
+ "nl-gx2",
  "nl-render",
  "nl-shader",
  "nl-surface",

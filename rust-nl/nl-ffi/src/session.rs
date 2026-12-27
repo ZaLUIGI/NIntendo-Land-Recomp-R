@@ -1,10 +1,10 @@
 //! What the core remembers between hook calls.
 
-use crate::guest::{NlGuest, SAMPLES_READ};
+use crate::guest::{Guest, SAMPLES_READ};
 use nl_input::{GamepadSample, Playback, Recorder};
-use nl_mii::{NAME_LENGTH, StoreData};
 #[cfg(feature = "online")]
 use nl_input::{REMOTE_SAMPLE_SIZE, SAMPLE_SIZE};
+use nl_mii::{NAME_LENGTH, StoreData};
 #[cfg(feature = "online")]
 use nl_online::{FRAME_WAIT, GAMEPAD_SEAT, Mode, OFFLINE_STATUS, Online, OnlineConfig};
 use std::fs::{self, File};
@@ -116,7 +116,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn gamepad_read(&mut self, guest: &mut NlGuest) {
+    pub(crate) fn gamepad_read(&mut self, guest: &mut Guest) {
         let read = self.gamepad_reads;
         self.gamepad_reads += 1;
         let reader = guest.gpr[READER];
@@ -136,7 +136,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn remote_read(&mut self, guest: &mut NlGuest) {
+    pub(crate) fn remote_read(&mut self, guest: &mut Guest) {
         let slot = guest.gpr[REMOTE_SLOT];
         let Some(channel) = remote_channel(slot, guest.gpr[FIRST_REMOTE_SLOT]) else {
             return;
@@ -161,7 +161,7 @@ impl Session {
 
     /// Keeps the local player's GamePad in `self.gamepad`: the playback's
     /// sample if there is one, otherwise what the game just read.
-    fn take_local_gamepad(&mut self, guest: &mut NlGuest, read: u64, samples: u32, error: u32) {
+    fn take_local_gamepad(&mut self, guest: &mut Guest, read: u64, samples: u32, error: u32) {
         if let Some(sample) = self
             .playback
             .as_ref()

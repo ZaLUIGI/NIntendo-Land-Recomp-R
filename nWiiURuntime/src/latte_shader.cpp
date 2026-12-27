@@ -2,8 +2,6 @@
 
 #include "nl_shader.h"
 
-#include <shaderc/shaderc.hpp>
-
 #include <array>
 #include <memory>
 #include <string>
@@ -17,6 +15,9 @@ struct ResultDeleter {
     }
     void operator()(NlTranslatedPair* pair) const {
         nl_translated_pair_free(pair);
+    }
+    void operator()(NlCompiledShader* shader) const {
+        nl_compiled_shader_free(shader);
     }
 };
 
@@ -57,25 +58,18 @@ void take_stage(const NlStageView& view, Stage& result) {
     result.computed_block_index = view.computed_block_index;
 }
 
-std::vector<uint32_t> compile(const std::string& source,
-                              shaderc_shader_kind kind, const char* name,
+std::vector<uint32_t> compile(const std::string& source, bool pixel,
                               bool optimize = false) {
-    shaderc::Compiler compiler;
-    shaderc::CompileOptions options;
-    options.SetTargetEnvironment(shaderc_target_env_vulkan,
-                                 shaderc_env_version_vulkan_1_0);
-    options.SetTargetSpirv(shaderc_spirv_version_1_0);
-    options.SetWarningsAsErrors();
-    if (optimize) {
-        options.SetOptimizationLevel(shaderc_optimization_level_performance);
+    const NlText text{reinterpret_cast<const uint8_t*>(source.data()),
+                      source.size()};
+    const std::unique_ptr<NlCompiledShader, ResultDeleter> shader{
+        nl_compile_latte_shader(text, pixel, optimize)};
+    NlCompiledView view{};
+    nl_compiled_shader_view(shader.get(), &view);
+    if (!view.ok) {
+        throw LatteShaderError("GLSL compile failed", as_string(view.place));
     }
-    const auto result = compiler.CompileGlslToSpv(source, kind, name, options);
-    if (result.GetCompilationStatus() != shaderc_compilation_status_success) {
-        throw LatteShaderError("GLSL compile failed",
-                               std::string{name} + ": " +
-                                   result.GetErrorMessage() + "\n" + source);
-    }
-    return {result.cbegin(), result.cend()};
+    return words(view.words, view.word_count);
 }
 } // namespace
 
@@ -121,10 +115,8 @@ LatteTranslation translate_latte(const LatteShaderInput& input) {
         block_refs(view.vertex_uniform_blocks, view.vertex_uniform_block_count);
     result.fragment_uniform_blocks = block_refs(
         view.fragment_uniform_blocks, view.fragment_uniform_block_count);
-    result.vertex_spirv = compile(result.vertex_glsl,
-                                  shaderc_glsl_vertex_shader, "Latte vertex");
-    result.fragment_spirv = compile(result.fragment_glsl,
-                                    shaderc_glsl_fragment_shader, "Latte pixel");
+    result.vertex_spirv = compile(result.vertex_glsl, false);
+    result.fragment_spirv = compile(result.fragment_glsl, true);
     return result;
 }
 
@@ -143,8 +135,7 @@ LatteVertexStage translate_latte_vertex(std::span<const uint32_t> regs,
             {view.input_slots[i].slot, view.input_slots[i].semantic});
     }
     result.output_semantics = words(view.outputs, view.output_count);
-    result.spirv = compile(result.glsl, shaderc_glsl_vertex_shader,
-                           "Latte vertex", true);
+    result.spirv = compile(result.glsl, false, true);
     return result;
 }
 
@@ -164,8 +155,7 @@ LattePixelStage translate_latte_pixel(std::span<const uint32_t> regs,
                                  from.linear, from.centroid, from.position});
     }
     result.color_outputs = words(view.outputs, view.output_count);
-    result.spirv = compile(result.glsl, shaderc_glsl_fragment_shader,
-                           "Latte pixel", true);
+    result.spirv = compile(result.glsl, true, true);
     return result;
 }
 } // namespace nwii::runtime

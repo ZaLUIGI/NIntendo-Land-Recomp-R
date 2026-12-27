@@ -78,9 +78,7 @@ pub fn read_view(memory: &dyn Memory, address: u32, kind: u8) -> Result<View, St
 pub fn parse_view(bytes: &[u8; TEXTURE_BYTES], kind: u8) -> Result<View, String> {
     let surface_bytes: &[u8; SURFACE_BYTES] = bytes[..SURFACE_BYTES].try_into().unwrap();
     let surface = NlSurface::from_guest(surface_bytes)?;
-    let word = |offset: usize| {
-        u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap())
-    };
+    let word = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
     let words = [
         word(SURFACE_BYTES),
         word(SURFACE_BYTES + 4),

@@ -4,10 +4,12 @@
 
 mod display;
 mod drawer;
+pub mod events;
 mod ffi;
 mod fixed;
 mod guest;
 mod guest_shader;
+mod host;
 mod primitives;
 mod shaders;
 mod sound;

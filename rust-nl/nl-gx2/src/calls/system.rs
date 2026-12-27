@@ -131,7 +131,7 @@ fn swap_scan_buffers(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault
             u64::from(state.swap_count)
         };
     }
-    notify(shared, guest.console, Event::SwapScanBuffers)
+    notify(shared, guest.memory, guest.console, Event::SwapScanBuffers)
 }
 
 fn swap_status(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {

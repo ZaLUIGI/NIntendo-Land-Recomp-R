@@ -269,22 +269,6 @@ const struct NlGx2State *nl_gx2_state(const struct NlGx2 *gx2);
 void nl_gx2_set_events(const struct NlGx2 *gx2, const NlHook *hook, bool gpu_surfaces);
 
 /**
- * The texture descriptors bound to a stage, one after another.
- *
- * # Safety
- * `gx2` must come from `nl_gx2_new`.
- */
-const uint8_t *nl_gx2_texture_bytes(const struct NlGx2 *gx2, bool pixel);
-
-/**
- * The sampler descriptors bound to a stage, one after another.
- *
- * # Safety
- * `gx2` must come from `nl_gx2_new`.
- */
-const uint8_t *nl_gx2_sampler_bytes(const struct NlGx2 *gx2, bool pixel);
-
-/**
  * Takes the oldest range the title has invalidated. Returns false if there is
  * none.
  *

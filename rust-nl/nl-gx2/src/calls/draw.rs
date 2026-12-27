@@ -42,7 +42,7 @@ pub const CALLS: &[Call<Shared>] = &[
             state_mut(shared)
                 .last_surface_copy
                 .set([source, 0, 0, to, level, slice]);
-            notify(shared, guest.console, Event::CopySurface)
+            notify(shared, guest.memory, guest.console, Event::CopySurface)
         },
     },
 ];
@@ -53,7 +53,7 @@ fn count_draw(shared: &mut Shared, guest: &mut Guest, draw: NlGx2Draw) -> Result
         state.last_draw = draw;
         state.draw_count = state.draw_count.wrapping_add(1);
     }
-    notify(shared, guest.console, Event::Draw)
+    notify(shared, guest.memory, guest.console, Event::Draw)
 }
 
 fn draw(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
@@ -100,7 +100,7 @@ fn clear_to(shared: &mut Shared, guest: &mut Guest, color: [u32; 4]) -> Result<(
             .set([descriptor, red, green, blue, alpha]);
         state.color_clear_count = state.color_clear_count.wrapping_add(1);
     }
-    notify(shared, guest.console, Event::ClearColor)
+    notify(shared, guest.memory, guest.console, Event::ClearColor)
 }
 
 fn clear_depth_to(shared: &mut Shared, guest: &mut Guest, clear: [u32; 4]) -> Result<(), Fault> {
@@ -109,7 +109,12 @@ fn clear_depth_to(shared: &mut Shared, guest: &mut Guest, clear: [u32; 4]) -> Re
         state.last_depth_stencil_clear.set(clear);
         state.depth_stencil_clear_count = state.depth_stencil_clear_count.wrapping_add(1);
     }
-    notify(shared, guest.console, Event::ClearDepthStencil)
+    notify(
+        shared,
+        guest.memory,
+        guest.console,
+        Event::ClearDepthStencil,
+    )
 }
 
 fn clear_color(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
@@ -159,5 +164,5 @@ fn copy(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     };
     copy_surface(guest.memory, source, destination)?;
     state_mut(shared).last_surface_copy.set(registers);
-    notify(shared, guest.console, Event::CopySurface)
+    notify(shared, guest.memory, guest.console, Event::CopySurface)
 }

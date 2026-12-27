@@ -210,10 +210,7 @@ mod tests {
         game.surface(TEXTURE, 0x1A);
         let mut tex_snap = [0u8; TEXTURE_BYTES * TEXTURE_UNITS];
         game.ram
-            .read(
-                TEXTURE,
-                &mut tex_snap[2 * TEXTURE_BYTES..3 * TEXTURE_BYTES],
-            )
+            .read(TEXTURE, &mut tex_snap[2 * TEXTURE_BYTES..3 * TEXTURE_BYTES])
             .unwrap();
         // Overwrite guest RAM with garbage after snapshot.
         game.write_words(TEXTURE, &[0x40000, 0x46AC_1800, 0x15000]);
@@ -224,8 +221,7 @@ mod tests {
 
         let mut samp_snap = [0u8; SAMPLER_BYTES * SAMPLER_UNITS];
         let filters: u32 = 1 | 2 << 3 | 1 << 9;
-        samp_snap[2 * SAMPLER_BYTES..2 * SAMPLER_BYTES + 4]
-            .copy_from_slice(&filters.to_be_bytes());
+        samp_snap[2 * SAMPLER_BYTES..2 * SAMPLER_BYTES + 4].copy_from_slice(&filters.to_be_bytes());
         let mut samplers = [0; SAMPLER_UNITS];
         samplers[2] = UNMAPPED;
         game.state.pixel.samplers = samplers.as_ptr();

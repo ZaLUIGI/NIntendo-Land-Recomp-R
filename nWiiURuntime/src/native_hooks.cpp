@@ -1,13 +1,24 @@
 #include "runtime/native_hooks.h"
 
-#include "nl_hooks.h"
+#include "runtime/memory.h"
 #include "runtime/rust_library.h"
+#ifdef NWIIU_NL_CORE
+#include "nl_core.h"
+#endif
 
 #include <algorithm>
 #include <array>
 
 namespace nwii::runtime {
 namespace {
+#ifdef NWIIU_NL_CORE
+// The core's hooks work on the processor and the memory as they are.
+template <void (*hook)(void*, NlMemory*)>
+void core_hook(CPUContext& cpu, GuestMemory& memory) {
+    hook(&cpu, reinterpret_cast<NlMemory*>(&memory));
+}
+#endif
+
 // Sorted by name for native_hook_names().
 constexpr auto kNames = std::to_array<std::string_view>({"Yaz0Decode",
 #ifdef NWIIU_NL_CORE
@@ -16,7 +27,8 @@ constexpr auto kNames = std::to_array<std::string_view>({"Yaz0Decode",
 });
 constexpr std::array<NativeThunk, kNames.size()> kThunks{&yaz0_decode,
 #ifdef NWIIU_NL_CORE
-    &core_frame_tick, &core_remote_read, &core_gamepad_read,
+    &core_hook<&nl_native_frame_tick>, &core_hook<&nl_native_remote_read>,
+    &core_hook<&nl_native_gamepad_read>,
 #endif
 };
 } // namespace

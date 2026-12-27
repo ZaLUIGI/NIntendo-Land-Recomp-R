@@ -17,3 +17,8 @@ mod state;
 mod surface_copy;
 mod texture;
 mod trace;
+
+pub use bindings::StageBindings;
+pub use ffi::NlGx2;
+pub use gpu_state::{NlGx2Scalar, NlGx2State};
+pub use runtime::{Event, Gx2, Listener, Shared, Subscriber};

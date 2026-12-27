@@ -9,6 +9,8 @@ mod ffi;
 pub mod pack;
 mod pack_ffi;
 mod program_id;
+mod shaderc;
+mod shaderc_ffi;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,7 @@ mod vertices;
 pub use emitter::ShaderError;
 pub use fetch::{NlVertexInput, parse_fetch_shader};
 pub use program_id::{ProgramId, program_id};
+pub use shaderc::{ShaderStage, compile_latte_shader, compile_renderer_shader};
 pub use stage::{
     NlPixelInput, NlSamplerEntry, NlSamplerKind, NlUniformBlockRef, NlVertexSlot, PixelStage,
     Translation, VertexStage, translate_latte, translate_latte_pixel, translate_latte_vertex,

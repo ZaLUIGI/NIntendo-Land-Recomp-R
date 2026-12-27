@@ -16,7 +16,7 @@ const COMMAND_TOKEN_SIZE: u32 = 4;
 const STACK_ARGUMENT_OFFSET: u32 = 8;
 
 /// What the runtime is told about. The values match its own list.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     ClearColor = 0,
     Draw,
@@ -24,6 +24,18 @@ pub enum Event {
     SwapScanBuffers,
     ClearDepthStencil,
     CopySurface,
+}
+
+/// A listener in Rust, which may read the state while it is told.
+pub trait Listener {
+    fn event(&self, gx2: &Shared, memory: &dyn Memory, event: Event);
+}
+
+/// Who is told about events. There is one at a time.
+#[derive(Clone)]
+pub enum Subscriber {
+    Hook(NlHook),
+    Listener(Rc<dyn Listener>),
 }
 
 #[derive(Default)]
@@ -35,7 +47,7 @@ pub struct Gx2 {
     shapes: Vec<CommandShape>,
     pub contexts: HashMap<u32, NlGx2State>,
     pub invalidates: VecDeque<(u32, u32)>,
-    pub events: Option<NlHook>,
+    pub events: Option<Subscriber>,
     /// The runtime holds colour, depth and scan buffers on the GPU, so their
     /// guest memory is left alone.
     pub gpu_surfaces: bool,
@@ -47,11 +59,21 @@ pub fn state_mut(shared: &Shared) -> RefMut<'_, NlGx2State> {
     RefMut::map(shared.borrow_mut(), |gx2| &mut gx2.state)
 }
 
-/// Tells the runtime, which may read the state while it is told.
-pub fn notify(shared: &Shared, console: &mut dyn Console, event: Event) -> Result<(), Fault> {
-    let hook = shared.borrow().events;
-    match hook {
-        Some(hook) => console.run_hook(hook, event as u32),
+/// Tells the subscriber, which may read the state while it is told.
+pub fn notify(
+    shared: &Shared,
+    memory: &dyn Memory,
+    console: &mut dyn Console,
+    event: Event,
+) -> Result<(), Fault> {
+    // Nothing stays borrowed while the listener runs.
+    let subscriber = shared.borrow().events.clone();
+    match subscriber {
+        Some(Subscriber::Hook(hook)) => console.run_hook(hook, event as u32),
+        Some(Subscriber::Listener(listener)) => {
+            listener.event(shared, memory, event);
+            Ok(())
+        }
         None => Ok(()),
     }
 }
@@ -125,4 +147,35 @@ pub fn call_display_list(
         size -= part.len;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use nl_guest::testing::Game;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Told {
+        event: Cell<Option<Event>>,
+    }
+
+    impl Listener for Told {
+        fn event(&self, gx2: &Shared, _memory: &dyn Memory, event: Event) {
+            assert!(gx2.try_borrow_mut().is_ok());
+            self.event.set(Some(event));
+        }
+    }
+
+    #[test]
+    fn a_listener_is_told_with_nothing_borrowed() {
+        let shared = Shared::default();
+        let told = Rc::new(Told::default());
+        shared.borrow_mut().events = Some(Subscriber::Listener(told.clone()));
+        let mut game = Game::default();
+        notify(&shared, &game.ram, &mut game.clock, Event::Draw).unwrap();
+        assert_eq!(told.event.get(), Some(Event::Draw));
+    }
 }

@@ -6,45 +6,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
-
-/**
- * What a hook sees of the game: the registers of the thread that reached the
- * hooked address, and its memory through the two callbacks. Registers a hook
- * changes are carried back when it returns.
- */
-typedef struct NlGuest {
-  uint32_t gpr[32];
-  void *memory;
-  /**
-   * Copies guest memory out; false if the runtime refuses the range.
-   */
-  bool (*read)(void *memory, uint32_t address, uint8_t *bytes, uint32_t count);
-  /**
-   * Copies into guest memory; false if the runtime refuses the range.
-   */
-  bool (*write)(void *memory, uint32_t address, const uint8_t *bytes, uint32_t count);
-} NlGuest;
+typedef struct NlMemory NlMemory;
 
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
-
-/**
- * Runs at the start of the game's end-of-frame routine.
- *
- * # Safety
- * `guest` must point to a valid `NlGuest` for the length of the call.
- */
-void nl_frame_tick(struct NlGuest *guest);
-
-/**
- * Runs when the game's GamePad read returns, before the game looks at what
- * it got.
- *
- * # Safety
- * `guest` must point to a valid `NlGuest` for the length of the call.
- */
-void nl_vpad_hook(struct NlGuest *guest);
 
 /**
  * Writes the player's own Mii, `FFLStoreData`, to `mii`. Returns false and
@@ -56,13 +22,31 @@ void nl_vpad_hook(struct NlGuest *guest);
 bool nl_account_mii(uint8_t *mii);
 
 /**
+ * Runs at the start of the game's end-of-frame routine.
+ *
+ * # Safety
+ * `cpu` must be the runtime's `CPUContext` and `memory` its `GuestMemory`,
+ * neither in other use.
+ */
+void nl_native_frame_tick(void *cpu, NlMemory *memory);
+
+/**
+ * Runs when the game's GamePad read returns, before the game looks at what
+ * it got.
+ *
+ * # Safety
+ * As for `nl_native_frame_tick`.
+ */
+void nl_native_gamepad_read(void *cpu, NlMemory *memory);
+
+/**
  * Runs when the game's Wii Remote read returns, before the game looks at
  * what it got.
  *
  * # Safety
- * `guest` must point to a valid `NlGuest` for the length of the call.
+ * As for `nl_native_frame_tick`.
  */
-void nl_padscore_hook(struct NlGuest *guest);
+void nl_native_remote_read(void *cpu, NlMemory *memory);
 
 #ifdef __cplusplus
 }  // extern "C"

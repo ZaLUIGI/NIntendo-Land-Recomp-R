@@ -7,11 +7,11 @@ through hooks bound in `configs/nintendoland.toml`.
 ## Crates
 
 `nl-ffi` is the C interface. Its library is named `nl_core` and builds as a
-static library and an rlib. It exports `nl_frame_tick`, `nl_vpad_hook` and `nl_padscore_hook`, all
-taking a pointer to an `NlGuest`. The C++ side fills that struct with the 32
-general registers of the thread that reached the hook and two callbacks that
-read and write guest memory. Registers a hook changes are carried back when it
-returns. `build.rs` runs cbindgen and writes `nl-ffi/include/nl_core.h`.
+static library and an rlib. It has the three native functions behind the hooks
+of the Nintendo Land profile, which get the processor and memory of the thread
+that reached the hooked address. They read and write that memory through
+`nl-machine`, leave alone a range it refuses, and carry changed registers back.
+`build.rs` runs cbindgen and writes `nl-ffi/include/nl_core.h`.
 
 `nl-input` holds one reading of the GamePad as the game's read call fills it:
 0xAC bytes, with helpers for the held buttons and the touch point. It also has a
@@ -103,20 +103,24 @@ surface into rows that `nl-render` uploads. It also copies one surface into
 another.
 
 `nl-shader` reads the console's shader programs. It turns vertex and pixel
-shaders into GLSL, which the C++ side compiles to SPIR-V. It also reads the
-fetch shader, which says where each vertex attribute comes from, and converts
-those attributes into the words a vertex shader gets. It reads and writes the
-pack file of translated shaders too, and works out the id a program is found
-by there.
+shaders into GLSL and compiles that to SPIR-V with the shaderc library. The
+build finds shaderc through `NWIIU_SHADERC_LIB_DIR`, which CMake sets, or else
+`VULKAN_SDK`; C++ programs that link `nl_core` link shaderc themselves. It also
+reads the fetch shader, which says where each vertex attribute comes from, and
+converts those attributes into the words a vertex shader gets. It reads and
+writes the pack file of translated shaders too, and works out the id a program
+is found by there.
 
-`nl-draw` is the display behind the game's GX2 calls. The runtime's
-`gx2_render_bridge` hands it each event with what the game set, as the plain
-structs of `nl-draw/include/nl_draw.h`. It finds the shaders the game points at
-in the pack, reads the indices, vertices, textures and uniform blocks from the
-game's memory, makes lists out of strips, fans and quads, works out blending,
-depth and targets from the GX2 state, and gives the work to `nl-render`. It
-also handles clears, copies and scan-out, paces the sound and counts what had
-to be left out.
+`nl-draw` is the display behind the game's GX2 calls. `nl-gx2` tells it of
+each event, and it copies out of the graphics state what a draw needs, so that
+nothing stays borrowed while it reads the game's memory. It finds the shaders
+the game points at in the pack, reads the indices, vertices, textures and
+uniform blocks from the game's memory, makes lists out of strips, fans and
+quads, works out blending, depth and targets from the GX2 state, and gives the
+work to `nl-render`. It also handles clears, copies and scan-out, paces the
+sound and counts what had to be left out. The runtime's `Gx2RenderBridge` is a
+thin C++ class over `nl-draw/include/nl_draw.h`: it passes the renderer's own
+shaders in, and makes the title's sound frames when asked.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready

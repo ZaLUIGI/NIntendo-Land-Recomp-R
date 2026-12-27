@@ -218,8 +218,8 @@ public:
                                      const CPUContext& cpu);
     bool copy_scan_buffer(uint32_t target, std::span<uint8_t> output) const;
     const Gx2State& state() const { return *state_; }
-    const uint8_t* texture_snapshot(bool pixel) const;
-    const uint8_t* sampler_snapshot(bool pixel) const;
+    // For the parts in Rust that share the state.
+    const NlGx2* native_handle() const { return gx2_.get(); }
     std::vector<std::pair<uint32_t, uint32_t>> take_texture_invalidates();
 
 private:

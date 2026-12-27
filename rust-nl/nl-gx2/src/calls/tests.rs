@@ -8,7 +8,7 @@ use nl_guest::{Fault, Memory, NlAccess, NlHook};
 use super::Gx2Calls;
 use crate::display_list::Replayed;
 use crate::gpu_state::NlGx2State;
-use crate::runtime::{Shared, call_display_list};
+use crate::runtime::{Shared, Subscriber, call_display_list};
 
 const LIST: u32 = BASE + 0x1000;
 const DATA: u32 = BASE + 0x4000;
@@ -70,7 +70,7 @@ impl Title {
             context: std::ptr::null_mut(),
             run: unused,
         };
-        self.calls.0.borrow_mut().events = Some(hook);
+        self.calls.0.borrow_mut().events = Some(Subscriber::Hook(hook));
     }
 
     fn record(&mut self, command: u32) -> bool {

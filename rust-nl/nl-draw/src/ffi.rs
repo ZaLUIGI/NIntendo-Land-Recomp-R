@@ -1,211 +1,204 @@
-//! What the C++ side calls. A display belongs to the thread that made it.
+//! What the C++ side calls. A bridge belongs to the thread that made it.
+
+use std::rc::Rc;
+
+use nl_guest::NlText;
+use nl_gx2::{NlGx2, Shared, Subscriber};
+use nl_render::api::{NlRenderConfig, NlSpirv};
+use nl_shader::{ShaderStage, compile_renderer_shader};
 
 use crate::display::Display;
-use crate::state::{NlDrawState, items};
-use nl_guest::{NlConsole, NlText};
-use nl_render::api::NlRenderConfig;
+use crate::host::{Host, NlSoundSource};
+use crate::state::items;
 
 #[repr(C)]
-pub struct NlDisplayConfig {
+pub struct NlBridgeConfig {
     /// UTF-8 path of the translated shaders.
-    pub shader_pack: *const u8,
-    pub shader_pack_length: usize,
-    pub render: NlRenderConfig,
+    pub shader_pack: NlText,
+    /// UTF-8 folder of the title, whose metadata names the windows.
+    pub title_root: NlText,
+    pub program_name: NlText,
+    pub windows: bool,
+    pub debug: bool,
+    /// The GLSL of the renderer's own shaders.
+    pub swizzle_vertex: NlText,
+    pub swizzle_fragment: NlText,
+    pub block_fragment: NlText,
+    pub empty_fragment: NlText,
+    /// Used only with windows.
+    pub sound: NlSoundSource,
 }
 
-/// Copies a message into the caller's buffer, cut to fit and ended by NUL.
-unsafe fn report(message: &str, out: *mut u8, capacity: usize) {
-    if out.is_null() || capacity == 0 {
+struct Running {
+    host: Rc<Host>,
+    gx2: Shared,
+    /// Holds the text C++ reads the summary from.
+    summary: String,
+}
+
+/// The display of a title, or why it could not be had.
+pub struct NlBridge(Result<Running, String>);
+
+/// # Safety
+/// `text` must be readable for its length.
+unsafe fn bytes<'a>(text: NlText) -> &'a [u8] {
+    // SAFETY: the caller vouches for the text.
+    unsafe { items(text.bytes, text.length) }
+}
+
+/// # Safety
+/// The texts of `config` must be readable for their lengths.
+unsafe fn create_display(config: &NlBridgeConfig) -> Result<Display, String> {
+    let compile = |source: NlText, stage| {
+        // SAFETY: the caller vouches for the texts.
+        compile_renderer_shader(unsafe { bytes(source) }, stage).map_err(|message| {
+            let message = String::from_utf8_lossy(&message);
+            format!("cannot compile a renderer shader: {message}")
+        })
+    };
+    let vertex = compile(config.swizzle_vertex, ShaderStage::Vertex)?;
+    let fragment = compile(config.swizzle_fragment, ShaderStage::Fragment)?;
+    let block = compile(config.block_fragment, ShaderStage::Fragment)?;
+    let empty = compile(config.empty_fragment, ShaderStage::Fragment)?;
+    let spirv = |words: &[u32]| NlSpirv {
+        words: words.as_ptr(),
+        count: words.len(),
+    };
+    let render = NlRenderConfig {
+        title_root: config.title_root.bytes,
+        title_root_length: config.title_root.length,
+        program_name: config.program_name.bytes,
+        program_name_length: config.program_name.length,
+        windows: config.windows,
+        debug: config.debug,
+        swizzle_vertex: spirv(&vertex),
+        swizzle_fragment: spirv(&fragment),
+        block_fragment: spirv(&block),
+        empty_fragment: spirv(&empty),
+    };
+    // SAFETY: the caller vouches for the texts.
+    let path = std::str::from_utf8(unsafe { bytes(config.shader_pack) })
+        .map_err(|_| "cannot load the shader pack: its path is not UTF-8")?;
+    // SAFETY: the pointers lead to the texts and the shaders above.
+    unsafe { Display::new(path, &render) }
+}
+
+/// Makes the display and has it told of the events of `gx2`, in place of
+/// whoever was. Check `nl_bridge_failure` before anything else.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`, and `config` and what it points to be
+/// valid. The sound functions must be callable until the bridge is destroyed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_bridge_create(
+    gx2: *const NlGx2,
+    config: *const NlBridgeConfig,
+) -> *mut NlBridge {
+    // SAFETY: the caller vouches for both pointers.
+    let (gx2, config) = unsafe { ((*gx2).shared().clone(), &*config) };
+    // SAFETY: the caller vouches for the texts.
+    let running = unsafe { create_display(config) }.map(|display| {
+        let sound = config.windows.then_some(config.sound);
+        // SAFETY: the caller vouches for the sound functions.
+        let host = Rc::new(unsafe { Host::new(display, sound) });
+        let mut state = gx2.borrow_mut();
+        state.events = Some(Subscriber::Listener(host.clone()));
+        state.gpu_surfaces = true;
+        drop(state);
+        Running {
+            host,
+            gx2,
+            summary: String::new(),
+        }
+    });
+    Box::into_raw(Box::new(NlBridge(running)))
+}
+
+/// Empty text if the bridge was made.
+///
+/// # Safety
+/// `bridge` must come from `nl_bridge_create`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_bridge_failure(bridge: *const NlBridge) -> NlText {
+    // SAFETY: the caller vouches for the pointer.
+    match unsafe { &(*bridge).0 } {
+        Ok(_) => "".into(),
+        Err(why) => why.as_str().into(),
+    }
+}
+
+/// Whoever is told of the events then, nobody is afterwards.
+///
+/// # Safety
+/// `bridge` must come from `nl_bridge_create` and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_bridge_destroy(bridge: *mut NlBridge) {
+    if bridge.is_null() {
         return;
     }
-    let length = message.len().min(capacity - 1);
-    unsafe {
-        std::ptr::copy_nonoverlapping(message.as_ptr(), out, length);
-        out.add(length).write(0);
-    }
-}
-
-/// Null on failure, with the reason in `error`.
-///
-/// # Safety
-/// `config` and everything it points to must be valid, and `error` writable
-/// for `capacity` bytes.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_create(
-    config: *const NlDisplayConfig,
-    error: *mut u8,
-    capacity: usize,
-) -> *mut Display {
-    let made = unsafe {
-        let config = &*config;
-        let path = items(config.shader_pack, config.shader_pack_length);
-        match std::str::from_utf8(path) {
-            Ok(path) => Display::new(path, &config.render),
-            Err(_) => Err("cannot load the shader pack: its path is not UTF-8".into()),
-        }
-    };
-    match made {
-        Ok(display) => Box::into_raw(Box::new(display)),
-        Err(message) => {
-            unsafe { report(&message, error, capacity) };
-            std::ptr::null_mut()
-        }
+    // SAFETY: the caller hands back what was boxed.
+    let bridge = unsafe { Box::from_raw(bridge) };
+    if let Ok(running) = &bridge.0 {
+        let mut gx2 = running.gx2.borrow_mut();
+        gx2.events = None;
+        gx2.gpu_surfaces = false;
     }
 }
 
 /// # Safety
-/// `display` must come from nl_display_create and not be used again.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_destroy(display: *mut Display) {
-    if !display.is_null() {
-        drop(unsafe { Box::from_raw(display) });
+/// `bridge` must come from `nl_bridge_create` and have no failure.
+unsafe fn running<'a>(bridge: *mut NlBridge) -> &'a mut Running {
+    // SAFETY: the caller vouches for the pointer.
+    match unsafe { &mut (*bridge).0 } {
+        Ok(running) => running,
+        Err(why) => panic!("used a display that was not made: {why}"),
     }
 }
 
-/// A shader address of zero means the game set none.
+/// Plays the sound that is due and handles the windows. False once a window
+/// has been asked to close. After a failed sound frame the windows are left
+/// for the next call.
 ///
 /// # Safety
-/// `display` and `console` must be valid, and the pointers in `state` as its
-/// fields say.
+/// `bridge` must come from `nl_bridge_create` and have no failure.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_draw(
-    display: *mut Display,
-    console: *const NlConsole,
-    state: *const NlDrawState,
-    vertex_shader: u32,
-    pixel_shader: u32,
-) {
-    let shaders = (vertex_shader, pixel_shader);
-    unsafe { (*display).draw(&*console, &*state, shaders) };
-}
-
-/// # Safety
-/// `display` and `console` must be valid; `args` holds the five words of
-/// GX2ClearColor.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_clear_color(
-    display: *mut Display,
-    console: *const NlConsole,
-    args: *const u32,
-) {
-    unsafe { (*display).clear_color(&*console, *args.cast()) };
-}
-
-/// # Safety
-/// `display` and `console` must be valid; `args` holds the four words of
-/// GX2ClearDepthStencilEx.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_clear_depth(
-    display: *mut Display,
-    console: *const NlConsole,
-    args: *const u32,
-) {
-    unsafe { (*display).clear_depth(&*console, *args.cast()) };
-}
-
-/// # Safety
-/// `display` and `console` must be valid; `args` holds the six words of
-/// GX2CopySurface.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_copy_surface(
-    display: *mut Display,
-    console: *const NlConsole,
-    args: *const u32,
-) {
-    unsafe { (*display).copy_surface(&*console, *args.cast()) };
-}
-
-/// Screen 0 is the TV, 1 the GamePad; the size is its scan buffer's.
-///
-/// # Safety
-/// `display` and `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_scan_out(
-    display: *mut Display,
-    console: *const NlConsole,
-    color_buffer: u32,
-    screen: u32,
-    width: u32,
-    height: u32,
-) {
-    let size = (width, height);
-    unsafe { (*display).scan_out(&*console, color_buffer, screen, size) };
-}
-
-/// # Safety
-/// `display` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_swap(display: *mut Display) {
-    unsafe { (*display).swap() };
-}
-
-/// Counts something the caller had to leave out.
-///
-/// # Safety
-/// `display` must be valid and `reason` readable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_skip(display: *mut Display, reason: NlText) {
-    let reason = unsafe { items(reason.bytes, reason.length) };
-    unsafe { (*display).skip(&String::from_utf8_lossy(reason)) };
-}
-
-/// The sound frames to make for the time since the last call.
-///
-/// # Safety
-/// `display` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_sound_frames_due(display: *mut Display) -> u32 {
-    unsafe { (*display).sound.frames_due() }
-}
-
-/// Queues interleaved stereo taken at `rate` frames a second.
-///
-/// # Safety
-/// `display` must be valid and `samples` readable for `count` values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_play_audio(
-    display: *mut Display,
-    samples: *const i16,
-    count: usize,
-    rate: u32,
-) {
-    unsafe { (*display).renderer.audio.play(items(samples, count), rate) };
+pub unsafe extern "C" fn nl_bridge_pump_events(bridge: *mut NlBridge) -> bool {
+    // SAFETY: the caller vouches for the bridge.
+    let host = &unsafe { running(bridge) }.host;
+    host.play_sound().is_err() || host.display.borrow_mut().renderer.pump_events()
 }
 
 /// Writes the GamePad as the keyboard, mouse and gamepad hold it, in the
 /// console's own layout.
 ///
 /// # Safety
-/// `display` must be valid and `sample` writable for 0xAC bytes.
+/// As for `nl_bridge_pump_events`; `sample` must be writable for 0xAC bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_read_gamepad(display: *mut Display, sample: *mut u8) {
-    let held = unsafe { (*display).renderer.input.host.sample() };
+pub unsafe extern "C" fn nl_bridge_read_gamepad(bridge: *mut NlBridge, sample: *mut u8) {
+    // SAFETY: the caller vouches for the bridge.
+    let host = &unsafe { running(bridge) }.host;
+    let held = host.display.borrow_mut().renderer.input.host.sample();
+    // SAFETY: the caller vouches for the room.
     unsafe { std::ptr::copy_nonoverlapping(held.0.as_ptr(), sample, held.0.len()) };
 }
 
-/// False once a window has been asked to close.
+/// Screen 0 is the TV, 1 the GamePad. False while nothing has been shown there.
 ///
 /// # Safety
-/// `display` must be valid.
+/// As for `nl_bridge_pump_events`; `width` and `height` must be writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_pump_events(display: *mut Display) -> bool {
-    unsafe { (*display).renderer.pump_events() }
-}
-
-/// False while nothing has been shown on the screen.
-///
-/// # Safety
-/// The pointers must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_screen_size(
-    display: *const Display,
+pub unsafe extern "C" fn nl_bridge_screen_size(
+    bridge: *mut NlBridge,
     screen: u32,
     width: *mut u32,
     height: *mut u32,
 ) -> bool {
-    let Some(size) = (unsafe { (*display).renderer.screen_size(screen as usize) }) else {
+    // SAFETY: the caller vouches for the bridge.
+    let host = &unsafe { running(bridge) }.host;
+    let Some(size) = host.display.borrow().renderer.screen_size(screen as usize) else {
         return false;
     };
+    // SAFETY: the caller vouches for both outputs.
     unsafe {
         *width = size.0;
         *height = size.1;
@@ -216,38 +209,46 @@ pub unsafe extern "C" fn nl_display_screen_size(
 /// RGBA rows from the top; `length` is at least width * height * 4.
 ///
 /// # Safety
-/// `display` must be valid and `out` writable for `length` bytes.
+/// As for `nl_bridge_pump_events`; `out` must be writable for `length` bytes.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_read_screen(
-    display: *mut Display,
+pub unsafe extern "C" fn nl_bridge_read_screen(
+    bridge: *mut NlBridge,
     screen: u32,
     out: *mut u8,
     length: usize,
 ) -> bool {
-    unsafe {
+    // SAFETY: the caller vouches for the bridge and the room.
+    let (host, out) = unsafe {
         let out = std::slice::from_raw_parts_mut(out, length);
-        (*display)
-            .renderer
-            .read_screen(screen as usize, out)
-            .is_ok()
-    }
+        (&running(bridge).host, out)
+    };
+    let mut display = host.display.borrow_mut();
+    display.renderer.read_screen(screen as usize, out).is_ok()
 }
 
+/// Frames shown so far.
+///
 /// # Safety
-/// `display` must be valid.
+/// As for `nl_bridge_pump_events`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_frame_count(display: *const Display) -> u64 {
-    unsafe { (*display).frame_count() }
+pub unsafe extern "C" fn nl_bridge_frame_count(bridge: *mut NlBridge) -> u64 {
+    // SAFETY: the caller vouches for the bridge.
+    unsafe { running(bridge) }
+        .host
+        .display
+        .borrow()
+        .frame_count()
 }
 
 /// Frames, draws and what was skipped, one line each. The text lasts until
 /// the next call.
 ///
 /// # Safety
-/// `display` must be valid.
+/// As for `nl_bridge_pump_events`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_display_summary(display: *mut Display) -> NlText {
-    let display = unsafe { &mut *display };
-    display.summary_text = display.summary();
-    display.summary_text.as_str().into()
+pub unsafe extern "C" fn nl_bridge_summary(bridge: *mut NlBridge) -> NlText {
+    // SAFETY: the caller vouches for the bridge.
+    let running = unsafe { running(bridge) };
+    running.summary = running.host.display.borrow().summary();
+    running.summary.as_str().into()
 }

@@ -16,7 +16,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/execution_image.cpp
                                   src/native_hooks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
-target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer PkgConfig::SHADERC)
+target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer)
 target_compile_options(nwiiu_runtime PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
@@ -27,7 +27,8 @@ set(nl_core_library
 set(nl_ppc_library "${nl_workspace}/target/release/libnl_ppc.rlib")
 # Cargo decides what is stale, so this runs on every build.
 add_custom_target(nl_core_build
-    COMMAND "${CARGO}" build --release --package nl-ffi --package nl-ppc
+    COMMAND "${CMAKE_COMMAND}" -E env "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}"
+        "${CARGO}" build --release --package nl-ffi --package nl-ppc
     WORKING_DIRECTORY "${nl_workspace}"
     BYPRODUCTS "${nl_core_library}" "${nl_ppc_library}"
     COMMENT "Building the Nintendo Land core")
@@ -45,7 +46,9 @@ target_include_directories(nwiiu_runtime PUBLIC
     "${nl_workspace}/nl-guest/include"
     "${nl_workspace}/nl-ppc/include"
     "${nl_workspace}/nl-surface/include")
-target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}")
+# After the core, which calls it.
+target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}"
+    PkgConfig::SHADERC)
 
 # The rustup shim would look the toolchain up again for every file.
 execute_process(COMMAND rustc --print sysroot
@@ -90,8 +93,7 @@ endif()
 
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
-    target_sources(nwiiu_runtime PRIVATE src/nl_hooks.cpp
-        src/gx2_render_bridge.cpp)
+    target_sources(nwiiu_runtime PRIVATE src/gx2_render_bridge.cpp)
     target_compile_definitions(nwiiu_runtime PRIVATE NWIIU_NL_CORE)
     target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-ffi/include"
         "${nl_workspace}/nl-draw/include"

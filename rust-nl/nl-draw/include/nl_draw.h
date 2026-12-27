@@ -8,285 +8,143 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include "nl_guest.h"
-#include "nl_render.h"
+typedef struct NlGx2 NlGx2;
 
-typedef struct Display Display;
+/**
+ * The display of a title, or why it could not be had.
+ */
+typedef struct NlBridge NlBridge;
 
-typedef struct NlDisplayConfig {
+/**
+ * Where the sound of the title comes from. The runtime makes its frames, so
+ * they are asked for through it.
+ */
+typedef struct NlSoundSource {
+  void *context;
+  /**
+   * Makes one more frame. False leaves why in `reason`.
+   */
+  bool (*queue_frame)(void *context, NlText *reason);
+  /**
+   * Writes the oldest frame not yet taken to `samples`, if there is one.
+   */
+  bool (*take_frame)(void *context, int16_t *samples);
+  size_t frame_samples;
+  /**
+   * Sample pairs a second.
+   */
+  uint32_t rate;
+} NlSoundSource;
+
+typedef struct NlBridgeConfig {
   /**
    * UTF-8 path of the translated shaders.
    */
-  const uint8_t *shader_pack;
-  size_t shader_pack_length;
-  NlRenderConfig render;
-} NlDisplayConfig;
-
-/**
- * Of no size when the game set none, so everything in it reads as zero.
- */
-typedef struct NlAttributeBuffer {
-  uint32_t address;
-  uint32_t size;
-  uint32_t stride;
-} NlAttributeBuffer;
-
-typedef struct NlUniformBlock {
-  bool valid;
-  uint32_t address;
-  uint32_t size;
-} NlUniformBlock;
-
-/**
- * What the game set for one shader stage.
- */
-typedef struct NlStageState {
+  NlText shader_pack;
   /**
-   * 1024 words.
+   * UTF-8 folder of the title, whose metadata names the windows.
    */
-  const uint32_t *registers;
+  NlText title_root;
+  NlText program_name;
+  bool windows;
+  bool debug;
   /**
-   * Addresses for 32 units.
+   * The GLSL of the renderer's own shaders.
    */
-  const uint32_t *textures;
+  NlText swizzle_vertex;
+  NlText swizzle_fragment;
+  NlText block_fragment;
+  NlText empty_fragment;
   /**
-   * Addresses for 18 units.
+   * Used only with windows.
    */
-  const uint32_t *samplers;
-  /**
-   * Optional bind-time snapshots: 32 * 0x9C bytes, or null to read guest RAM.
-   */
-  const uint8_t *texture_bytes;
-  /**
-   * Optional bind-time snapshots: 18 * 0x0C bytes, or null to read guest RAM.
-   */
-  const uint8_t *sampler_bytes;
-  struct NlUniformBlock blocks[16];
-} NlStageState;
-
-typedef struct NlDrawState {
-  uint32_t primitive;
-  uint32_t count;
-  bool indexed;
-  uint32_t index_type;
-  uint32_t indices;
-  uint32_t base_vertex;
-  uint32_t instances;
-  uint32_t fetch_shader;
-  uint32_t depth_buffer;
-  /**
-   * GX2SetPrimitiveRestartIndex, 1 word.
-   */
-  const uint32_t *restart_index;
-  /**
-   * GX2SetDepthStencilControl, 13 words.
-   */
-  const uint32_t *depth_stencil;
-  /**
-   * GX2SetStencilMask, 6 words.
-   */
-  const uint32_t *stencil_mask;
-  /**
-   * GX2SetPolygonControl, 8 words.
-   */
-  const uint32_t *polygon_control;
-  /**
-   * Front scale and offset, the same for the back, clamp. Never null.
-   */
-  const uint32_t *polygon_offset;
-  /**
-   * GX2SetColorControl, 4 words.
-   */
-  const uint32_t *color_control;
-  /**
-   * GX2SetBlendControl of each target, 8 words.
-   */
-  const uint32_t *blend_controls[8];
-  /**
-   * Address of each GX2ColorBuffer, 1 word.
-   */
-  const uint32_t *color_buffers[8];
-  /**
-   * GX2SetTargetChannelMasks, 8 words.
-   */
-  const uint32_t *channel_masks;
-  /**
-   * GX2SetBlendConstantColor, 4 words.
-   */
-  const uint32_t *blend_constant;
-  /**
-   * GX2SetAlphaTest, 3 words.
-   */
-  const uint32_t *alpha_test;
-  /**
-   * GX2SetViewport, 6 words.
-   */
-  const uint32_t *viewport;
-  /**
-   * GX2SetScissor, 4 words.
-   */
-  const uint32_t *scissor;
-  struct NlAttributeBuffer attribute_buffers[16];
-  struct NlStageState vertex;
-  struct NlStageState pixel;
-} NlDrawState;
+  struct NlSoundSource sound;
+} NlBridgeConfig;
 
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
 /**
- * Null on failure, with the reason in `error`.
+ * Makes the display and has it told of the events of `gx2`, in place of
+ * whoever was. Check `nl_bridge_failure` before anything else.
  *
  * # Safety
- * `config` and everything it points to must be valid, and `error` writable
- * for `capacity` bytes.
+ * `gx2` must come from `nl_gx2_new`, and `config` and what it points to be
+ * valid. The sound functions must be callable until the bridge is destroyed.
  */
-struct Display *nl_display_create(const struct NlDisplayConfig *config,
-                                  uint8_t *error,
-                                  size_t capacity);
+struct NlBridge *nl_bridge_create(const NlGx2 *gx2, const struct NlBridgeConfig *config);
 
 /**
- * # Safety
- * `display` must come from nl_display_create and not be used again.
- */
-void nl_display_destroy(struct Display *display);
-
-/**
- * A shader address of zero means the game set none.
+ * Empty text if the bridge was made.
  *
  * # Safety
- * `display` and `console` must be valid, and the pointers in `state` as its
- * fields say.
+ * `bridge` must come from `nl_bridge_create`.
  */
-void nl_display_draw(struct Display *display,
-                     const NlConsole *console,
-                     const struct NlDrawState *state,
-                     uint32_t vertex_shader,
-                     uint32_t pixel_shader);
+NlText nl_bridge_failure(const struct NlBridge *bridge);
 
 /**
- * # Safety
- * `display` and `console` must be valid; `args` holds the five words of
- * GX2ClearColor.
- */
-void nl_display_clear_color(struct Display *display,
-                            const NlConsole *console,
-                            const uint32_t *args);
-
-/**
- * # Safety
- * `display` and `console` must be valid; `args` holds the four words of
- * GX2ClearDepthStencilEx.
- */
-void nl_display_clear_depth(struct Display *display,
-                            const NlConsole *console,
-                            const uint32_t *args);
-
-/**
- * # Safety
- * `display` and `console` must be valid; `args` holds the six words of
- * GX2CopySurface.
- */
-void nl_display_copy_surface(struct Display *display,
-                             const NlConsole *console,
-                             const uint32_t *args);
-
-/**
- * Screen 0 is the TV, 1 the GamePad; the size is its scan buffer's.
+ * Whoever is told of the events then, nobody is afterwards.
  *
  * # Safety
- * `display` and `console` must be valid.
+ * `bridge` must come from `nl_bridge_create` and not be used again.
  */
-void nl_display_scan_out(struct Display *display,
-                         const NlConsole *console,
-                         uint32_t color_buffer,
-                         uint32_t screen,
-                         uint32_t width,
-                         uint32_t height);
+void nl_bridge_destroy(struct NlBridge *bridge);
 
 /**
- * # Safety
- * `display` must be valid.
- */
-void nl_display_swap(struct Display *display);
-
-/**
- * Counts something the caller had to leave out.
+ * Plays the sound that is due and handles the windows. False once a window
+ * has been asked to close. After a failed sound frame the windows are left
+ * for the next call.
  *
  * # Safety
- * `display` must be valid and `reason` readable.
+ * `bridge` must come from `nl_bridge_create` and have no failure.
  */
-void nl_display_skip(struct Display *display, NlText reason);
-
-/**
- * The sound frames to make for the time since the last call.
- *
- * # Safety
- * `display` must be valid.
- */
-uint32_t nl_display_sound_frames_due(struct Display *display);
-
-/**
- * Queues interleaved stereo taken at `rate` frames a second.
- *
- * # Safety
- * `display` must be valid and `samples` readable for `count` values.
- */
-void nl_display_play_audio(struct Display *display,
-                           const int16_t *samples,
-                           size_t count,
-                           uint32_t rate);
+bool nl_bridge_pump_events(struct NlBridge *bridge);
 
 /**
  * Writes the GamePad as the keyboard, mouse and gamepad hold it, in the
  * console's own layout.
  *
  * # Safety
- * `display` must be valid and `sample` writable for 0xAC bytes.
+ * As for `nl_bridge_pump_events`; `sample` must be writable for 0xAC bytes.
  */
-void nl_display_read_gamepad(struct Display *display, uint8_t *sample);
+void nl_bridge_read_gamepad(struct NlBridge *bridge, uint8_t *sample);
 
 /**
- * False once a window has been asked to close.
+ * Screen 0 is the TV, 1 the GamePad. False while nothing has been shown there.
  *
  * # Safety
- * `display` must be valid.
+ * As for `nl_bridge_pump_events`; `width` and `height` must be writable.
  */
-bool nl_display_pump_events(struct Display *display);
-
-/**
- * False while nothing has been shown on the screen.
- *
- * # Safety
- * The pointers must be valid.
- */
-bool nl_display_screen_size(const struct Display *display,
-                            uint32_t screen,
-                            uint32_t *width,
-                            uint32_t *height);
+bool nl_bridge_screen_size(struct NlBridge *bridge,
+                           uint32_t screen,
+                           uint32_t *width,
+                           uint32_t *height);
 
 /**
  * RGBA rows from the top; `length` is at least width * height * 4.
  *
  * # Safety
- * `display` must be valid and `out` writable for `length` bytes.
+ * As for `nl_bridge_pump_events`; `out` must be writable for `length` bytes.
  */
-bool nl_display_read_screen(struct Display *display, uint32_t screen, uint8_t *out, size_t length);
+bool nl_bridge_read_screen(struct NlBridge *bridge, uint32_t screen, uint8_t *out, size_t length);
 
 /**
+ * Frames shown so far.
+ *
  * # Safety
- * `display` must be valid.
+ * As for `nl_bridge_pump_events`.
  */
-uint64_t nl_display_frame_count(const struct Display *display);
+uint64_t nl_bridge_frame_count(struct NlBridge *bridge);
 
 /**
  * Frames, draws and what was skipped, one line each. The text lasts until
  * the next call.
  *
  * # Safety
- * `display` must be valid.
+ * As for `nl_bridge_pump_events`.
  */
-NlText nl_display_summary(struct Display *display);
+NlText nl_bridge_summary(struct NlBridge *bridge);
 
 #ifdef __cplusplus
 }  // extern "C"

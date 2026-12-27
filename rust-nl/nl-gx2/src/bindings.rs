@@ -117,19 +117,21 @@ impl StageBindings {
         memory.read(descriptor, &mut slots[unit])
     }
 
-    pub fn texture_bytes(&self, pixel: bool) -> *const u8 {
+    /// The texture descriptors bound to a stage, one after another.
+    pub fn texture_bytes(&self, pixel: bool) -> &[u8] {
         if pixel {
-            self.current.pixel_textures.as_ptr().cast()
+            self.current.pixel_textures.as_flattened()
         } else {
-            self.current.vertex_textures.as_ptr().cast()
+            self.current.vertex_textures.as_flattened()
         }
     }
 
-    pub fn sampler_bytes(&self, pixel: bool) -> *const u8 {
+    /// The sampler descriptors bound to a stage, one after another.
+    pub fn sampler_bytes(&self, pixel: bool) -> &[u8] {
         if pixel {
-            self.current.pixel_samplers.as_ptr().cast()
+            self.current.pixel_samplers.as_flattened()
         } else {
-            self.current.vertex_samplers.as_ptr().cast()
+            self.current.vertex_samplers.as_flattened()
         }
     }
 }
@@ -153,24 +155,14 @@ mod tests {
         let garbage = [0xAAu8; TEXTURE_SNAPSHOT_BYTES];
         ram.write(BASE, &garbage).unwrap();
 
-        let snap = unsafe {
-            std::slice::from_raw_parts(
-                bindings.texture_bytes(true),
-                TEXTURE_UNITS * TEXTURE_SNAPSHOT_BYTES,
-            )
-        };
+        let snap = &bindings.texture_bytes(true)[..TEXTURE_UNITS * TEXTURE_SNAPSHOT_BYTES];
         assert_eq!(
             &snap[3 * TEXTURE_SNAPSHOT_BYTES..4 * TEXTURE_SNAPSHOT_BYTES],
             &tex
         );
 
         bindings.set_texture(&ram, true, 3, 0).unwrap();
-        let cleared = unsafe {
-            std::slice::from_raw_parts(
-                bindings.texture_bytes(true),
-                TEXTURE_UNITS * TEXTURE_SNAPSHOT_BYTES,
-            )
-        };
+        let cleared = &bindings.texture_bytes(true)[..TEXTURE_UNITS * TEXTURE_SNAPSHOT_BYTES];
         assert_eq!(
             &cleared[3 * TEXTURE_SNAPSHOT_BYTES..4 * TEXTURE_SNAPSHOT_BYTES],
             &[0u8; TEXTURE_SNAPSHOT_BYTES]
@@ -196,15 +188,11 @@ mod tests {
         bindings.save_context(2);
 
         assert!(bindings.load_context(1));
-        let snap1 = unsafe {
-            std::slice::from_raw_parts(bindings.texture_bytes(true), TEXTURE_SNAPSHOT_BYTES)
-        };
+        let snap1 = &bindings.texture_bytes(true)[..TEXTURE_SNAPSHOT_BYTES];
         assert_eq!(snap1[0], 0xAA);
 
         assert!(bindings.load_context(2));
-        let snap2 = unsafe {
-            std::slice::from_raw_parts(bindings.texture_bytes(true), TEXTURE_SNAPSHOT_BYTES)
-        };
+        let snap2 = &bindings.texture_bytes(true)[..TEXTURE_SNAPSHOT_BYTES];
         assert_eq!(snap2[0], 0xBB);
 
         assert!(!bindings.load_context(99));

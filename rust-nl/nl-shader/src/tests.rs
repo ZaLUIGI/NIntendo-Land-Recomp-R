@@ -198,12 +198,7 @@ fn a_texel_fetch_and_texture_info_emit_integer_queries() {
         3 << 20 | 3 << 23 | 4 << 26 | 3 << 29,
         0,
     ];
-    let ld = [
-        0x03 | 2 << 16,
-        XYZW << 9,
-        1 << 23 | 4 << 26 | 3 << 29,
-        0,
-    ];
+    let ld = [0x03 | 2 << 16, XYZW << 9, 1 << 23 | 4 << 26 | 3 << 29, 0];
     let mut words = vec![2, TEX_CLAUSE | 1 << 10];
     words.extend(export(PIXEL, 0, 0));
     words.extend(info);

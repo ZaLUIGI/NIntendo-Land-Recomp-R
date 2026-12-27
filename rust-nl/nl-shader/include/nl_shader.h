@@ -29,6 +29,8 @@ typedef uint8_t NlSamplerKind;
 #endif // __STDC_VERSION__ >= 202311L
 #endif // __cplusplus
 
+typedef struct NlCompiledShader NlCompiledShader;
+
 /**
  * A loaded shader pack.
  */
@@ -210,6 +212,16 @@ typedef struct NlPackedShader {
   size_t uniform_block_count;
 } NlPackedShader;
 
+typedef struct NlCompiledView {
+  bool ok;
+  const uint32_t *words;
+  size_t word_count;
+  /**
+   * Where the compile failed, with the message and the source.
+   */
+  NlText place;
+} NlCompiledView;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -374,6 +386,63 @@ void nl_shader_pack_writer_add(struct NlShaderPackWriter *writer,
 const uint8_t *nl_shader_pack_writer_bytes(struct NlShaderPackWriter *writer,
                                            size_t *length,
                                            NlReason *reason);
+
+extern void *shaderc_compiler_initialize(void);
+
+extern void shaderc_compiler_release(void *compiler);
+
+extern void *shaderc_compile_options_initialize(void);
+
+extern void shaderc_compile_options_release(void *options);
+
+extern void shaderc_compile_options_set_target_env(void *options, int target, uint32_t version);
+
+extern void shaderc_compile_options_set_target_spirv(void *options, int version);
+
+extern void shaderc_compile_options_set_warnings_as_errors(void *options);
+
+extern void shaderc_compile_options_set_optimization_level(void *options, int level);
+
+extern void *shaderc_compile_into_spv(void *compiler,
+                                      const char *source,
+                                      size_t length,
+                                      int kind,
+                                      const char *file_name,
+                                      const char *entry_point,
+                                      const void *options);
+
+extern void shaderc_result_release(void *result);
+
+extern int shaderc_result_get_compilation_status(const void *result);
+
+extern const char *shaderc_result_get_error_message(const void *result);
+
+extern const char *shaderc_result_get_bytes(const void *result);
+
+extern size_t shaderc_result_get_length(const void *result);
+
+/**
+ * Compiles the GLSL of a translated vertex or pixel shader. Must be given
+ * back to `nl_compiled_shader_free`.
+ *
+ * # Safety
+ * `source` must be readable for its length.
+ */
+struct NlCompiledShader *nl_compile_latte_shader(NlText source, bool pixel, bool optimize);
+
+/**
+ * The pointers of the view last until the shader is freed.
+ *
+ * # Safety
+ * `shader` must come from `nl_compile_latte_shader`, and `view` be writable.
+ */
+void nl_compiled_shader_view(const struct NlCompiledShader *shader, struct NlCompiledView *view);
+
+/**
+ * # Safety
+ * `shader` must come from `nl_compile_latte_shader` and not be used again.
+ */
+void nl_compiled_shader_free(struct NlCompiledShader *shader);
 
 #ifdef __cplusplus
 }  // extern "C"

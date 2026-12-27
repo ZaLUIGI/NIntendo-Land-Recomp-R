@@ -111,14 +111,6 @@ void Gx2Runtime::attach_event_callback(void* context,
                       gpu_surfaces);
 }
 
-const uint8_t* Gx2Runtime::texture_snapshot(bool pixel) const {
-    return nl_gx2_texture_bytes(gx2_.get(), pixel);
-}
-
-const uint8_t* Gx2Runtime::sampler_snapshot(bool pixel) const {
-    return nl_gx2_sampler_bytes(gx2_.get(), pixel);
-}
-
 std::vector<std::pair<uint32_t, uint32_t>>
 Gx2Runtime::take_texture_invalidates() {
     std::vector<std::pair<uint32_t, uint32_t>> ranges;

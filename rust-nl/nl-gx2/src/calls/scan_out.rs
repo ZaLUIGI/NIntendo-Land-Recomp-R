@@ -168,7 +168,7 @@ fn copy_to_scan(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
         state.last_scan_copy.set([color_buffer, target]);
         state.scan_copy_count = state.scan_copy_count.wrapping_add(1);
     }
-    notify(shared, guest.console, Event::CopyScanBuffer)
+    notify(shared, guest.memory, guest.console, Event::CopyScanBuffer)
 }
 
 fn last_frame(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
