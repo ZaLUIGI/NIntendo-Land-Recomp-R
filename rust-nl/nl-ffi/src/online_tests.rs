@@ -1,12 +1,11 @@
 //! Two sessions in one process, each driven the way the game drives its own.
 
-use crate::network::INPUT_DELAY;
-use crate::online::{Mode, Online, OnlineConfig};
 use crate::session::Session;
 use crate::test_guest::{READER_ADDRESS, REMOTE_BASE, gamepad_guest, remote_guest};
 use nl_input::buttons::gamepad as pad;
 use nl_input::{GamepadSample, REMOTE_SAMPLE_SIZE, RemoteSample, SAMPLE_SIZE, remote_from_gamepad};
 use nl_mii::random_mii;
+use nl_online::{INPUT_DELAY, Mode, Online, OnlineConfig};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};

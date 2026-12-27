@@ -55,12 +55,10 @@ in the previous sample. The device type, error and pointer bytes are zero and
 the data format is 2, as the emulator reports them for a remote with no motion
 source; acceleration is zero.
 
-`nl-net` carries a lobby and each seat's controller input over TCP, with no
-knowledge of the game. A `Host` listens, seats up to five players (seat 0 is the
-GamePad, seats 1 to 4 the Wii Remotes), and after `start` collects every seat's
-sample per frame and sends each complete frame, in order, to all players. A
-`Client` joins a host and sends its own samples. Both are polled once per frame
-and never block, except that `Client::connect` waits for the connection.
+Online play (`nl-net` and `nl-online`) lives in the sibling `nl-online`
+repository. This workspace builds offline by default; enable the optional
+`online` feature on `nl-ffi` (`--features online`) when `nl-online` sits beside
+this repository to turn on `NL_HOST`, `NL_JOIN` and `NL_PLAYERS`.
 
 `nl-mii` works with Wii U Mii data and `nl-ffi` uses it for the Mii a player
 sends to the lobby. It has the 96-byte

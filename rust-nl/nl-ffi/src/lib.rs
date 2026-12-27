@@ -2,11 +2,8 @@
 //! these functions through hooks that its profile binds to guest addresses.
 
 mod guest;
-mod network;
-mod online;
-#[cfg(test)]
+#[cfg(all(test, feature = "online"))]
 mod online_tests;
-mod play;
 mod session;
 #[cfg(test)]
 mod test_guest;

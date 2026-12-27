@@ -1,14 +1,20 @@
 //! What the core remembers between hook calls.
 
 use crate::guest::{NlGuest, SAMPLES_READ};
-use crate::online::{FRAME_WAIT, Mode, OFFLINE_STATUS, Online, OnlineConfig};
-use nl_input::{GamepadSample, Playback, REMOTE_SAMPLE_SIZE, Recorder, SAMPLE_SIZE};
+use nl_input::{GamepadSample, Playback, Recorder};
 use nl_mii::{NAME_LENGTH, StoreData};
-use nl_net::GAMEPAD_SEAT;
+#[cfg(feature = "online")]
+use nl_input::{REMOTE_SAMPLE_SIZE, SAMPLE_SIZE};
+#[cfg(feature = "online")]
+use nl_online::{FRAME_WAIT, GAMEPAD_SEAT, Mode, OFFLINE_STATUS, Online, OnlineConfig};
 use std::fs::{self, File};
+#[cfg(feature = "online")]
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, OnceLock};
+
+#[cfg(not(feature = "online"))]
+const OFFLINE_STATUS: &str = "role offline seat - play frame -";
 
 /// The game calls its GamePad read from one place, with the object that
 /// keeps the samples in r31; the number of samples comes back in r3.
@@ -21,15 +27,19 @@ const READER_ERROR: u32 = 0xAD8;
 const REMOTE_SLOT: usize = 31;
 const FIRST_REMOTE_SLOT: usize = 30;
 const REMOTE_SLOT_SIZE: u32 = 0xF08;
+#[cfg(feature = "online")]
 const REMOTE_ERROR: u32 = 0xF04;
 const REMOTE_CHANNELS: usize = 4;
 /// Seat 0 is the GamePad; the remotes sit in the seats after it.
+#[cfg(feature = "online")]
 const FIRST_REMOTE_SEAT: u8 = 1;
 
 const FRAMES_PER_TRACE_LINE: u64 = 600;
 
 const DEFAULT_NAME: &str = "Player";
+#[cfg(feature = "online")]
 const DEFAULT_PLAYERS: usize = 2;
+#[cfg(feature = "online")]
 const PLAYER_COUNTS: std::ops::RangeInclusive<usize> = 2..=5;
 
 #[derive(Default)]
@@ -40,6 +50,7 @@ pub(crate) struct Session {
     gamepad: GamepadSample,
     recorder: Option<Recorder<File>>,
     playback: Option<Playback>,
+    #[cfg(feature = "online")]
     online: Option<Online>,
     trace: bool,
 }
@@ -72,10 +83,12 @@ impl Session {
                 .ok()
         });
         let trace = std::env::var_os("NL_TRACE").is_some();
+        #[cfg(feature = "online")]
         let online = online_config_from_environment(trace).and_then(Online::new);
         Self {
             recorder,
             playback,
+            #[cfg(feature = "online")]
             online,
             trace,
             ..Self::default()
@@ -85,16 +98,20 @@ impl Session {
     pub(crate) fn frame_ended(&mut self) {
         self.frames += 1;
         if self.trace && self.frames.is_multiple_of(FRAMES_PER_TRACE_LINE) {
+            #[cfg(feature = "online")]
+            let status = self
+                .online
+                .as_ref()
+                .map_or(OFFLINE_STATUS.to_string(), Online::status);
+            #[cfg(not(feature = "online"))]
+            let status = OFFLINE_STATUS.to_string();
             eprintln!(
-                "nl-core: frame {} gamepad reads {} remote reads {:?} held {:08x} touch {:?} {}",
+                "nl-core: frame {} gamepad reads {} remote reads {:?} held {:08x} touch {:?} {status}",
                 self.frames,
                 self.gamepad_reads,
                 self.remote_reads,
                 self.gamepad.held(),
                 self.gamepad.touch(),
-                self.online
-                    .as_ref()
-                    .map_or(OFFLINE_STATUS.to_string(), Online::status)
             );
         }
     }
@@ -107,6 +124,7 @@ impl Session {
         let error = reader.wrapping_add(READER_ERROR);
 
         self.take_local_gamepad(guest, read, samples, error);
+        #[cfg(feature = "online")]
         if let Some(online) = &mut self.online {
             online.read_gamepad(&self.gamepad);
             if let Some(sample) = online
@@ -125,16 +143,19 @@ impl Session {
         };
         self.remote_reads[channel] += 1;
 
-        let seat = FIRST_REMOTE_SEAT + channel as u8;
-        let Some(sample) = self
-            .online
-            .as_ref()
-            .and_then(|online| online.seat_sample(seat))
-        else {
-            return;
-        };
-        if sample.len() == REMOTE_SAMPLE_SIZE {
-            guest.replace_first_sample(slot, slot.wrapping_add(REMOTE_ERROR), sample);
+        #[cfg(feature = "online")]
+        {
+            let seat = FIRST_REMOTE_SEAT + channel as u8;
+            let Some(sample) = self
+                .online
+                .as_ref()
+                .and_then(|online| online.seat_sample(seat))
+            else {
+                return;
+            };
+            if sample.len() == REMOTE_SAMPLE_SIZE {
+                guest.replace_first_sample(slot, slot.wrapping_add(REMOTE_ERROR), sample);
+            }
         }
     }
 
@@ -164,7 +185,7 @@ impl Session {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "online"))]
 impl Session {
     pub(crate) fn with_online(online: Online) -> Self {
         Self {
@@ -190,6 +211,7 @@ fn remote_channel(slot: u32, first_slot: u32) -> Option<usize> {
 
 /// `NL_HOST=<ip:port>` or `NL_JOIN=<ip:port>` turn online play on, with
 /// `NL_NAME`, `NL_MII` and, for the host, `NL_PLAYERS` to describe the player.
+#[cfg(feature = "online")]
 fn online_config_from_environment(trace: bool) -> Option<OnlineConfig> {
     let host = std::env::var("NL_HOST").ok();
     let join = std::env::var("NL_JOIN").ok();
@@ -218,12 +240,14 @@ fn online_config_from_environment(trace: bool) -> Option<OnlineConfig> {
     })
 }
 
+#[cfg(feature = "online")]
 fn parse_address(text: &str) -> Option<SocketAddr> {
     text.parse()
         .inspect_err(|error| eprintln!("nl-core: {text:?} is not an ip:port address: {error}"))
         .ok()
 }
 
+#[cfg(feature = "online")]
 fn players_from_environment() -> Option<usize> {
     let Ok(text) = std::env::var("NL_PLAYERS") else {
         return Some(DEFAULT_PLAYERS);

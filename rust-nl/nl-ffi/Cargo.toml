@@ -10,6 +10,10 @@ build = "build.rs"
 name = "nl_core"
 crate-type = ["staticlib", "rlib"]
 
+[features]
+default = []
+online = ["dep:nl-online"]
+
 [dependencies]
 nl-coreinit = { path = "../nl-coreinit" }
 nl-input = { path = "../nl-input" }
@@ -19,7 +23,7 @@ nl-guest = { path = "../nl-guest" }
 nl-gx2 = { path = "../nl-gx2" }
 nl-kernel = { path = "../nl-kernel" }
 nl-mii = { path = "../nl-mii" }
-nl-net = { path = "../nl-net" }
+nl-online = { path = "../../../nl-online/nl-online", optional = true }
 nl-ppc = { path = "../nl-ppc" }
 nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }

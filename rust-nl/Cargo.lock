@@ -197,7 +197,7 @@ dependencies = [
  "nl-input",
  "nl-kernel",
  "nl-mii",
- "nl-net",
+ "nl-online",
  "nl-ppc",
  "nl-recompiler",
  "nl-render",
@@ -251,6 +251,15 @@ name = "nl-net"
 version = "0.1.0"
 dependencies = [
  "nl-mii",
+]
+
+[[package]]
+name = "nl-online"
+version = "0.1.0"
+dependencies = [
+ "nl-input",
+ "nl-mii",
+ "nl-net",
 ]
 
 [[package]]
