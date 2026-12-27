@@ -9,6 +9,8 @@ use crate::emitter::{
 use crate::stage::{NlSamplerEntry, NlSamplerKind};
 
 const TEX_VERTEX_FETCH: u32 = 0x00;
+const TEX_LD: u32 = 0x03;
+const TEX_GET_TEXTURE_INFO: u32 = 0x04;
 const TEX_GET_GRADIENTS_H: u32 = 0x07;
 const TEX_GET_GRADIENTS_V: u32 = 0x08;
 const TEX_SET_CUBE_INDEX: u32 = 0x0E;
@@ -339,10 +341,81 @@ impl Emitter<'_> {
         Ok(format!("{function}(vec4({components}))"))
     }
 
+    fn int_coordinate(&self, fetch: Fetch, axis: u32) -> Result<String, ShaderError> {
+        let select = fetch.coordinate_select(axis);
+        if select < 4 {
+            let source = fetch.source();
+            Ok(format!("floatBitsToInt({})", selected(&source, select)?))
+        } else {
+            Ok("0".into())
+        }
+    }
+
+    fn texel_fetch(&mut self, fetch: Fetch) -> Result<String, ShaderError> {
+        fetch.check_unit()?;
+        let kind = plain_sampler_kind(fetch.w1, fetch.coordinate_select(2));
+        if kind == NlSamplerKind::Volume && fetch.has_offset() {
+            return Err(fetch.fail("volume texel fetch with an offset"));
+        }
+        let x = self.int_coordinate(fetch, 0)?;
+        let y = self.int_coordinate(fetch, 1)?;
+        let coordinate = if kind == NlSamplerKind::Plain2D {
+            format!("ivec2({x}, {y})")
+        } else {
+            let z = self.int_coordinate(fetch, 2)?;
+            format!("ivec3({x}, {y}, {z})")
+        };
+        let lod = self.int_coordinate(fetch, 3)?;
+        let sampler = self.sampler_name(fetch.resource(), kind);
+        let suffix = if fetch.has_offset() { "Offset" } else { "" };
+        let mut call = format!("texelFetch{suffix}({sampler}, {coordinate}, {lod}");
+        if fetch.has_offset() {
+            call.push_str(&fetch.texel_offset()?);
+        }
+        call.push(')');
+        Ok(call)
+    }
+
+    fn texture_info_fetch(&mut self, fetch: Fetch) -> Result<String, ShaderError> {
+        fetch.check_unit()?;
+        let unit = fetch.resource();
+        let kind = self
+            .sampler_entries
+            .iter()
+            .find(|entry| entry.unit == unit)
+            .map(|entry| entry.kind)
+            .unwrap_or_else(|| {
+                if fetch.coordinate_select(2) >= 4 {
+                    NlSamplerKind::Plain2D
+                } else {
+                    NlSamplerKind::Array2D
+                }
+            });
+        let lod = self.int_coordinate(fetch, 3)?;
+        let sampler = self.sampler_name(unit, kind);
+        let size = format!("textureSize({sampler}, {lod})");
+        let levels = format!("textureQueryLevels({sampler})");
+        let info = match kind {
+            NlSamplerKind::Plain2D | NlSamplerKind::DepthCompare2D | NlSamplerKind::Cube => {
+                format!("ivec4({size}, 1, {levels})")
+            }
+            NlSamplerKind::Array2D | NlSamplerKind::Volume | NlSamplerKind::CubeArray => {
+                format!("ivec4({size}, {levels})")
+            }
+        };
+        Ok(format!("intBitsToFloat({info})"))
+    }
+
     fn stage_texture_fetch(&mut self, fetch: Fetch) -> Result<String, ShaderError> {
         let opcode = fetch.opcode();
         if matches!(opcode, TEX_GET_GRADIENTS_H | TEX_GET_GRADIENTS_V) {
             return self.gradient_fetch(fetch);
+        }
+        if opcode == TEX_LD {
+            return self.texel_fetch(fetch);
+        }
+        if opcode == TEX_GET_TEXTURE_INFO {
+            return self.texture_info_fetch(fetch);
         }
         let compare = opcode == TEX_SAMPLE_COMPARE;
         if !is_sample(opcode) && !compare {

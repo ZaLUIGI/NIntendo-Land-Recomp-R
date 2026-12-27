@@ -188,3 +188,36 @@ fn a_shader_pair_puts_attributes_in_the_registers_the_semantic_table_names() {
             .contains("  R[2] = vec4(a0.x, a0.y, a0.z, a0.w);\n")
     );
 }
+
+#[test]
+fn a_texel_fetch_and_texture_info_emit_integer_queries() {
+    let info_sel = 1 << 3 | 7 << 6 | 7 << 9;
+    let info = [
+        0x04,
+        1 | info_sel << 9 | 0xF << 28,
+        3 << 20 | 3 << 23 | 4 << 26 | 3 << 29,
+        0,
+    ];
+    let ld = [
+        0x03 | 2 << 16,
+        XYZW << 9,
+        1 << 23 | 4 << 26 | 3 << 29,
+        0,
+    ];
+    let mut words = vec![2, TEX_CLAUSE | 1 << 10];
+    words.extend(export(PIXEL, 0, 0));
+    words.extend(info);
+    words.extend(ld);
+    let stage = translate_latte_pixel(&[], &bytes(&words)).unwrap();
+    let unit = NlSamplerEntry {
+        unit: 0,
+        kind: NlSamplerKind::Plain2D,
+    };
+    assert_eq!(stage.samplers, [unit]);
+    assert!(stage.glsl.contains(
+        "intBitsToFloat(ivec4(textureSize(tex0, floatBitsToInt(R[0].w)), 1, textureQueryLevels(tex0)))"
+    ));
+    assert!(stage.glsl.contains(
+        "texelFetch(tex0, ivec2(floatBitsToInt(R[2].x), floatBitsToInt(R[2].y)), floatBitsToInt(R[2].w))"
+    ));
+}
