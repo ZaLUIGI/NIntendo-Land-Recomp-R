@@ -2,10 +2,13 @@
 
 use crate::buffers::{self, NlScanTarget};
 use crate::commands;
+use crate::display_list::{DisplayLists, NlPayloadKind, ReplayDispatch};
 use crate::fetch_shader;
+use crate::init::{self, NlGx2InitParams};
 use crate::sampler;
 use crate::texture;
 use nl_guest::{NlConsole, NlText};
+use std::ffi::c_void;
 
 unsafe fn text<'a>(value: NlText) -> &'a str {
     unsafe { value.as_str() }.unwrap_or("")
@@ -317,4 +320,107 @@ pub unsafe extern "C" fn nl_gx2_setup_context_state_ex(
     flags: u32,
 ) -> bool {
     buffers::setup_context_state_ex(unsafe { &mut *console }, address, flags).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid and `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_parse_init(
+    console: *mut NlConsole,
+    attributes: u32,
+    out: *mut NlGx2InitParams,
+) -> bool {
+    match init::parse_init(unsafe { &mut *console }, attributes) {
+        Ok(params) => {
+            unsafe { out.write(params) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_gx2_display_lists_new() -> *mut DisplayLists {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `lists` must come from `nl_gx2_display_lists_new` and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_display_lists_free(lists: *mut DisplayLists) {
+    if !lists.is_null() {
+        drop(unsafe { Box::from_raw(lists) });
+    }
+}
+
+/// # Safety
+/// `lists` must be valid and `core` in `0..3`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_display_lists_begin(
+    lists: *mut DisplayLists,
+    core: u32,
+    nested: bool,
+) {
+    unsafe { (*lists).begin(core as usize, nested) };
+}
+
+/// # Safety
+/// `lists` and `console` must be valid, `core` in `0..3`, `gpr` readable for
+/// 8 words, `fpr` readable for 8 words.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nl_gx2_display_lists_record(
+    lists: *mut DisplayLists,
+    console: *mut NlConsole,
+    core: u32,
+    command: u32,
+    gpr: *const u32,
+    fpr: *const u64,
+    stack_base: u32,
+    stack_words: u8,
+    payload_kind: NlPayloadKind,
+    payload_bytes: u32,
+) -> bool {
+    unsafe {
+        (*lists)
+            .record(
+                &mut *console,
+                core as usize,
+                command,
+                *gpr.cast(),
+                *fpr.cast(),
+                stack_base,
+                stack_words,
+                payload_kind,
+                payload_bytes,
+            )
+            .is_ok()
+    }
+}
+
+/// # Safety
+/// `lists` must be valid and `core` in `0..3`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_display_lists_end(
+    lists: *mut DisplayLists,
+    core: u32,
+    address: u32,
+    size: u32,
+    pop: bool,
+) -> u32 {
+    unsafe { (*lists).end(core as usize, address, size, pop) }
+}
+
+/// # Safety
+/// `lists` and `console` must be valid, and `dispatch` safe for `context`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_display_lists_call(
+    lists: *mut DisplayLists,
+    console: *mut NlConsole,
+    address: u32,
+    size: u32,
+    context: *mut c_void,
+    dispatch: ReplayDispatch,
+) -> bool {
+    unsafe { (*lists).call(&mut *console, address, size, context, dispatch) }.is_ok()
 }

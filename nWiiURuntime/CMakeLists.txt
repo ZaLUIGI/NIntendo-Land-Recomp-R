@@ -10,7 +10,6 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/latte_program_id.cpp
                                   src/guest_surface.cpp
                                   src/gx2_commands.cpp
-                                  src/gx2_display_lists.cpp
                                   src/gx2_surface_copy.cpp
                                   src/cafe_coreinit.cpp
                                   src/rust_library.cpp

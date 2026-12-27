@@ -1,13 +1,15 @@
 #pragma once
 #include <array>
 #include "runtime/executor.h"
-#include "runtime/gx2_display_lists.h"
 #include <cstddef>
+#include <memory>
 
 #include <span>
 #include <vector>
 #include <utility>
 #include <cstdint>
+
+struct DisplayLists;
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -228,9 +230,6 @@ private:
                                    const Gx2ScanBufferState& scan,
                                    uint32_t pc);
     void call_display_list(uint32_t address, uint32_t size, uint32_t pc);
-    void replay_display_list(RecordedDisplayList& display_list, uint32_t size,
-                             uint32_t pc);
-    void reserve_replay_data(RecordedDisplayList& display_list, uint32_t pc);
     void notify(Gx2Event event) const {
         if (event_callback_ != nullptr) {
             event_callback_(event_context_, event, state_);
@@ -244,14 +243,12 @@ private:
     Gx2State state_;
     std::vector<HleHandler> display_list_handlers_;
     std::vector<std::string> display_list_handler_names_;
+    struct DisplayListsDeleter {
+        void operator()(DisplayLists* lists) const;
+    };
     std::vector<uint8_t> display_list_stack_words_;
     std::vector<uint32_t> display_list_payload_bytes_;
-    std::array<std::vector<RecordedDisplayListCommand>, 3>
-        recording_display_lists_;
-    std::array<std::array<std::vector<RecordedDisplayListCommand>, 4>, 3>
-        recording_display_list_stack_;
-    Gx2DisplayLists recorded_display_lists_;
+    std::unique_ptr<DisplayLists, DisplayListsDeleter> display_lists_store_;
     std::vector<std::pair<uint32_t, uint32_t>> pending_texture_invalidates_;
-    uint32_t replay_data_cursor_{0x1000};
 };
 } // namespace nwii::runtime

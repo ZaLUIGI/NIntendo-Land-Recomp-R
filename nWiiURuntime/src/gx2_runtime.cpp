@@ -22,12 +22,9 @@
 
 namespace nwii::runtime {
 namespace {
-constexpr uint32_t kDefaultCommandBufferSize = 0x400000;
-constexpr uint32_t kMinimumCommandBufferSize = 0x2000;
 constexpr uint32_t kDisplayListCommandTokenSize = 4;
 constexpr uint32_t kDisplayListReplayScratch = 0x50000000;
 constexpr uint32_t kDisplayListReplayScratchSize = 0x10000000;
-constexpr uint32_t kDefaultAppIoStackSize = 0x1000;
 constexpr uint32_t kColorBufferSize = 0x9C;
 constexpr uint32_t kTextureSize = 0x9C;
 constexpr uint32_t kScanTargetTv = 1;
@@ -308,75 +305,19 @@ void init_sampler_border_type(GuestMemory& memory, CPUContext& cpu) {
 }
 
 Gx2State parse_init(GuestMemory& memory, uint32_t attributes, uint32_t pc) {
+    NlGx2InitParams params{};
+    with_gx2(memory, pc, [&](NlConsole* console) {
+        return nl_gx2_parse_init(console, attributes, &params);
+    });
     Gx2State pending;
-    pending.command_buffer_size = kDefaultCommandBufferSize;
-    pending.app_io_stack_size = kDefaultAppIoStackSize;
-
-    for (uint32_t cursor = attributes; cursor != 0;) {
-        const auto id = memory.read32(cursor, pc);
-        if (id == 0) {
-            break;
-        }
-        const auto value = memory.read32(cursor + 4, pc);
-        switch (id) {
-        case 1:
-            pending.command_buffer_base = value;
-            break;
-        case 2:
-            pending.command_buffer_size = value;
-            break;
-        case 7:
-            pending.argc = value;
-            break;
-        case 8:
-            pending.argv = value;
-            break;
-        case 9:
-            pending.profile_mode = value;
-            break;
-        case 10:
-            pending.toss_stage = value;
-            break;
-        case 11:
-            pending.app_io_stack_size = value;
-            break;
-        default:
-            break;
-        }
-        cursor += 8;
-    }
-
-    if (pending.command_buffer_size < kMinimumCommandBufferSize) {
-        pending.command_buffer_size = kMinimumCommandBufferSize;
-    }
-    const auto base = static_cast<uint64_t>(pending.command_buffer_base);
-    const auto size = static_cast<uint64_t>(pending.command_buffer_size);
-    const auto stack_size = static_cast<uint64_t>(pending.app_io_stack_size);
-    if (pending.command_buffer_base == 0 || stack_size > size ||
-        base + size > 0x100000000ull) {
-        throw GuestFault("invalid GX2 command buffer pool",
-                         pending.command_buffer_base,
-                         pending.command_buffer_size, pc,
-                         MemoryAccess::write);
-    }
-    memory.validate_range(pending.command_buffer_base,
-                          pending.command_buffer_size, pc,
-                          MemoryAccess::write);
-
-    const auto unaligned_stack = base + size - stack_size;
-    const auto stack_base = (unaligned_stack + 63u) & ~uint64_t{63u};
-    const auto end = base + size;
-    if (stack_base > end) {
-        throw GuestFault("invalid GX2 AppIo stack",
-                         pending.command_buffer_base,
-                         pending.command_buffer_size, pc,
-                         MemoryAccess::write);
-    }
-    pending.app_io_stack_base = static_cast<uint32_t>(stack_base);
-    pending.app_io_stack_size = static_cast<uint32_t>(end - stack_base);
-    pending.command_buffer_size =
-        static_cast<uint32_t>(stack_base - base);
-
+    pending.command_buffer_base = params.command_buffer_base;
+    pending.command_buffer_size = params.command_buffer_size;
+    pending.app_io_stack_base = params.app_io_stack_base;
+    pending.app_io_stack_size = params.app_io_stack_size;
+    pending.argc = params.argc;
+    pending.argv = params.argv;
+    pending.profile_mode = params.profile_mode;
+    pending.toss_stage = params.toss_stage;
     pending.initialized = true;
     pending.main_core_id = 1;
     pending.events_initialized = true;
@@ -388,7 +329,13 @@ Gx2State parse_init(GuestMemory& memory, uint32_t attributes, uint32_t pc) {
 }
 } // namespace
 
-Gx2Runtime::Gx2Runtime(ExecutionImage& image) : memory_(image.memory) {
+void Gx2Runtime::DisplayListsDeleter::operator()(DisplayLists* lists) const {
+    nl_gx2_display_lists_free(lists);
+}
+
+Gx2Runtime::Gx2Runtime(ExecutionImage& image)
+    : memory_(image.memory),
+      display_lists_store_(nl_gx2_display_lists_new()) {
     try {
         memory_.validate_range(kDisplayListReplayScratch,
                                kDisplayListReplayScratchSize, 0,
@@ -451,9 +398,6 @@ bool Gx2Runtime::record_display_list_command(uint32_t command,
     if (!display_list.active) {
         return false;
     }
-    const uint32_t stack_words =
-        display_list_stack_words_[command - 1];
-    const uint32_t payload = display_list_payload_bytes_[command - 1];
     const uint32_t command_size = kDisplayListCommandTokenSize;
     if (display_list.size > display_list.capacity ||
         display_list.capacity - display_list.size < command_size) {
@@ -462,41 +406,20 @@ bool Gx2Runtime::record_display_list_command(uint32_t command,
                          command_size, cpu.pc, MemoryAccess::write);
     }
 
-    RecordedDisplayListCommand recorded;
-    recorded.command = command;
+    std::array<uint32_t, 8> gpr{};
+    std::array<uint64_t, 8> fpr{};
     for (uint32_t index = 0; index < 8; ++index) {
-        recorded.gpr[index] = cpu.gpr[3 + index];
-        recorded.fpr[index] = cpu.fpr[1 + index][0];
+        gpr[index] = cpu.gpr[3 + index];
+        fpr[index] = cpu.fpr[1 + index][0];
     }
-    const uint32_t stack = cpu.gpr[1] + kStackArgumentOffset;
-    for (uint32_t index = 0; index < stack_words; ++index) {
-        recorded.stack[index] =
-            memory_.read32(stack + index * 4, cpu.pc);
-    }
-    uint32_t data_source = 0;
-    uint32_t data_size = 0;
     const auto& name = display_list_handler_names_[command - 1];
+    const uint32_t payload = display_list_payload_bytes_[command - 1];
+    NlPayloadKind kind = NL_PAYLOAD_KIND_NONE;
     if (name == "GX2DrawIndexedEx") {
-        const uint32_t index_size =
-            cpu.gpr[5] == 0 || cpu.gpr[5] == 4 ? 2u : 4u;
-        const uint64_t bytes =
-            static_cast<uint64_t>(cpu.gpr[4]) * index_size;
-        if (bytes > std::numeric_limits<uint32_t>::max()) {
-            throw GuestFault("GX2 display list index data is too large",
-                             cpu.gpr[6], cpu.gpr[4], cpu.pc,
-                             MemoryAccess::read);
-        }
-        data_source = cpu.gpr[6];
-        data_size = static_cast<uint32_t>(bytes);
+        kind = NL_PAYLOAD_KIND_INDEXED_DRAW;
     } else if (name == "GX2SetVertexUniformReg" ||
                name == "GX2SetPixelUniformReg") {
-        if (cpu.gpr[4] > std::numeric_limits<uint32_t>::max() / 4) {
-            throw GuestFault("GX2 display list uniform data is too large",
-                             cpu.gpr[5], cpu.gpr[4], cpu.pc,
-                             MemoryAccess::read);
-        }
-        data_source = cpu.gpr[5];
-        data_size = cpu.gpr[4] * 4;
+        kind = NL_PAYLOAD_KIND_UNIFORM_REG;
         if (name == "GX2SetVertexUniformReg" &&
             std::getenv("NWIIU_UNIFORM_TRACE") != nullptr &&
             cpu.gpr[3] < 20 && cpu.gpr[3] + cpu.gpr[4] > 12) {
@@ -506,106 +429,47 @@ bool Gx2Runtime::record_display_list_command(uint32_t command,
                          cpu.pc, cpu.lr, cpu.gpr[5], cpu.gpr[3], cpu.gpr[4]);
         }
     } else if (payload != 0 && cpu.gpr[3] != 0) {
-        data_source = cpu.gpr[3];
-        data_size = payload;
-    }
-    if (data_size != 0) {
-        recorded.data.resize(data_size);
-        memory_.read_bytes(data_source, recorded.data, cpu.pc);
+        kind = NL_PAYLOAD_KIND_STRUCT;
     }
 
     const uint32_t core =
         machine_ == nullptr ? 0 : machine_->current_core_id();
-    recording_display_lists_[core].push_back(std::move(recorded));
+    with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_display_lists_record(
+            display_lists_store_.get(), console, core, command, gpr.data(),
+            fpr.data(), cpu.gpr[1] + kStackArgumentOffset,
+            display_list_stack_words_[command - 1], kind, payload);
+    });
     display_list.size += command_size;
     return true;
-}
-
-void Gx2Runtime::reserve_replay_data(RecordedDisplayList& display_list,
-                                     uint32_t pc) {
-    uint64_t required = 0;
-    for (const auto& command : display_list.commands) {
-        if (!command.data.empty()) {
-            required = (required + 15) & ~uint64_t{15};
-            required += command.data.size();
-        }
-    }
-    if (required <= display_list.replay_capacity) {
-        return;
-    }
-    replay_data_cursor_ = (replay_data_cursor_ + 15) & ~uint32_t{15};
-    if (required > kDisplayListReplayScratchSize - replay_data_cursor_) {
-        throw GuestFault("GX2 display list replay arena exhausted",
-                         kDisplayListReplayScratch + replay_data_cursor_,
-                         required, pc, MemoryAccess::write);
-    }
-    display_list.replay_address =
-        kDisplayListReplayScratch + replay_data_cursor_;
-    display_list.replay_capacity = static_cast<uint32_t>(required);
-    replay_data_cursor_ += display_list.replay_capacity;
 }
 
 // The game may join copied lists, so one call can run several.
 void Gx2Runtime::call_display_list(uint32_t address, uint32_t size,
                                    uint32_t pc) {
-    while (size != 0) {
-        auto* display_list = recorded_display_lists_.called(
-            memory_.read32(address, pc), address);
-        if (display_list == nullptr || display_list->size == 0) {
-            return;
-        }
-        const uint32_t part = std::min(size, display_list->size);
-        reserve_replay_data(*display_list, pc);
-        replay_display_list(*display_list, part, pc);
-        address += part;
-        size -= part;
-    }
-}
+    struct ReplayContext {
+        GuestMemory& memory;
+        const std::vector<HleHandler>& handlers;
+        const std::vector<std::string>& names;
+        uint32_t pc;
+        std::exception_ptr fault;
+    } ctx{memory_, display_list_handlers_, display_list_handler_names_, pc, {}};
 
-void Gx2Runtime::replay_display_list(RecordedDisplayList& display_list,
-                                     uint32_t size, uint32_t pc) {
-    uint32_t replay_data_offset = 0;
-
-    for (const auto& recorded : display_list.commands) {
-        const uint32_t command = recorded.command;
-        const uint32_t command_size = kDisplayListCommandTokenSize;
-        if (size < display_list.size) {
-            if (command_size > size) {
-                throw GuestFault("GX2 display list ends within an HLE command",
-                                 display_list.address, size, pc,
-                                 MemoryAccess::read);
-            }
-            size -= command_size;
-        }
+    const auto dispatch = [](void* raw, uint32_t command, const uint32_t* gpr,
+                             const uint64_t* fpr, uint32_t stack_pointer,
+                             uint32_t data_address) -> bool {
+        auto& replay_ctx = *static_cast<ReplayContext*>(raw);
         CPUContext replay;
-        replay.pc = pc;
+        replay.pc = replay_ctx.pc;
         for (uint32_t index = 0; index < 8; ++index) {
-            replay.gpr[3 + index] = recorded.gpr[index];
-            replay.fpr[1 + index][0] = recorded.fpr[index];
+            replay.gpr[3 + index] = gpr[index];
+            replay.fpr[1 + index][0] = fpr[index];
         }
-        const uint32_t stack_words =
-            display_list_stack_words_[command - 1];
-        if (stack_words != 0) {
-            for (uint32_t index = 0; index < stack_words; ++index) {
-                memory_.write32(kDisplayListReplayScratch + index * 4,
-                                recorded.stack[index], pc);
-            }
-            replay.gpr[1] = kDisplayListReplayScratch - kStackArgumentOffset;
+        if (stack_pointer != 0) {
+            replay.gpr[1] = stack_pointer;
         }
-        if (!recorded.data.empty()) {
-            replay_data_offset =
-                (replay_data_offset + 15) & ~uint32_t{15};
-            const uint32_t data_address =
-                display_list.replay_address + replay_data_offset;
-            if (recorded.data.size() >
-                display_list.replay_capacity - replay_data_offset) {
-                throw GuestFault("GX2 display list payload is too large",
-                                 data_address, recorded.data.size(), pc,
-                                 MemoryAccess::write);
-            }
-            memory_.write_bytes(data_address, recorded.data, pc);
-            replay_data_offset += static_cast<uint32_t>(recorded.data.size());
-            const auto& name = display_list_handler_names_[command - 1];
+        const auto& name = replay_ctx.names[command - 1];
+        if (data_address != 0) {
             if (name == "GX2DrawIndexedEx") {
                 replay.gpr[6] = data_address;
             } else if (name == "GX2SetVertexUniformReg" ||
@@ -617,21 +481,30 @@ void Gx2Runtime::replay_display_list(RecordedDisplayList& display_list,
         }
         try {
             const auto action =
-                display_list_handlers_[command - 1](replay, memory_);
+                replay_ctx.handlers[command - 1](replay, replay_ctx.memory);
             if (action != HleAction::return_to_lr) {
                 throw std::runtime_error(
                     "GX2 display list command requested control transfer");
             }
+            return true;
         } catch (const GuestFault& fault) {
-            throw GuestFault(
-                "GX2 display list " +
-                    display_list_handler_names_[command - 1] + ": " +
-                    fault.what(),
-                fault.address, fault.width, pc, fault.access);
+            replay_ctx.fault = std::make_exception_ptr(
+                GuestFault("GX2 display list " + name + ": " + fault.what(),
+                           fault.address, fault.width, replay_ctx.pc,
+                           fault.access));
+            return false;
+        } catch (...) {
+            replay_ctx.fault = std::current_exception();
+            return false;
         }
-        if (size == 0) {
-            break;
-        }
+    };
+
+    with_gx2(memory_, pc, [&](NlConsole* console) {
+        return nl_gx2_display_lists_call(display_lists_store_.get(), console,
+                                          address, size, &ctx, dispatch);
+    });
+    if (ctx.fault) {
+        std::rethrow_exception(ctx.fault);
     }
 }
 
@@ -763,22 +636,20 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             if (!display_list.active && machine_ != nullptr) {
                 machine_->pin_current_core();
             }
-            auto& commands = recording_display_lists_[core];
             if (display_list.active) {
                 if (display_list.depth == display_list.stack.size()) {
                     throw GuestFault("GX2 display list nesting too deep",
                                      cpu.gpr[3], cpu.gpr[4], cpu.pc,
                                      MemoryAccess::write);
                 }
-                recording_display_list_stack_[core][display_list.depth] =
-                    std::move(commands);
                 display_list.stack[display_list.depth++] = {
                     display_list.address,
                     display_list.capacity,
                     display_list.size,
                     display_list.profiling};
             }
-            commands.clear();
+            nl_gx2_display_lists_begin(display_lists_store_.get(), core,
+                                       display_list.active);
             display_list.active = true;
             display_list.address = cpu.gpr[3];
             display_list.capacity = cpu.gpr[4];
@@ -832,9 +703,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             }
             const uint32_t core =
                 machine_ == nullptr ? 0 : machine_->current_core_id();
-            auto& commands = recording_display_lists_[core];
-            const uint32_t id = recorded_display_lists_.store(
-                display_list.address, size, std::move(commands));
+            const bool nested = display_list.depth != 0;
+            const uint32_t id = nl_gx2_display_lists_end(
+                display_lists_store_.get(), core, display_list.address, size,
+                nested);
             for (uint32_t offset = 0; offset < size;
                  offset += kDisplayListCommandTokenSize) {
                 memory_.write32(display_list.address + offset, id, cpu.pc);
@@ -842,10 +714,8 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             if (std::getenv("NWIIU_DL_TRACE") != nullptr) {
                 std::fprintf(stderr, "DLEND size=%u\n", size);
             }
-            if (display_list.depth != 0) {
+            if (nested) {
                 const auto outer = display_list.stack[--display_list.depth];
-                commands = std::move(
-                    recording_display_list_stack_[core][display_list.depth]);
                 display_list.address = outer.address;
                 display_list.capacity = outer.capacity;
                 display_list.size = outer.size;
@@ -856,7 +726,6 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 display_list.capacity = 0;
                 display_list.size = 0;
                 display_list.profiling = false;
-                commands.clear();
                 if (machine_ != nullptr) {
                     machine_->unpin_current_core();
                 }

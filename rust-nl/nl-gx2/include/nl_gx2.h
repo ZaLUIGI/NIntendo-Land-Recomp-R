@@ -9,6 +9,13 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 
+typedef enum NlPayloadKind {
+  NL_PAYLOAD_KIND_NONE,
+  NL_PAYLOAD_KIND_STRUCT,
+  NL_PAYLOAD_KIND_INDEXED_DRAW,
+  NL_PAYLOAD_KIND_UNIFORM_REG,
+} NlPayloadKind;
+
 typedef struct NlScanTarget {
   bool valid;
   uint32_t address;
@@ -17,6 +24,28 @@ typedef struct NlScanTarget {
   uint32_t height;
   uint32_t pitch;
 } NlScanTarget;
+
+typedef struct NlGx2InitParams {
+  uint32_t command_buffer_base;
+  uint32_t command_buffer_size;
+  uint32_t app_io_stack_base;
+  uint32_t app_io_stack_size;
+  uint32_t argc;
+  uint32_t argv;
+  uint32_t profile_mode;
+  uint32_t toss_stage;
+} NlGx2InitParams;
+
+/**
+ * Callback invoked for each replayed command. Returning false stops replay
+ * with the fault already captured on the caller side.
+ */
+typedef bool (*ReplayDispatch)(void *context,
+                               uint32_t command,
+                               const uint32_t *gpr,
+                               const uint64_t *fpr,
+                               uint32_t stack_pointer,
+                               uint32_t data_address);
 
 #ifdef __cplusplus
 extern "C" {
@@ -210,6 +239,63 @@ bool nl_gx2_get_context_state_display_list(NlConsole *console,
  * `console` must be valid.
  */
 bool nl_gx2_setup_context_state_ex(NlConsole *console, uint32_t address, uint32_t flags);
+
+/**
+ * # Safety
+ * `console` must be valid and `out` writable.
+ */
+bool nl_gx2_parse_init(NlConsole *console, uint32_t attributes, struct NlGx2InitParams *out);
+
+struct DisplayLists *nl_gx2_display_lists_new(void);
+
+/**
+ * # Safety
+ * `lists` must come from `nl_gx2_display_lists_new` and not be used again.
+ */
+void nl_gx2_display_lists_free(struct DisplayLists *lists);
+
+/**
+ * # Safety
+ * `lists` must be valid and `core` in `0..3`.
+ */
+void nl_gx2_display_lists_begin(struct DisplayLists *lists, uint32_t core, bool nested);
+
+/**
+ * # Safety
+ * `lists` and `console` must be valid, `core` in `0..3`, `gpr` readable for
+ * 8 words, `fpr` readable for 8 words.
+ */
+bool nl_gx2_display_lists_record(struct DisplayLists *lists,
+                                 NlConsole *console,
+                                 uint32_t core,
+                                 uint32_t command,
+                                 const uint32_t *gpr,
+                                 const uint64_t *fpr,
+                                 uint32_t stack_base,
+                                 uint8_t stack_words,
+                                 enum NlPayloadKind payload_kind,
+                                 uint32_t payload_bytes);
+
+/**
+ * # Safety
+ * `lists` must be valid and `core` in `0..3`.
+ */
+uint32_t nl_gx2_display_lists_end(struct DisplayLists *lists,
+                                  uint32_t core,
+                                  uint32_t address,
+                                  uint32_t size,
+                                  bool pop);
+
+/**
+ * # Safety
+ * `lists` and `console` must be valid, and `dispatch` safe for `context`.
+ */
+bool nl_gx2_display_lists_call(struct DisplayLists *lists,
+                               NlConsole *console,
+                               uint32_t address,
+                               uint32_t size,
+                               void *context,
+                               ReplayDispatch dispatch);
 
 #ifdef __cplusplus
 }  // extern "C"

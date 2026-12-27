@@ -3,8 +3,10 @@
 
 mod buffers;
 mod commands;
+mod display_list;
 mod fetch_shader;
 mod ffi;
+mod init;
 mod memory;
 mod sampler;
 mod texture;
@@ -19,7 +21,9 @@ pub use commands::{
     decode_depth_control_reg, decode_polygon_control_reg, gx2_command_struct_size,
     is_gx2_gpu_command,
 };
+pub use display_list::{DisplayLists, NlPayloadKind, ReplayDispatch};
 pub use fetch_shader::{calc_fetch_shader_size, init_fetch_shader};
+pub use init::{NlGx2InitParams, parse_init};
 pub use sampler::{
     init_sampler, init_sampler_border_type, init_sampler_clamping, init_sampler_depth_compare,
     init_sampler_lod, init_sampler_xy_filter, init_sampler_zm_filter,
