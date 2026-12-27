@@ -36,9 +36,23 @@ pub fn library() -> Module<Streams> {
 
 static CALLS: &[Call<Streams>] = &[
     Call {
+        symbol: "inflateInit_",
+        run: |streams, guest| {
+            let result = open_stream(streams, guest, guest.gpr[3], 15, guest.gpr[4], guest.gpr[5])?;
+            guest.answer(result as u32)
+        },
+    },
+    Call {
         symbol: "inflateInit2_",
         run: |streams, guest| {
-            let result = open(streams, guest)?;
+            let result = open_stream(
+                streams,
+                guest,
+                guest.gpr[3],
+                guest.gpr[4] as i32,
+                guest.gpr[5],
+                guest.gpr[6],
+            )?;
             guest.answer(result as u32)
         },
     },
@@ -129,9 +143,14 @@ impl Stream {
     }
 }
 
-fn open(streams: &mut Streams, guest: &mut Guest) -> Result<i32, Fault> {
-    let (address, window_bits) = (guest.gpr[3], guest.gpr[4] as i32);
-    let (version, size) = (guest.gpr[5], guest.gpr[6]);
+fn open_stream(
+    streams: &mut Streams,
+    guest: &mut Guest,
+    address: u32,
+    window_bits: i32,
+    version: u32,
+    size: u32,
+) -> Result<i32, Fault> {
     if version == 0 || size != STREAM_SIZE {
         return Ok(VERSION_ERROR);
     }

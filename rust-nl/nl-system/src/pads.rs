@@ -78,6 +78,10 @@ const IGNORE_GAMEPAD: Run<Gamepads> = |_, _| Ok(());
 
 static REMOTE_CALLS: &[Call<Remotes>] = &[
     Call {
+        symbol: "WPADRegisterAllocator",
+        run: IGNORE_REMOTE,
+    },
+    Call {
         symbol: "WPADEnableURCC",
         run: IGNORE_REMOTE,
     },
@@ -204,6 +208,30 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
 ];
 
 static GAMEPAD_CALLS: &[Call<Gamepads>] = &[
+    Call {
+        symbol: "VPADInit",
+        run: IGNORE_GAMEPAD,
+    },
+    Call {
+        symbol: "VPADSetAccParam",
+        run: IGNORE_GAMEPAD,
+    },
+    Call {
+        symbol: "VPADSetBtnRepeat",
+        run: IGNORE_GAMEPAD,
+    },
+    Call {
+        symbol: "VPADSetDpdSensitivity",
+        run: IGNORE_GAMEPAD,
+    },
+    Call {
+        symbol: "VPADSetGyroMagnification",
+        run: IGNORE_GAMEPAD,
+    },
+    Call {
+        symbol: "VPADSetSensorBar",
+        run: IGNORE_GAMEPAD,
+    },
     Call {
         symbol: "VPADRead",
         run: read_gamepad,

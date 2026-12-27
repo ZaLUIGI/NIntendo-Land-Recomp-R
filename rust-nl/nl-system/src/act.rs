@@ -39,11 +39,19 @@ static CALLS: &[Call<Account>] = &[
         run: finalize,
     },
     Call {
+        symbol: "GetNumOfAccounts__Q2_2nn3actFv",
+        run: |_, guest| guest.answer(1),
+    },
+    Call {
         symbol: "GetSlotNo__Q2_2nn3actFv",
         run: |_, guest| guest.answer(DEFAULT_SLOT.into()),
     },
     Call {
         symbol: "IsSlotOccupied__Q2_2nn3actFUc",
+        run: is_slot_occupied,
+    },
+    Call {
+        symbol: "IsCommittedEx__Q2_2nn3actFUc",
         run: is_slot_occupied,
     },
     Call {
@@ -67,6 +75,10 @@ static CALLS: &[Call<Account>] = &[
         run: parental_control_slot,
     },
     Call {
+        symbol: "GetDeviceHash__Q2_2nn3actFPUL",
+        run: device_hash,
+    },
+    Call {
         symbol: "GetMii__Q2_2nn3actFP12FFLStoreData",
         run: |account, guest| account.write_mii(guest, CURRENT_USER),
     },
@@ -75,6 +87,16 @@ static CALLS: &[Call<Account>] = &[
         run: |account, guest| account.write_mii(guest, guest.gpr[4] as u8),
     },
 ];
+
+fn device_hash(_: &mut Account, guest: &mut Guest) -> Result<(), Fault> {
+    if guest.gpr[3] == 0 {
+        return guest.answer(INVALID_POINTER);
+    }
+    guest
+        .memory
+        .write(guest.gpr[3], &0x0001_0000_0000_0001u64.to_be_bytes())?;
+    guest.answer(SUCCESS)
+}
 
 fn occupied(slot: u8) -> bool {
     slot == DEFAULT_SLOT || slot == CURRENT_USER

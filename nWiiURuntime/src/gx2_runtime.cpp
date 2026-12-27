@@ -842,6 +842,15 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             notify(Gx2Event::copy_surface);
             return HleAction::return_to_lr;
         });
+    runtime.register_handler(
+        "gx2", "GX2ResolveAAColorBuffer",
+        [this](CPUContext& cpu, GuestMemory&) {
+            state_.last_surface_copy = {true,
+                                        {cpu.gpr[3], 0, 0,
+                                         cpu.gpr[4], cpu.gpr[5], cpu.gpr[6]}};
+            notify(Gx2Event::copy_surface);
+            return HleAction::return_to_lr;
+        });
     for (const char* symbol :
          {"GX2ExpandAAColorBuffer", "GX2ExpandColorBuffer",
           "GX2ExpandDepthBuffer"}) {
@@ -1012,6 +1021,11 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetSwapInterval", [this](CPUContext& cpu, GuestMemory&) {
             state_.swap_interval = cpu.gpr[3];
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2GetSwapInterval", [this](CPUContext& cpu, GuestMemory&) {
+            cpu.gpr[3] = state_.swap_interval;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1198,6 +1212,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         [this](CPUContext& cpu, GuestMemory&) {
             const auto args = integer_arguments<9>(cpu, memory_);
             state_.polygon_control = {true, args};
+            return HleAction::return_to_lr;
+        });
+    runtime.register_handler(
+        "gx2", "GX2SetPolygonOffset",
+        [this](CPUContext& cpu, GuestMemory&) {
+            state_.polygon_offset = {true, float_arguments<5>(cpu)};
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1491,8 +1511,19 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
           "GX2SetGeometrySamplerBorderColor", "GX2SetGeometryShader",
           "GX2SetGeometryShaderInputRingBuffer",
           "GX2SetGeometryShaderOutputRingBuffer", "GX2SetGeometryTexture",
-          "GX2SetLineWidth", "GX2SetPixelSamplerBorderColor",
-          "GX2SetPointSize", "GX2SetRasterizerClipControl",
+          "GX2SetLineWidth",
+          "GX2SetMaxTessellationLevel",
+          "GX2SetMinTessellationLevel",
+          "GX2SetPixelSamplerBorderColor",
+          "GX2SetPointLimits", "GX2SetPointSize",
+          "GX2SetRasterizerClipControl",
+          "GX2SetRasterizerClipControlEx",
+          "GX2SetRasterizerClipControlHalfZ",
+          "GX2SetHiStencilInfo",
+          "GX2SetSpecialState",
+          "GX2SetStreamOutEnable",
+          "GX2SetTessellation",
+          "GX2SetTessellationMode",
           "GX2SetVertexSamplerBorderColor"}) {
         runtime.register_handler(
             "gx2", symbol,

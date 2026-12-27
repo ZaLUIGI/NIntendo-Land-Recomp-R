@@ -8,6 +8,7 @@ mod cache;
 mod camera;
 mod format;
 mod microphone;
+mod mptask;
 mod network;
 mod olv;
 mod pads;
@@ -17,6 +18,7 @@ mod report;
 #[cfg(test)]
 mod tests;
 mod uds;
+mod unit_heap;
 mod zlib;
 
 use std::ffi::c_void;
@@ -57,8 +59,10 @@ fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
         Box::new(cache::library()),
         Box::new(camera::library()),
         Box::new(microphone::library()),
+        Box::new(mptask::library()),
         Box::new(network::connection()),
         Box::new(network::curl()),
+        Box::new(network::ndm()),
         Box::new(network::sockets()),
         Box::new(olv::library()),
         Box::new(pads::remotes()),
@@ -71,6 +75,7 @@ fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
         Box::new(registers::library()),
         Box::new(report::library()),
         Box::new(uds::library()),
+        Box::new(unit_heap::library()),
         Box::new(zlib::library()),
     ]
 }

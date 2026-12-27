@@ -62,6 +62,7 @@ static CALLS: &[Call] = &[
     plain("coreinit", "FSInit", Files::init),
     plain("coreinit", "FSShutdown", Files::shutdown),
     plain("coreinit", "FSAddClient", Files::add_client),
+    plain("coreinit", "FSAddClientEx", Files::add_client_ex),
     plain("coreinit", "FSDelClient", Files::delete_client),
     plain("coreinit", "FSInitCmdBlock", Files::init_command),
     plain("coreinit", "FSSetCmdPriority", Files::set_command_priority),
@@ -93,6 +94,8 @@ static CALLS: &[Call] = &[
     command("nn_save", "SAVEGetStat", 8, Files::save_stat),
     command("nn_save", "SAVEOpenFile", 9, Files::open_save),
     command("nn_save", "SAVEOpenDir", 8, Files::open_save_folder),
+    command("nn_save", "SAVEMakeDir", 7, Files::make_save_dir),
+    command("nn_save", "SAVEChangeGroupAndOthersMode", 8, Files::change_save_mode),
     command("nn_save", "SAVERemove", 7, Files::remove_save),
     plain("nn_save", "SAVEGetSharedDataTitlePath", |_, guest| {
         shared_path(guest, "/vol/storage_mlc01/sys/title/", "content/")
@@ -240,13 +243,20 @@ impl Files {
     }
 
     fn add_client(&mut self, guest: &mut Guest) -> Result<i32, Failure> {
-        let client = guest.gpr[3];
+        self.register_client(guest.gpr[3], guest.gpr[4])
+    }
+
+    fn add_client_ex(&mut self, guest: &mut Guest) -> Result<i32, Failure> {
+        self.register_client(guest.gpr[3], guest.gpr[5])
+    }
+
+    fn register_client(&mut self, client: u32, mask: u32) -> Result<i32, Failure> {
         if !self.ready || client == 0 {
             return Ok(FATAL);
         }
         if let Some(known) = self.clients.get_mut(&client) {
             known.last_error = Error::AlreadyOpen as i32;
-            return Ok(Error::AlreadyOpen.status(guest.gpr[4]));
+            return Ok(Error::AlreadyOpen.status(mask));
         }
         let folder = DEFAULT_FOLDER.to_owned();
         self.clients.insert(
@@ -641,6 +651,19 @@ impl Files {
         let output = buffer_argument(guest, 7)?;
         let target = self.save_target(guest, &path, false)?;
         write_stat(guest, output, &target)
+    }
+
+    fn make_save_dir(&mut self, guest: &mut Guest) -> Result<i32, Failure> {
+        let path = path_argument(guest, 6)?;
+        let target = self.save_target(guest, &path, true)?.path;
+        std::fs::create_dir(target)?;
+        Ok(OK)
+    }
+
+    fn change_save_mode(&mut self, guest: &mut Guest) -> Result<i32, Failure> {
+        let path = path_argument(guest, 6)?;
+        self.save_target(guest, &path, false)?;
+        Ok(OK)
     }
 
     fn remove_save(&mut self, guest: &mut Guest) -> Result<i32, Failure> {

@@ -96,6 +96,18 @@ static HARDWARE_CALLS: &[Call<Drivers>] = &[
 
 static TITLE_CALLS: &[Call<bool>] = &[
     Call {
+        symbol: "OSIsThreadTerminated",
+        run: |_, guest| {
+            let thread = guest.gpr[3];
+            if thread == 0 {
+                return guest.answer(1);
+            }
+            let mut state = [0u8; 1];
+            guest.memory.read(thread.wrapping_add(0x324), &mut state)?;
+            guest.answer(u32::from(state[0] == 0 || state[0] == 8))
+        },
+    },
+    Call {
         symbol: "OSBlockThreadsOnExit",
         run: |_, _| Ok(()),
     },

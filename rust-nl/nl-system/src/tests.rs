@@ -7,8 +7,8 @@ use zlib_rs::{DeflateConfig, adler32::adler32, compress_slice, crc32::crc32};
 
 use crate::format::Field;
 use crate::{
-    NlGamepad, TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, olv, pads,
-    process, registers, report, zlib,
+    NlGamepad, TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, mptask,
+    olv, pads, process, registers, report, unit_heap, zlib,
 };
 
 const OUTSIDE: u32 = 4;
@@ -681,4 +681,88 @@ fn a_missing_gamepad_reads_as_empty() {
         assert_eq!(read, Ok(0));
         assert_eq!(game.word(error), code as u32);
     }
+}
+
+#[test]
+fn mp_task_queue_runs_and_requeues_tasks() {
+    let (mut game, mut mp) = (Game::default(), mptask::library());
+    let (queue, slots, task, info) = (BASE, BASE + 0x100, BASE + 0x200, BASE + 0x300);
+
+    game.call(&mut mp, "MPInitTaskQ", &[queue, slots, 1])
+        .unwrap();
+    game.call(&mut mp, "MPInitTask", &[task, 0x0205_ADC0, 0x1234, 24])
+        .unwrap();
+    assert_eq!(game.call(&mut mp, "MPEnqueTask", &[queue, task]), Ok(1));
+
+    // Resetting an INIT queue must preserve already-enqueued tasks.
+    assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(0));
+    assert_eq!(game.call(&mut mp, "MPStartTaskQ", &[queue]), Ok(1));
+    assert_eq!(game.call(&mut mp, "MPWaitTaskQ", &[queue, 0x12]), Ok(1));
+    assert_eq!(
+        game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
+        Ok(1)
+    );
+    assert_eq!(game.clock.callbacks, vec![(0x0205_ADC0, 0x1234, true)]);
+    game.call(&mut mp, "MPGetTaskQInfo", &[queue, info])
+        .unwrap();
+    assert_eq!(game.word(info), 0x10);
+
+    // Enqueueing after DONE must clear old slot indices even with capacity 1.
+    game.call(&mut mp, "MPInitTask", &[task, 0x0205_ADC4, 0x5678, 24])
+        .unwrap();
+    assert_eq!(game.call(&mut mp, "MPEnqueTask", &[queue, task]), Ok(1));
+    assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(0));
+    assert_eq!(
+        game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
+        Ok(1)
+    );
+    assert_eq!(game.clock.callbacks.len(), 2);
+    assert_eq!(game.clock.callbacks[1], (0x0205_ADC4, 0x5678, true));
+
+    // Resetting a DONE queue without re-enqueueing clears it back to INIT.
+    assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(1));
+    game.call(&mut mp, "MPGetTaskQInfo", &[queue, info])
+        .unwrap();
+    assert_eq!((game.word(info), game.word(info + 4)), (0x1, 0));
+}
+
+#[test]
+fn unit_heap_allocates_frees_and_zeroes_blocks() {
+    let (mut game, mut heap_mod) = (Game::default(), unit_heap::library());
+    let base = BASE;
+    assert_eq!(
+        game.call(&mut heap_mod, "MEMCreateUnitHeapEx", &[base, 0x100, 16, 16, 1]),
+        Ok(base)
+    );
+    let initial = game
+        .call(&mut heap_mod, "MEMCountFreeBlockForUnitHeap", &[base])
+        .unwrap();
+    assert!(initial >= 4);
+
+    let first = game
+        .call(&mut heap_mod, "MEMAllocFromUnitHeap", &[base])
+        .unwrap();
+    assert_ne!(first, 0);
+    assert_eq!(first % 16, 0);
+    assert!(game.bytes(first, 16).iter().all(|&b| b == 0));
+
+    game.bytes(first, 16).fill(0xAB);
+    game.call(&mut heap_mod, "MEMFreeToUnitHeap", &[base, first])
+        .unwrap();
+    assert_eq!(
+        game.call(&mut heap_mod, "MEMCountFreeBlockForUnitHeap", &[base]),
+        Ok(initial)
+    );
+    let reused = game
+        .call(&mut heap_mod, "MEMAllocFromUnitHeap", &[base])
+        .unwrap();
+    assert_eq!(reused, first);
+    assert!(game.bytes(reused, 16).iter().all(|&b| b == 0));
+
+    game.call(&mut heap_mod, "MEMDestroyUnitHeap", &[base])
+        .unwrap();
+    assert_eq!(
+        game.call(&mut heap_mod, "MEMAllocFromUnitHeap", &[base]),
+        Ok(0)
+    );
 }
