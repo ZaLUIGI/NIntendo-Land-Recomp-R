@@ -1,6 +1,8 @@
 language = "C"
 cpp_compat = true
 pragma_once = true
+usize_is_size_t = true
+includes = ["nl_coreinit.h", "nl_machine.h", "nl_sound.h"]
 header = "/* Written by cbindgen from nl-kernel/src; change the Rust and rebuild. */"
 
 [enum]

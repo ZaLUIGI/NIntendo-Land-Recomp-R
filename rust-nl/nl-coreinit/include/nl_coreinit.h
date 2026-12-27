@@ -122,17 +122,6 @@ bool nl_coreinit_init_boot_thread(const NlConsole *console,
                                   uint32_t stack_end);
 
 /**
- * Takes a thread off the waiters of an object whose timed wait ran out.
- *
- * # Safety
- * `coreinit` must come from `nl_coreinit_new` and `console` be valid.
- */
-bool nl_coreinit_cancel_timed_wait(const struct NlCoreinit *coreinit,
-                                   const NlConsole *console,
-                                   uint32_t thread,
-                                   uint32_t object);
-
-/**
  * Where the allocator stays while `coreinit` lives. It changes only inside
  * calls.
  *
@@ -158,14 +147,6 @@ void nl_coreinit_advance_ticks(const struct NlCoreinit *coreinit, uint64_t delta
  * `coreinit` must come from `nl_coreinit_new`.
  */
 bool nl_coreinit_home_button_menu_enabled(const struct NlCoreinit *coreinit);
-
-/**
- * One bit for each core whose interrupts are off.
- *
- * # Safety
- * `coreinit` must come from `nl_coreinit_new`.
- */
-uint8_t nl_coreinit_disabled_interrupts_mask(const struct NlCoreinit *coreinit);
 
 /**
  * Sets up a mutex as a test wants it.

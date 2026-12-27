@@ -1,6 +1,6 @@
 [package]
 name = "nl-kernel"
-description = "Decides which of the console's threads runs next"
+description = "Runs the threads of a title, taking turns on one host thread"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -8,3 +8,10 @@ build = "build.rs"
 
 [build-dependencies]
 cbindgen = { version = "0.29", default-features = false }
+
+[dependencies]
+nl-coreinit = { path = "../nl-coreinit" }
+nl-guest = { path = "../nl-guest" }
+nl-machine = { path = "../nl-machine" }
+nl-ppc = { path = "../nl-ppc" }
+nl-sound = { path = "../nl-sound" }

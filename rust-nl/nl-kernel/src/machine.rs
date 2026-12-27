@@ -8,9 +8,8 @@ use crate::round::{CORES, Round};
 use crate::threads::{NlThreadState, Thread, Wait};
 
 /// A function of the title that the console calls.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NlCallback {
+pub struct Callback {
     pub function: u32,
     pub argument: u32,
     /// The thread that asked for it and that it must not interrupt, or 0.
@@ -19,9 +18,8 @@ pub struct NlCallback {
     pub alarm: bool,
 }
 
-#[repr(u8)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NlChangeKind {
+pub enum ChangeKind {
     /// Thread `address` is now in state `value`.
     State,
     /// Thread `address` no longer waits on the object `value`.
@@ -31,10 +29,9 @@ pub enum NlChangeKind {
 }
 
 /// Something the title's memory has to show.
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlChange {
-    pub kind: NlChangeKind,
+pub struct Change {
+    pub kind: ChangeKind,
     pub address: u32,
     pub value: u64,
 }
@@ -50,7 +47,7 @@ struct Lent {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Turn {
     pub thread: u32,
-    pub callback: Option<NlCallback>,
+    pub callback: Option<Callback>,
 }
 
 #[derive(Default)]
@@ -60,10 +57,10 @@ pub struct Machine {
     round: Round,
     ready_order: u64,
     alarms: Alarms,
-    queued: VecDeque<NlCallback>,
-    active: Option<(usize, NlCallback)>,
+    queued: VecDeque<Callback>,
+    active: Option<(usize, Callback)>,
     lent: Option<Lent>,
-    changes: VecDeque<NlChange>,
+    changes: VecDeque<Change>,
     /// Code in which a turn may not end.
     whole: Vec<Range<u32>>,
     /// True while the title holds AXUserBegin protection.
@@ -87,7 +84,7 @@ impl Machine {
         true
     }
 
-    fn index(&self, address: u32) -> Option<usize> {
+    pub fn index(&self, address: u32) -> Option<usize> {
         self.threads
             .iter()
             .position(|thread| thread.address == address)
@@ -109,11 +106,15 @@ impl Machine {
         self.current.map(|index| &self.threads[index])
     }
 
+    pub fn current_index(&self) -> Option<usize> {
+        self.current
+    }
+
     pub fn core(&self) -> usize {
         self.round.core
     }
 
-    pub fn take_change(&mut self) -> Option<NlChange> {
+    pub fn take_change(&mut self) -> Option<Change> {
         self.changes.pop_front()
     }
 
@@ -152,8 +153,8 @@ impl Machine {
 
     fn set_state(&mut self, index: usize, state: NlThreadState) {
         self.threads[index].state = state;
-        self.changes.push_back(NlChange {
-            kind: NlChangeKind::State,
+        self.changes.push_back(Change {
+            kind: ChangeKind::State,
             address: self.threads[index].address,
             value: state as u64,
         });
@@ -278,7 +279,7 @@ impl Machine {
             return;
         }
         let owner = self.current().filter(|_| on_caller);
-        self.queued.push_back(NlCallback {
+        self.queued.push_back(Callback {
             function,
             argument,
             owner: owner.map_or(0, |thread| thread.address),
@@ -288,14 +289,14 @@ impl Machine {
 
     fn fire_due_alarms(&mut self, now: u64) {
         while let Some(fired) = self.alarms.take_due(now) {
-            self.changes.push_back(NlChange {
-                kind: NlChangeKind::AlarmFired,
+            self.changes.push_back(Change {
+                kind: ChangeKind::AlarmFired,
                 address: fired.alarm,
                 value: fired.next_tick,
             });
             self.wake_waiters(fired.alarm);
             if fired.handler != 0 {
-                self.queued.push_back(NlCallback {
+                self.queued.push_back(Callback {
                     function: fired.handler,
                     argument: fired.alarm,
                     owner: 0,
@@ -309,8 +310,8 @@ impl Machine {
         let thread = &mut self.threads[index];
         if thread.wait.object != 0 {
             thread.timed_out = true;
-            self.changes.push_back(NlChange {
-                kind: NlChangeKind::TimedOut,
+            self.changes.push_back(Change {
+                kind: ChangeKind::TimedOut,
                 address: thread.address,
                 value: thread.wait.object.into(),
             });
@@ -354,8 +355,7 @@ impl Machine {
     }
 
     fn sound_allowed_on(&self, index: usize) -> bool {
-        !self.sound_protected
-            && (self.disabled_interrupts & self.threads[index].affinity) == 0
+        !self.sound_protected && (self.disabled_interrupts & self.threads[index].affinity) == 0
     }
 
     /// Picks the thread that runs next, moving `now` on while every thread
@@ -369,8 +369,7 @@ impl Machine {
                     (next.or_else(|| self.lend_waiting_thread()), Some(place))
                 }
                 Some(place)
-                    if !self.sound_protected
-                        && self.owner_is_blocked(self.queued[place].owner) =>
+                    if !self.sound_protected && self.owner_is_blocked(self.queued[place].owner) =>
                 {
                     let saved_core = self.round.core;
                     match self.round.next(&self.threads, self.queued[place].owner) {
@@ -446,7 +445,7 @@ impl Machine {
     }
 
     /// The callback that the current thread runs.
-    pub fn active_callback(&self) -> Option<NlCallback> {
+    pub fn active_callback(&self) -> Option<Callback> {
         self.active
             .filter(|(index, _)| self.current == Some(*index))
             .map(|(_, callback)| callback)

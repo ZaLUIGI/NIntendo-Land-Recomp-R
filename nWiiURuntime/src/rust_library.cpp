@@ -1,7 +1,9 @@
 #include "runtime/rust_library.h"
 
+#include "guest_fault.h"
 #include "nl_files.h"
 #include "nl_guest.h"
+#include "nl_machine.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/machine.h"
 
@@ -408,6 +410,14 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                 }
                 return call.action;
             });
+    }
+}
+
+void yaz0_decode(CPUContext& cpu, GuestMemory& memory) {
+    NlFault fault;
+    if (!nl_native_yaz0_decode(&cpu, reinterpret_cast<NlMemory*>(&memory),
+                               &fault)) {
+        throw guest_fault(fault);
     }
 }
 

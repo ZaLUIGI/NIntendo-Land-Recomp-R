@@ -504,6 +504,13 @@ bool nl_memory_patch32(struct NlMemory *memory,
                        uint32_t value,
                        struct NlFault *fault);
 
+/**
+ * # Safety
+ * `cpu` must be the runtime's `CPUContext` and `memory` its `GuestMemory`,
+ * neither in other use, and `fault` writable.
+ */
+bool nl_native_yaz0_decode(void *cpu, struct NlMemory *memory, struct NlFault *fault);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

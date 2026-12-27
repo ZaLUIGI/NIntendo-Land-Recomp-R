@@ -36,6 +36,15 @@ extern "C" {
  */
 NlLibrary *nl_system_new(NlMiiSource mii, struct NlGamepad gamepad);
 
+/**
+ * Writes the reading of a GamePad that only has buttons held: nothing touches
+ * its screen, so both coordinates are marked unusable.
+ *
+ * # Safety
+ * `status` must be writable and as long as a GamePad reading.
+ */
+void nl_system_held_gamepad(uint32_t buttons, uint8_t *status);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

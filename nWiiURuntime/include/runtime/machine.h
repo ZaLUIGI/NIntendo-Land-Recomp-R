@@ -13,11 +13,9 @@
 #include <optional>
 #include <ostream>
 #include <string>
-#include <vector>
 
-struct NlMachine;
+struct NlScheduler;
 struct NlThread;
-struct NlCallback;
 
 namespace nwii::runtime {
 inline constexpr uint64_t kSchedulerQuantum = 10000;
@@ -96,18 +94,11 @@ public:
 private:
     NlThread thread(uint32_t address) const;
     NlThread current_thread() const;
-    void add(uint32_t address, CPUContext context, int32_t priority,
-             uint8_t affinity);
-    // Writes what the scheduler changed to the title's memory.
-    void apply_changes();
-    void begin_callback(CPUContext& cpu, uint32_t thread_address,
-                        const NlCallback& callback);
-    uint32_t callback_return_address();
     ExecutionStop scheduler_stop(StopCategory category, const char* reason,
                                  uint64_t instruction_count) const;
 
-    struct FreeMachine {
-        void operator()(NlMachine* machine) const;
+    struct FreeScheduler {
+        void operator()(NlScheduler* scheduler) const;
     };
 
     ExecutionImage& image_;
@@ -115,14 +106,7 @@ private:
     RustLibrary files_;
     CafeRuntime cafe_runtime_;
     Executor executor_;
-    std::unique_ptr<NlMachine, FreeMachine> machine_;
-    // A running thread keeps a reference to its context while others are added.
-    std::map<uint32_t, CPUContext> contexts_;
-    uint64_t slice_start_instruction_count_{};
-    uint32_t last_active_thread_{};
-    std::optional<CPUContext> callback_saved_context_;
-    std::map<uint32_t, std::vector<CPUContext>> task_frames_;
-    std::map<uint32_t, uint32_t> task_results_;
-    uint32_t callback_return_address_{};
+    // Holds the threads and their contexts, and runs the turns.
+    std::unique_ptr<NlScheduler, FreeScheduler> scheduler_;
 };
 } // namespace nwii::runtime

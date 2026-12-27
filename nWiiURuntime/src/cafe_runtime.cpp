@@ -12,8 +12,6 @@
 #endif
 
 namespace nwii::runtime {
-static_assert(CafeRuntime::kAudioFrameSamples == NL_SOUND_FRAME_SAMPLES);
-
 namespace {
 #ifdef NWIIU_NL_CORE
 constexpr NlMiiSource kAccountMii = &nl_account_mii;
@@ -45,53 +43,8 @@ bool CafeRuntime::read_gamepad(void* context, uint8_t* bytes) {
     if (!runtime.vpad_connected_) {
         return false;
     }
-    for (size_t byte = 0; byte < 4; ++byte) {
-        status[byte] =
-            static_cast<uint8_t>(runtime.vpad_buttons_ >> (24 - byte * 8));
-    }
-    // Nothing touches the screen: both coordinates are unusable.
-    status[0x59] = status[0x61] = status[0x69] = 3;
-    status[0xA1] = 4;
+    nl_system_held_gamepad(runtime.vpad_buttons_, bytes);
     return true;
-}
-
-void CafeRuntime::prepare_audio_frame(uint32_t data) {
-    call_with_console(image_.memory, machine_, [&](const NlConsole& console) {
-        return nl_sound_before_callback(sound_.get(), &console, data);
-    });
-}
-
-void CafeRuntime::capture_audio_frame(uint32_t data) {
-    call_with_console(image_.memory, machine_, [&](const NlConsole& console) {
-        return nl_sound_after_callback(sound_.get(), &console, data);
-    });
-}
-
-bool CafeRuntime::pop_audio_frame(
-    std::array<int16_t, kAudioFrameSamples>& samples) {
-    return nl_sound_take_frame(sound_.get(), samples.data());
-}
-
-bool CafeRuntime::sound_protected() const {
-    return nl_sound_is_protected(sound_.get());
-}
-
-void CafeRuntime::queue_audio_frame() {
-    if (machine_ == nullptr) {
-        return;
-    }
-    call_with_console(image_.memory, machine_, [&](const NlConsole& console) {
-        return nl_sound_start_frame(sound_.get(), &console);
-    });
-}
-
-void CafeRuntime::service_audio_frame() {
-    // A video frame lasts 50/9 of these.
-    audio_phase_ += 50;
-    while (audio_phase_ >= 9) {
-        audio_phase_ -= 9;
-        queue_audio_frame();
-    }
 }
 
 void CafeRuntime::register_handler(std::string module, std::string symbol,

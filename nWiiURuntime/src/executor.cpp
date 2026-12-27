@@ -293,6 +293,17 @@ ExecutionSlice Executor::run_slice(
 ExecutionSlice Executor::run_slice(
     CPUContext& cpu, uint64_t absolute_instruction_endpoint,
     uint32_t active_thread) {
+    NlFault fault;
+    const auto end = nl_executor_run_slice(handle(this), &cpu,
+                                           ::handle(image_.memory),
+                                           absolute_instruction_endpoint,
+                                           active_thread, &fault);
+    return end_slice(cpu, end, fault, active_thread);
+}
+
+ExecutionSlice Executor::end_slice(CPUContext& cpu, uint32_t end,
+                                   const NlFault& fault,
+                                   uint32_t active_thread) {
     const auto terminal = [this, active_thread](ExecutionStop stop) {
         snapshot_trace(stop, active_thread);
         return ExecutionSlice{SliceCategory::terminal, std::move(stop)};
@@ -300,10 +311,7 @@ ExecutionSlice Executor::run_slice(
     const auto faulted = [&](const GuestFault& fault) {
         return terminal(with_faulting_word(make_guest_fault_stop(fault, cpu)));
     };
-    NlFault fault;
-    switch (nl_executor_run_slice(handle(this), &cpu, ::handle(image_.memory),
-                                  absolute_instruction_endpoint, active_thread,
-                                  &fault)) {
+    switch (end) {
     case NL_SLICE_END_QUANTUM:
         return {SliceCategory::quantum, std::nullopt};
     case NL_SLICE_END_RESCHEDULE:

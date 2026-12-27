@@ -769,7 +769,11 @@ fn unit_heap_allocates_frees_and_zeroes_blocks() {
     let (mut game, mut heap_mod) = (Game::default(), unit_heap::library());
     let base = BASE;
     assert_eq!(
-        game.call(&mut heap_mod, "MEMCreateUnitHeapEx", &[base, 0x100, 16, 16, 1]),
+        game.call(
+            &mut heap_mod,
+            "MEMCreateUnitHeapEx",
+            &[base, 0x100, 16, 16, 1]
+        ),
         Ok(base)
     );
     let initial = game

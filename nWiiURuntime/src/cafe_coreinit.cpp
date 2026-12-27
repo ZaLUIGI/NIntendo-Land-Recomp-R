@@ -187,17 +187,6 @@ void CafeCoreinit::initialize_thread(uint32_t address, uint16_t id,
     });
 }
 
-void CafeCoreinit::set_thread_state(uint32_t address, uint8_t state) {
-    abi::write_u8(memory_, address, abi::kOsThreadStateOffset, state, 0);
-}
-
-void CafeCoreinit::cancel_timed_wait(uint32_t thread, uint32_t wait_object) {
-    with_console(memory_, 0, [&](const NlConsole* console) {
-        return nl_coreinit_cancel_timed_wait(state_.get(), console, thread,
-                                             wait_object);
-    });
-}
-
 uint64_t CafeCoreinit::ticks() const {
     return nl_coreinit_ticks(state_.get());
 }
@@ -208,10 +197,6 @@ void CafeCoreinit::advance_ticks(uint64_t delta) {
 
 bool CafeCoreinit::home_button_menu_enabled() const {
     return nl_coreinit_home_button_menu_enabled(state_.get());
-}
-
-uint8_t CafeCoreinit::disabled_interrupts_mask() const {
-    return nl_coreinit_disabled_interrupts_mask(state_.get());
 }
 
 void CafeCoreinit::seed_mutex_for_test(uint32_t address, uint32_t owner,

@@ -49,15 +49,12 @@ public:
     void init_mutex(uint32_t address, uint32_t pc);
     void initialize_thread(uint32_t address, uint16_t id, int32_t priority,
                            uint32_t stack_start, uint32_t stack_end);
-    void set_thread_state(uint32_t address, uint8_t state);
-    // Takes a thread off the waiters of an object whose timed wait ran out.
-    void cancel_timed_wait(uint32_t thread, uint32_t wait_object);
 
     uint32_t main_thread_address() const { return abi::kMainThread; }
     uint64_t ticks() const;
     void advance_ticks(uint64_t delta);
     bool home_button_menu_enabled() const;
-    uint8_t disabled_interrupts_mask() const;
+    const NlCoreinit* rust_state() const { return state_.get(); }
 
     friend struct CafeCoreinitTestAccess;
 

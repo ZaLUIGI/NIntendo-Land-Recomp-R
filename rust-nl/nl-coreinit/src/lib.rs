@@ -8,3 +8,5 @@ mod state;
 mod sync;
 mod sys;
 mod time;
+
+pub use ffi::{NlCoreinit, nl_coreinit_free, nl_coreinit_new};

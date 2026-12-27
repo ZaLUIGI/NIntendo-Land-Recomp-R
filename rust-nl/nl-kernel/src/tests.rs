@@ -1,5 +1,5 @@
 use super::*;
-use crate::machine::Turn;
+use crate::machine::{Callback, Change, ChangeKind, Turn};
 use crate::round::Round;
 
 fn thread(address: u32, priority: i32, affinity: u8) -> Thread {
@@ -113,7 +113,7 @@ fn turn(thread: u32) -> Option<Turn> {
 }
 
 fn turn_with(thread: u32, argument: u32, owner: u32, alarm: bool) -> Option<Turn> {
-    let callback = NlCallback {
+    let callback = Callback {
         function: HANDLER,
         argument,
         owner,
@@ -156,8 +156,8 @@ fn only_a_wait_that_runs_out_counts_as_timed_out() {
     while machine.take_change().is_some() {}
     machine.start_turn(&mut now);
     assert!(machine.thread(1).unwrap().timed_out);
-    let change = NlChange {
-        kind: NlChangeKind::TimedOut,
+    let change = Change {
+        kind: ChangeKind::TimedOut,
         address: 1,
         value: OBJECT.into(),
     };
@@ -278,7 +278,7 @@ fn sound_callbacks_wait_for_protection_and_interrupts() {
         machine.start_turn(&mut now),
         Some(Turn {
             thread: 1,
-            callback: Some(NlCallback {
+            callback: Some(Callback {
                 function: HANDLER + 4,
                 argument: OBJECT,
                 owner: 0,

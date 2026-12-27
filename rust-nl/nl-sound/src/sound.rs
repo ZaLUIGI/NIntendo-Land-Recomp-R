@@ -69,6 +69,8 @@ impl Device {
 }
 
 pub struct Sound {
+    /// The sound frames that are due, in ninths.
+    frame_phase: u32,
     pub voices: [Voice; VOICES],
     pub frame_callback: u32,
     final_mix_callbacks: [u32; DEVICES.len()],
@@ -84,12 +86,26 @@ impl Default for Sound {
             frame_callback: 0,
             final_mix_callbacks: [0; DEVICES.len()],
             protection: 0,
+            frame_phase: 0,
             ready: VecDeque::with_capacity(MOST_READY_FRAMES),
         }
     }
 }
 
 impl Sound {
+    /// A video frame lasts 50/9 sound frames.
+    pub fn video_frame(&mut self) {
+        self.frame_phase += 50;
+    }
+
+    pub fn take_due_frame(&mut self) -> bool {
+        let due = self.frame_phase >= 9;
+        if due {
+            self.frame_phase -= 9;
+        }
+        due
+    }
+
     pub fn final_mix_callback(&self, device: u32) -> Option<u32> {
         self.final_mix_callbacks.get(device as usize).copied()
     }

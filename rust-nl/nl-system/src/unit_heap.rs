@@ -90,7 +90,9 @@ fn create_unit_heap(_: &mut (), guest: &mut Guest) -> Result<(), Fault> {
         .memory
         .check(start, data_end - start, NlAccess::Write)?;
 
-    guest.memory.write(start, &[0u8; HEAP_HEADER_SIZE as usize])?;
+    guest
+        .memory
+        .write(start, &[0u8; HEAP_HEADER_SIZE as usize])?;
     guest.write_word(start.wrapping_add(HEAP_TAG_OFFSET), UNIT_HEAP_MAGIC)?;
     guest.write_word(start.wrapping_add(HEAP_START_OFFSET), data_start)?;
     guest.write_word(start.wrapping_add(HEAP_END_OFFSET), data_end)?;
@@ -100,11 +102,7 @@ fn create_unit_heap(_: &mut (), guest: &mut Guest) -> Result<(), Fault> {
 
     for index in 0..count {
         let block = data_start + index * stride;
-        let next = if index + 1 < count {
-            block + stride
-        } else {
-            0
-        };
+        let next = if index + 1 < count { block + stride } else { 0 };
         guest.write_word(block, next)?;
     }
     guest.answer(start)
@@ -131,9 +129,7 @@ fn alloc_from_unit_heap(_: &mut (), guest: &mut Guest) -> Result<(), Fault> {
     guest.write_word(heap.wrapping_add(FREE_HEAD_OFFSET), next)?;
     if guest.read_word(heap.wrapping_add(HEAP_FLAGS_OFFSET))? & 1 != 0 {
         let size = guest.read_word(heap.wrapping_add(BLOCK_SIZE_OFFSET))?;
-        guest
-            .memory
-            .write(block, &vec![0u8; size as usize])?;
+        guest.memory.write(block, &vec![0u8; size as usize])?;
     }
     guest.answer(block)
 }

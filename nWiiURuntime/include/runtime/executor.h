@@ -16,6 +16,7 @@
 
 struct ExecutorState;
 struct ExecutorHost;
+struct NlFault;
 
 namespace nwii::runtime {
 enum class StopCategory {
@@ -96,6 +97,10 @@ public:
     ExecutionSlice run_slice(CPUContext& cpu,
                              uint64_t absolute_instruction_endpoint,
                              uint32_t active_thread);
+    // Makes the slice out of what nl-machine says ended it.
+    ExecutionSlice end_slice(CPUContext& cpu, uint32_t end,
+                             const NlFault& fault, uint32_t active_thread);
+    ExecutorHandle* rust_handle() { return this; }
 
 private:
     friend struct ::ExecutorHost;

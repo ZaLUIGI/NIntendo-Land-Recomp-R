@@ -68,12 +68,20 @@ bool nl_sound_before_callback(const struct NlSound *sound, const NlConsole *cons
 bool nl_sound_after_callback(const struct NlSound *sound, const NlConsole *console, uint32_t data);
 
 /**
- * True while the title is inside `AXUserBegin` .. `AXUserEnd`.
+ * Adds the sound frames of one video frame to those that are due.
  *
  * # Safety
  * `sound` must come from `nl_sound_new`.
  */
-bool nl_sound_is_protected(const struct NlSound *sound);
+void nl_sound_video_frame(const struct NlSound *sound);
+
+/**
+ * Takes one due sound frame. Returns false if none is.
+ *
+ * # Safety
+ * `sound` must come from `nl_sound_new`.
+ */
+bool nl_sound_take_due_frame(const struct NlSound *sound);
 
 /**
  * Takes the oldest finished frame. Returns false if there is none.

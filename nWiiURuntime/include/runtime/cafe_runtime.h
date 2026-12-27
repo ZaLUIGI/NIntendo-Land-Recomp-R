@@ -38,7 +38,7 @@ public:
     void prepare_audio_frame(uint32_t data);
     bool pop_audio_frame(
         std::array<int16_t, kAudioFrameSamples>& samples);
-    bool sound_protected() const;
+    const NlSound* rust_sound() const { return sound_.get(); }
     void set_vpad_buttons(uint32_t buttons) {
         vpad_connected_ = true;
         vpad_buttons_ = buttons;
@@ -62,7 +62,6 @@ private:
 
     ExecutionImage& image_;
     Machine* machine_{};
-    uint32_t audio_phase_{};
     bool vpad_connected_{};
     uint32_t vpad_buttons_{};
     VpadSource vpad_source_;

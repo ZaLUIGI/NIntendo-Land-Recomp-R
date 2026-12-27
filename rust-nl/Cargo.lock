@@ -241,6 +241,11 @@ name = "nl-kernel"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+ "nl-coreinit",
+ "nl-guest",
+ "nl-machine",
+ "nl-ppc",
+ "nl-sound",
 ]
 
 [[package]]

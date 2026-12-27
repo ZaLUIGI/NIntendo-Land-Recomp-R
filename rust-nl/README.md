@@ -94,7 +94,8 @@ surface copies.
 `nl-machine` holds the game's memory and runs its code: the native blocks, the
 handlers for imports and an interpreter for the rest, built on the instructions
 of `nl-ppc`. The runtime's `GuestMemory` and `Executor` are thin C++ classes
-over it. A refused access or instruction reaches C++ as a `GuestFault`.
+over it. A refused access or instruction reaches C++ as a `GuestFault`. It also
+has the native replacement of the titles' Yaz0 decoder.
 
 `nl-surface` knows how the console lays out pictures in memory. It works out the
 size and place of every mip level, finds a pixel in its tiles, and decodes a
@@ -121,10 +122,13 @@ to be left out.
 the thread that runs next: each core gives its turn to its most important ready
 thread, and the main thread never leaves core 1. It knows what each thread waits
 for, when alarms go off and which thread runs a callback. A turn does not end in
-code that the game profile lists under `[whole_code]`. The runtime's `Machine`
-keeps the processor state of each thread and calls it through
-`nl-kernel/include/nl_kernel.h`, so every build of the runtime links this
-workspace.
+code that the game profile lists under `[whole_code]`. It also keeps the
+processor state of each thread and runs the turns, using `nl-machine` to execute
+them, `nl-coreinit` for the clock and `nl-sound` around the audio callbacks. It
+writes what changed to the title's memory. The runtime's `Machine` is a thin
+C++ class over `nl-kernel/include/nl_kernel.h`, so every build of the runtime
+links this workspace. A turn that stops the title is handed back to C++, which
+makes the stop report or lets an exception through.
 
 `nl-ppc` is what recompiled game code is made of: the state of a processor core,
 the game's memory, and one function for each instruction. The functions are

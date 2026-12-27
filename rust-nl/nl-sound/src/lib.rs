@@ -10,7 +10,7 @@ mod voice;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use nl_guest::{Fault, NlConsole, NlLibrary};
+use nl_guest::{Fault, Memory, NlConsole, NlLibrary};
 
 use calls::SoundCalls;
 use sound::Sound;
@@ -20,6 +20,23 @@ pub const NL_SOUND_FRAME_SAMPLES: usize = 192;
 
 /// The mixer, shared by the title's calls and the host.
 pub struct NlSound(Rc<RefCell<Sound>>);
+
+impl NlSound {
+    /// True while the title is inside `AXUserBegin` .. `AXUserEnd`.
+    pub fn is_protected(&self) -> bool {
+        self.0.borrow().protection > 0
+    }
+
+    /// Mixes the voices for the final mix callback that gets `data`.
+    pub fn before_callback(&self, memory: &mut dyn Memory, data: u32) -> Result<(), Fault> {
+        self.0.borrow_mut().before_callback(memory, data)
+    }
+
+    /// Keeps the samples that the final mix callback for `data` has left.
+    pub fn after_callback(&self, memory: &mut dyn Memory, data: u32) -> Result<(), Fault> {
+        self.0.borrow_mut().after_callback(memory, data)
+    }
+}
 
 /// Must be given back to `nl_sound_free`.
 #[unsafe(no_mangle)]
@@ -99,14 +116,24 @@ pub unsafe extern "C" fn nl_sound_after_callback(
     }
 }
 
-/// True while the title is inside `AXUserBegin` .. `AXUserEnd`.
+/// Adds the sound frames of one video frame to those that are due.
 ///
 /// # Safety
 /// `sound` must come from `nl_sound_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_sound_is_protected(sound: *const NlSound) -> bool {
+pub unsafe extern "C" fn nl_sound_video_frame(sound: *const NlSound) {
     // SAFETY: the caller vouches for the pointer.
-    (unsafe { &(*sound).0 }).borrow().protection > 0
+    (unsafe { &(*sound).0 }).borrow_mut().video_frame();
+}
+
+/// Takes one due sound frame. Returns false if none is.
+///
+/// # Safety
+/// `sound` must come from `nl_sound_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sound_take_due_frame(sound: *const NlSound) -> bool {
+    // SAFETY: the caller vouches for the pointer.
+    (unsafe { &(*sound).0 }).borrow_mut().take_due_frame()
 }
 
 /// Takes the oldest finished frame. Returns false if there is none.

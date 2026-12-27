@@ -10,6 +10,7 @@ struct NlLibrary;
 
 namespace nwii::runtime {
 class CafeRuntime;
+struct CPUContext;
 class GuestMemory;
 class Machine;
 
@@ -35,6 +36,9 @@ void call_with_console(GuestMemory& memory, Machine* machine,
                        uint32_t pc = 0);
 
 // The title's files and saves.
+// The native replacement of the title's Yaz0 decoder.
+void yaz0_decode(CPUContext& cpu, GuestMemory& memory);
+
 RustLibrary open_files(const std::filesystem::path& title_root,
                        const std::optional<std::filesystem::path>& save_root);
 } // namespace nwii::runtime

@@ -148,7 +148,9 @@ fn get_task_info(_: &mut Tasks, guest: &mut Guest) -> Result<(), Fault> {
     let result = guest.read_word(task.wrapping_add(TASK_RESULT))?;
     let core = guest.read_word(task.wrapping_add(TASK_CORE))?;
     let mut runtime = [0u8; 8];
-    guest.memory.read(task.wrapping_add(TASK_RUNTIME), &mut runtime)?;
+    guest
+        .memory
+        .read(task.wrapping_add(TASK_RUNTIME), &mut runtime)?;
     guest.write_word(info, state)?;
     guest.write_word(info.wrapping_add(4), result)?;
     guest.write_word(info.wrapping_add(8), core)?;
@@ -319,11 +321,16 @@ fn finish_task(guest: &mut Guest, queue: u32, task: u32, result: u32) -> Result<
         guest.write_word(task.wrapping_add(TASK_RESULT), result)?;
         guest.write_word(task.wrapping_add(TASK_STATE), TASK_STATE_DONE)?;
     }
-    let run = guest.read_word(queue.wrapping_add(TASKQ_RUN))?.saturating_sub(1);
+    let run = guest
+        .read_word(queue.wrapping_add(TASKQ_RUN))?
+        .saturating_sub(1);
     guest.write_word(queue.wrapping_add(TASKQ_RUN), run)?;
     let done = guest.read_word(queue.wrapping_add(TASKQ_DONE_BASE + ACTIVE_CORE * 4))?;
     let next_done = done.saturating_add(1);
-    guest.write_word(queue.wrapping_add(TASKQ_DONE_BASE + ACTIVE_CORE * 4), next_done)?;
+    guest.write_word(
+        queue.wrapping_add(TASKQ_DONE_BASE + ACTIVE_CORE * 4),
+        next_done,
+    )?;
     let total = guest.read_word(queue.wrapping_add(TASKQ_COUNT))?;
     let state = guest.read_word(queue.wrapping_add(TASKQ_STATE))?;
     if total == next_done {

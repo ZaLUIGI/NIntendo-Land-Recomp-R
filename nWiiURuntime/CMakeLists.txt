@@ -4,13 +4,16 @@ pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
 add_library(nwiiu_runtime STATIC src/memory.cpp src/execution_image.cpp
                                   src/executor.cpp
                                   src/cafe_runtime.cpp
+                                  src/cafe_audio.cpp
                                   src/gx2_runtime.cpp
                                   src/latte_shader.cpp
                                   src/latte_shader_pack.cpp
                                   src/latte_program_id.cpp
                                   src/cafe_coreinit.cpp
                                   src/rust_library.cpp
-                                  src/machine.cpp src/native_hooks.cpp)
+                                  src/machine.cpp
+                                  src/machine_threads.cpp
+                                  src/native_hooks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
 target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer PkgConfig::SHADERC)

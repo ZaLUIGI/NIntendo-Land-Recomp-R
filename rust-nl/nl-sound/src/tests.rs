@@ -220,3 +220,16 @@ fn a_frame_callback_must_be_code() {
     assert_eq!(register(CALLBACK), Ok(0));
     assert_eq!(game.clock.callbacks, [(CALLBACK, 0, true)]);
 }
+
+#[test]
+fn video_frames_bring_fifty_sound_frames_in_nine() {
+    let mut sound = Sound::default();
+    let mut due = 0;
+    for _ in 0..9 {
+        sound.video_frame();
+        while sound.take_due_frame() {
+            due += 1;
+        }
+    }
+    assert_eq!(due, 50);
+}

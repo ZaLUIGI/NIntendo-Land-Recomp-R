@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use nl_guest::{Fault, NlConsole, NlLibrary, NlText};
+use nl_guest::{Fault, Memory, NlConsole, NlLibrary, NlText};
 
 use crate::calls;
 use crate::calls::GHS_MUTEX;
@@ -17,6 +17,38 @@ pub enum NlFontStatus {
     Loaded,
     Unopenable,
     Invalid,
+}
+
+impl NlCoreinit {
+    pub fn ticks(&self) -> u64 {
+        self.0.borrow().ticks
+    }
+
+    pub fn advance_ticks(&self, delta: u64) {
+        let mut state = self.0.borrow_mut();
+        state.ticks = state.ticks.wrapping_add(delta);
+    }
+
+    /// One bit for each core whose interrupts are off.
+    pub fn disabled_interrupts_mask(&self) -> u8 {
+        (0..)
+            .zip(self.0.borrow().interrupts)
+            .filter(|&(_, enabled)| !enabled)
+            .fold(0, |mask, (core, _)| mask | 1 << core)
+    }
+
+    /// Takes a thread off the waiters of an object whose timed wait ran out.
+    pub fn cancel_timed_wait(
+        &self,
+        memory: &mut dyn Memory,
+        thread: u32,
+        object: u32,
+    ) -> Result<(), Fault> {
+        self.0
+            .borrow_mut()
+            .sync
+            .cancel_timed_wait(memory, thread, object)
+    }
 }
 
 /// # Safety
@@ -183,29 +215,6 @@ pub unsafe extern "C" fn nl_coreinit_init_boot_thread(
     }
 }
 
-/// Takes a thread off the waiters of an object whose timed wait ran out.
-///
-/// # Safety
-/// `coreinit` must come from `nl_coreinit_new` and `console` be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_coreinit_cancel_timed_wait(
-    coreinit: *const NlCoreinit,
-    console: *const NlConsole,
-    thread: u32,
-    object: u32,
-) -> bool {
-    // SAFETY: the caller vouches for both pointers.
-    unsafe {
-        let state = shared(coreinit);
-        run(console, |memory| {
-            state
-                .borrow_mut()
-                .sync
-                .cancel_timed_wait(memory, thread, object)
-        })
-    }
-}
-
 /// Where the allocator stays while `coreinit` lives. It changes only inside
 /// calls.
 ///
@@ -225,7 +234,7 @@ pub unsafe extern "C" fn nl_coreinit_dynload(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_coreinit_ticks(coreinit: *const NlCoreinit) -> u64 {
     // SAFETY: the caller vouches for the pointer.
-    unsafe { shared(coreinit) }.borrow().ticks
+    unsafe { &*coreinit }.ticks()
 }
 
 /// # Safety
@@ -233,8 +242,7 @@ pub unsafe extern "C" fn nl_coreinit_ticks(coreinit: *const NlCoreinit) -> u64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_coreinit_advance_ticks(coreinit: *const NlCoreinit, delta: u64) {
     // SAFETY: the caller vouches for the pointer.
-    let mut state = unsafe { shared(coreinit) }.borrow_mut();
-    state.ticks = state.ticks.wrapping_add(delta);
+    unsafe { &*coreinit }.advance_ticks(delta);
 }
 
 /// # Safety
@@ -243,20 +251,6 @@ pub unsafe extern "C" fn nl_coreinit_advance_ticks(coreinit: *const NlCoreinit, 
 pub unsafe extern "C" fn nl_coreinit_home_button_menu_enabled(coreinit: *const NlCoreinit) -> bool {
     // SAFETY: the caller vouches for the pointer.
     unsafe { shared(coreinit) }.borrow().home_button_menu
-}
-
-/// One bit for each core whose interrupts are off.
-///
-/// # Safety
-/// `coreinit` must come from `nl_coreinit_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_coreinit_disabled_interrupts_mask(coreinit: *const NlCoreinit) -> u8 {
-    // SAFETY: the caller vouches for the pointer.
-    let state = unsafe { shared(coreinit) }.borrow();
-    (0..)
-        .zip(state.interrupts)
-        .filter(|&(_, enabled)| !enabled)
-        .fold(0, |mask, (core, _)| mask | 1 << core)
 }
 
 /// Sets up a mutex as a test wants it.

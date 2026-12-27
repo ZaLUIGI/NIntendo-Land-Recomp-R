@@ -14,6 +14,11 @@ const MOTION_WORK_SIZE: u32 = 0x5FE0;
 
 const GAMEPADS: usize = 2;
 const GAMEPAD_STATUS_SIZE: usize = 0xAC;
+/// Where a reading says whether each touch position can be used.
+const TOUCH_VALIDITY_OFFSETS: [usize; 3] = [0x59, 0x61, 0x69];
+const TOUCH_UNUSABLE: u8 = 3;
+const BATTERY_OFFSET: usize = 0xA1;
+const BATTERY_FULL: u8 = 4;
 const NO_SAMPLES: u32 = -1_i32 as u32;
 const NO_GAMEPAD: u32 = -2_i32 as u32;
 const TOUCH_RANGE: f32 = 4096.0;
@@ -340,6 +345,26 @@ fn remote_drift(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
     guest.write_word(guest.gpr[4], mode)
 }
 
+/// Writes the reading of a GamePad that only has buttons held: nothing touches
+/// its screen, so both coordinates are marked unusable.
+///
+/// # Safety
+/// `status` must be writable and as long as a GamePad reading.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_system_held_gamepad(buttons: u32, status: *mut u8) {
+    // SAFETY: the caller vouches for the status.
+    let status = unsafe { &mut *status.cast::<[u8; GAMEPAD_STATUS_SIZE]>() };
+    write_held_gamepad(buttons, status);
+}
+
+fn write_held_gamepad(buttons: u32, status: &mut [u8; GAMEPAD_STATUS_SIZE]) {
+    status[..4].copy_from_slice(&buttons.to_be_bytes());
+    for offset in TOUCH_VALIDITY_OFFSETS {
+        status[offset] = TOUCH_UNUSABLE;
+    }
+    status[BATTERY_OFFSET] = BATTERY_FULL;
+}
+
 impl Gamepads {
     /// Fills in one reading, with the buttons pressed and released since the
     /// last one. Returns false if there is no GamePad.
@@ -407,4 +432,18 @@ fn gamepad_drift(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault
         .unwrap_or(DRIFT_NONE);
     guest.write_word(guest.gpr[4], mode)?;
     guest.answer(0)
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    #[test]
+    fn held_buttons_come_with_an_untouched_screen() {
+        let mut status = [0; GAMEPAD_STATUS_SIZE];
+        write_held_gamepad(0x0102_0304, &mut status);
+        assert_eq!(status[..4], [1, 2, 3, 4]);
+        assert_eq!([status[0x59], status[0x61], status[0x69]], [3, 3, 3]);
+        assert_eq!(status[0xA1], 4);
+    }
 }
