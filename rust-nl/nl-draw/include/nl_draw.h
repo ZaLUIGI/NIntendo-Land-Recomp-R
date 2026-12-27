@@ -9,21 +9,17 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 #include "nl_render.h"
-#include "nl_shader.h"
-#include "nl_surface.h"
 
-typedef struct Drawer Drawer;
+typedef struct Display Display;
 
-/**
- * What a draw works with. `note` hears of everything that was left out.
- */
-typedef struct NlDrawHost {
-  struct Drawer *drawer;
-  Renderer *renderer;
-  const NlConsole *console;
-  void *context;
-  void (*note)(void*, NlText);
-} NlDrawHost;
+typedef struct NlDisplayConfig {
+  /**
+   * UTF-8 path of the translated shaders.
+   */
+  const uint8_t *shader_pack;
+  size_t shader_pack_length;
+  NlRenderConfig render;
+} NlDisplayConfig;
 
 /**
  * Of no size when the game set none, so everything in it reads as zero.
@@ -126,74 +122,163 @@ typedef struct NlDrawState {
   struct NlStageState pixel;
 } NlDrawState;
 
-typedef struct NlSamplerUse {
-  uint32_t unit;
-  /**
-   * Numbered as in `NlTextureKey`.
-   */
-  uint8_t kind;
-} NlSamplerUse;
-
-/**
- * A translated shader and what it reads and writes.
- */
-typedef struct NlStageShader {
-  NlSpirv code;
-  uint8_t id[16];
-  const NlVertexSlot *inputs;
-  size_t input_count;
-  const struct NlSamplerUse *samplers;
-  size_t sampler_count;
-  const uint32_t *blocks;
-  size_t block_count;
-  const uint32_t *outputs;
-  size_t output_count;
-} NlStageShader;
-
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
 
-struct Drawer *nl_drawer_create(void);
-
 /**
- * # Safety
- * `drawer` must come from nl_drawer_create and not be used again.
- */
-void nl_drawer_destroy(struct Drawer *drawer);
-
-/**
- * Returns whether anything was drawn. `pixel` is null for a draw that has no
- * pixel shader.
+ * Null on failure, with the reason in `error`.
  *
  * # Safety
- * Everything in `host` must be valid, and the other pointers as the fields
- * of what they point to say.
+ * `config` and everything it points to must be valid, and `error` writable
+ * for `capacity` bytes.
  */
-bool nl_drawer_draw(const struct NlDrawHost *host,
-                    const struct NlDrawState *state,
-                    const struct NlStageShader *vertex,
-                    const struct NlStageShader *pixel);
+struct Display *nl_display_create(const struct NlDisplayConfig *config,
+                                  uint8_t *error,
+                                  size_t capacity);
 
 /**
- * The texture that shows one level and slice of a surface, whether it was
- * drawn or filled by the game. Zero when there is none.
- *
  * # Safety
- * Everything in `host` must be valid and `surface` readable.
+ * `display` must come from nl_display_create and not be used again.
  */
-uint64_t nl_drawer_texture(const struct NlDrawHost *host,
-                           const NlSurface *surface,
-                           uint32_t mip,
-                           uint32_t slice);
+void nl_display_destroy(struct Display *display);
 
 /**
- * One level and slice of a surface as a target of the renderer.
+ * A shader address of zero means the game set none.
  *
  * # Safety
- * `surface` must be readable.
+ * `display` and `console` must be valid, and the pointers in `state` as its
+ * fields say.
  */
-NlImage nl_surface_image(const NlSurface *surface, uint32_t mip, uint32_t slice);
+void nl_display_draw(struct Display *display,
+                     const NlConsole *console,
+                     const struct NlDrawState *state,
+                     uint32_t vertex_shader,
+                     uint32_t pixel_shader);
+
+/**
+ * # Safety
+ * `display` and `console` must be valid; `args` holds the five words of
+ * GX2ClearColor.
+ */
+void nl_display_clear_color(struct Display *display,
+                            const NlConsole *console,
+                            const uint32_t *args);
+
+/**
+ * # Safety
+ * `display` and `console` must be valid; `args` holds the four words of
+ * GX2ClearDepthStencilEx.
+ */
+void nl_display_clear_depth(struct Display *display,
+                            const NlConsole *console,
+                            const uint32_t *args);
+
+/**
+ * # Safety
+ * `display` and `console` must be valid; `args` holds the six words of
+ * GX2CopySurface.
+ */
+void nl_display_copy_surface(struct Display *display,
+                             const NlConsole *console,
+                             const uint32_t *args);
+
+/**
+ * Screen 0 is the TV, 1 the GamePad; the size is its scan buffer's.
+ *
+ * # Safety
+ * `display` and `console` must be valid.
+ */
+void nl_display_scan_out(struct Display *display,
+                         const NlConsole *console,
+                         uint32_t color_buffer,
+                         uint32_t screen,
+                         uint32_t width,
+                         uint32_t height);
+
+/**
+ * # Safety
+ * `display` must be valid.
+ */
+void nl_display_swap(struct Display *display);
+
+/**
+ * Counts something the caller had to leave out.
+ *
+ * # Safety
+ * `display` must be valid and `reason` readable.
+ */
+void nl_display_skip(struct Display *display, NlText reason);
+
+/**
+ * The sound frames to make for the time since the last call.
+ *
+ * # Safety
+ * `display` must be valid.
+ */
+uint32_t nl_display_sound_frames_due(struct Display *display);
+
+/**
+ * Queues interleaved stereo taken at `rate` frames a second.
+ *
+ * # Safety
+ * `display` must be valid and `samples` readable for `count` values.
+ */
+void nl_display_play_audio(struct Display *display,
+                           const int16_t *samples,
+                           size_t count,
+                           uint32_t rate);
+
+/**
+ * Writes the GamePad as the keyboard, mouse and gamepad hold it, in the
+ * console's own layout.
+ *
+ * # Safety
+ * `display` must be valid and `sample` writable for 0xAC bytes.
+ */
+void nl_display_read_gamepad(struct Display *display, uint8_t *sample);
+
+/**
+ * False once a window has been asked to close.
+ *
+ * # Safety
+ * `display` must be valid.
+ */
+bool nl_display_pump_events(struct Display *display);
+
+/**
+ * False while nothing has been shown on the screen.
+ *
+ * # Safety
+ * The pointers must be valid.
+ */
+bool nl_display_screen_size(const struct Display *display,
+                            uint32_t screen,
+                            uint32_t *width,
+                            uint32_t *height);
+
+/**
+ * RGBA rows from the top; `length` is at least width * height * 4.
+ *
+ * # Safety
+ * `display` must be valid and `out` writable for `length` bytes.
+ */
+bool nl_display_read_screen(struct Display *display, uint32_t screen, uint8_t *out, size_t length);
+
+/**
+ * # Safety
+ * `display` must be valid.
+ */
+uint64_t nl_display_frame_count(const struct Display *display);
+
+/**
+ * Frames, draws and what was skipped, one line each. The text lasts until
+ * the next call.
+ *
+ * # Safety
+ * `display` must be valid.
+ */
+NlText nl_display_summary(struct Display *display);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 nl-guest = { path = "../nl-guest" }
+sha2 = "0.10"
 
 [build-dependencies]
 cbindgen = { version = "0.29", default-features = false }

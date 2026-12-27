@@ -286,6 +286,20 @@ void nl_translated_pair_view(const struct NlTranslatedPair *shader, struct NlPai
 void nl_translated_pair_free(struct NlTranslatedPair *shader);
 
 /**
+ * Writes the 16 bytes of a program's id.
+ *
+ * # Safety
+ * `regs` and `program` must have as many readable bytes as their lengths say,
+ * and `id` must be writable for 16 bytes.
+ */
+void nl_shader_program_id(uint8_t stage,
+                          const uint8_t *regs,
+                          size_t regs_length,
+                          const uint8_t *program,
+                          size_t program_length,
+                          uint8_t *id);
+
+/**
  * Reads a pack from memory. Null, with the reason, if it is damaged. Free it
  * with `nl_shader_pack_free`.
  *

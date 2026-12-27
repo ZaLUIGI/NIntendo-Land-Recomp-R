@@ -94,12 +94,17 @@ another.
 shaders into GLSL, which the C++ side compiles to SPIR-V. It also reads the
 fetch shader, which says where each vertex attribute comes from, and converts
 those attributes into the words a vertex shader gets. It reads and writes the
-pack file of translated shaders too.
+pack file of translated shaders too, and works out the id a program is found
+by there.
 
-`nl-draw` turns each draw the game asks for into one for `nl-render`. It reads
-the indices, vertices, textures and uniform blocks from the game's memory,
-makes lists out of strips, fans and quads, and works out blending, depth and
-targets from the GX2 state.
+`nl-draw` is the display behind the game's GX2 calls. The runtime's
+`gx2_render_bridge` hands it each event with what the game set, as the plain
+structs of `nl-draw/include/nl_draw.h`. It finds the shaders the game points at
+in the pack, reads the indices, vertices, textures and uniform blocks from the
+game's memory, makes lists out of strips, fans and quads, works out blending,
+depth and targets from the GX2 state, and gives the work to `nl-render`. It
+also handles clears, copies and scan-out, paces the sound and counts what had
+to be left out.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
@@ -126,9 +131,9 @@ writes that file again when the output changes, and the runtime's
 
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the
-windows' events, and plays the TV's sound, resampled to 48 kHz stereo. The
-runtime's `gx2_render_bridge` turns each GX2 event into the plain structs of
-`nl-render/include/nl_render.h`, which cbindgen writes. It links SDL 3 through
+windows' events, and plays the TV's sound, resampled to 48 kHz stereo. Its C
+interface in `nl-render/include/nl_render.h`, which cbindgen writes, is what the
+runtime's renderer test drives. It links SDL 3 through
 Rust's `raw-dylib` on Windows, so building it needs no SDL files; running
 anything that draws needs an `SDL3.dll` built with Vulkan (vcpkg's `sdl3[vulkan]`).
 

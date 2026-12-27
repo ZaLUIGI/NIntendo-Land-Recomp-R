@@ -3,7 +3,7 @@
 use crate::fixed::{self, DEPTH_ADJUSTMENT, Fixed};
 use crate::primitives::{self, Indices};
 use crate::stages::{self, Stage};
-use crate::state::{NlDrawState, NlStageShader, arguments, items};
+use crate::state::{NlDrawState, StageShader, arguments};
 use crate::streams::{self, Stream};
 use crate::textures::View;
 use nl_guest::Memory;
@@ -41,13 +41,13 @@ impl Drawer {
     /// False when there was nothing to draw.
     ///
     /// # Safety
-    /// The pointers in `state` and the shaders must be as their fields say.
+    /// The pointers in `state` must be as its fields say.
     pub unsafe fn draw(
         &mut self,
         renderer: &mut Renderer,
         memory: &dyn Memory,
         state: &NlDrawState,
-        (vertex, pixel): (&NlStageShader, Option<&NlStageShader>),
+        (vertex, pixel): (&StageShader, Option<&StageShader>),
         note: Note,
     ) -> Result<bool, String> {
         let frame = renderer.frame;
@@ -106,7 +106,7 @@ impl Drawer {
         frame: u64,
         memory: &dyn Memory,
         state: &NlDrawState,
-        (vertex, pixel): (&NlStageShader, Option<&NlStageShader>),
+        (vertex, pixel): (&StageShader, Option<&StageShader>),
     ) -> Result<Option<Parts>, String> {
         let restart = unsafe { arguments(state.restart_index) }.map(|[index]| index);
         let indices = primitives::build(memory, state, restart)?;
@@ -117,10 +117,9 @@ impl Drawer {
         let vertices = (indices.first, indices.vertex_count);
         unsafe {
             let mut fixed = fixed::read(memory, state, indices.topology)?;
-            let outputs =
-                pixel.map_or(&[][..], |shader| items(shader.outputs, shader.output_count));
+            let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
             keep_written(&mut fixed.colors, outputs);
-            let slots = items(vertex.inputs, vertex.input_count);
+            let slots = &vertex.interface.slots;
             Ok(Some(Parts {
                 streams: streams::read(memory, state, slots, &inputs, vertices)?,
                 vertex: stages::read(memory, &state.vertex, vertex)?,

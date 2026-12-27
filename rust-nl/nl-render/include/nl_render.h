@@ -320,14 +320,6 @@ bool nl_render_pump_events(Renderer *renderer);
 void nl_render_read_gamepad(Renderer *renderer, uint8_t *sample);
 
 /**
- * Queues interleaved stereo taken at `rate` frames a second.
- *
- * # Safety
- * `renderer` must be valid and `samples` readable for `count` values.
- */
-void nl_render_play_audio(Renderer *renderer, const int16_t *samples, size_t count, uint32_t rate);
-
-/**
  * # Safety
  * `renderer` and `key` must be valid.
  */
@@ -371,29 +363,6 @@ bool nl_render_clear_color(Renderer *renderer,
                            size_t capacity);
 
 /**
- * # Safety
- * The pointers must be valid.
- */
-bool nl_render_clear_depth(Renderer *renderer,
-                           const struct NlImage *image,
-                           float depth,
-                           uint8_t stencil,
-                           bool clear_depth,
-                           bool clear_stencil,
-                           uint8_t *error,
-                           size_t capacity);
-
-/**
- * # Safety
- * The pointers must be valid.
- */
-bool nl_render_copy_surface(Renderer *renderer,
-                            const struct NlImage *source,
-                            const struct NlImage *destination,
-                            uint8_t *error,
-                            size_t capacity);
-
-/**
  * Screen 0 is the TV, 1 the GamePad; the size is its scan buffer's.
  *
  * # Safety
@@ -422,12 +391,6 @@ void nl_render_swap(Renderer *renderer);
  * `renderer` must be valid.
  */
 void nl_render_finish(Renderer *renderer);
-
-/**
- * # Safety
- * The pointers must be valid.
- */
-bool nl_render_screen_size(Renderer *renderer, uint32_t screen, uint32_t *width, uint32_t *height);
 
 /**
  * RGBA rows from the top; `length` is at least width * height * 4.

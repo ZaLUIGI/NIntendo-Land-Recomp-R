@@ -1,12 +1,11 @@
 //! What a shader reads apart from vertices: textures and uniform blocks.
 
 use crate::guest::read_bytes;
-use crate::state::{
-    BLOCKS, NlSamplerUse, NlStageShader, NlStageState, SAMPLER_UNITS, TEXTURE_UNITS, items,
-};
+use crate::state::{BLOCKS, NlStageState, SAMPLER_UNITS, StageShader, TEXTURE_UNITS, items};
 use crate::textures::{View, read_sampler, read_view};
 use nl_guest::Memory;
-use nl_render::api::{NlSampler, NlShader};
+use nl_render::api::{NlSampler, NlShader, NlSpirv};
+use nl_shader::NlSamplerEntry;
 
 const LARGEST_BLOCK: u32 = 64 * 1024;
 const VECTOR_BYTES: usize = 16;
@@ -29,18 +28,13 @@ pub struct Stage {
 }
 
 /// # Safety
-/// The pointers in `state` and `shader` must be as their fields say.
+/// The pointers in `state` must be as its fields say.
 pub unsafe fn read(
     memory: &dyn Memory,
     state: &NlStageState,
-    shader: &NlStageShader,
+    shader: &StageShader,
 ) -> Result<Stage, String> {
-    let (samplers, blocks) = unsafe {
-        (
-            items(shader.samplers, shader.sampler_count),
-            items(shader.blocks, shader.block_count),
-        )
-    };
+    let (samplers, blocks) = (&shader.interface.samplers, &shader.interface.blocks);
     let units = samplers.iter().map(|used| {
         unsafe { read_unit(memory, state, used) }
             .map_err(|why| format!("texture unit {}: {why}", used.unit))
@@ -49,7 +43,10 @@ pub unsafe fn read(
     let (bytes, block_base) = read_blocks(memory, state, blocks)?;
     Ok(Stage {
         shader: NlShader {
-            code: shader.code,
+            code: NlSpirv {
+                words: shader.code.as_ptr(),
+                count: shader.code.len(),
+            },
             id: shader.id,
             sampler_count: samplers.len() as u32,
             storage_count: u32::from(!blocks.is_empty()),
@@ -63,7 +60,7 @@ pub unsafe fn read(
 unsafe fn read_unit(
     memory: &dyn Memory,
     state: &NlStageState,
-    used: &NlSamplerUse,
+    used: &NlSamplerEntry,
 ) -> Result<Unit, String> {
     let (textures, samplers) = unsafe {
         (
@@ -77,9 +74,9 @@ unsafe fn read_unit(
     Ok(Unit {
         view: match texture {
             0 => None,
-            address => Some(read_view(memory, address, used.kind)?),
+            address => Some(read_view(memory, address, used.kind as u8)?),
         },
-        kind: used.kind,
+        kind: used.kind as u8,
         sampler: read_sampler(memory, sampler)?,
     })
 }
@@ -115,16 +112,20 @@ mod tests {
     use super::*;
     use crate::state::NlUniformBlock;
     use crate::test_game::{DATA, TEXTURE, TestGame, UNMAPPED, shader};
+    use nl_shader::NlSamplerKind;
+    use nl_shader::pack::Interface;
 
-    fn stage(game: &TestGame, samplers: &[NlSamplerUse], blocks: &[u32]) -> Result<Stage, String> {
-        let shader = NlStageShader {
-            samplers: samplers.as_ptr(),
-            sampler_count: samplers.len(),
-            blocks: blocks.as_ptr(),
-            block_count: blocks.len(),
-            ..shader()
+    fn stage(
+        game: &TestGame,
+        samplers: &[NlSamplerEntry],
+        blocks: &[u32],
+    ) -> Result<Stage, String> {
+        let interface = Interface {
+            samplers: samplers.to_vec(),
+            blocks: blocks.to_vec(),
+            ..Default::default()
         };
-        unsafe { read(&game.ram, &game.state.pixel, &shader) }
+        unsafe { read(&game.ram, &game.state.pixel, &shader(&interface)) }
     }
 
     fn block(address: u32, size: u32) -> NlUniformBlock {
@@ -163,7 +164,8 @@ mod tests {
         let mut textures = [0; TEXTURE_UNITS];
         textures[2] = TEXTURE;
         game.state.pixel.textures = textures.as_ptr();
-        let uses = [(3, 2), (2, 0)].map(|(unit, kind)| NlSamplerUse { unit, kind });
+        let uses = [(3, NlSamplerKind::Cube), (2, NlSamplerKind::Plain2D)]
+            .map(|(unit, kind)| NlSamplerEntry { unit, kind });
         let read = stage(&game, &uses, &[]).unwrap();
         assert!(read.units[0].view.is_none() && read.units[1].view.is_some());
         assert_eq!((read.units[0].kind, read.shader.sampler_count), (2, 2));
@@ -171,7 +173,10 @@ mod tests {
         game.state.pixel.textures = textures.as_ptr();
         let error = stage(&game, &uses, &[]).err().unwrap();
         assert_eq!(error, "texture unit 2: surface structure is not readable");
-        let missing = [NlSamplerUse { unit: 40, kind: 0 }];
+        let missing = [NlSamplerEntry {
+            unit: 40,
+            kind: NlSamplerKind::Plain2D,
+        }];
         let error = stage(&game, &missing, &[]).err().unwrap();
         assert_eq!(error, "texture unit 40: does not exist");
     }

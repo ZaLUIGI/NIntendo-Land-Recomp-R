@@ -2,6 +2,7 @@
 
 use crate::emitter::ShaderError;
 use crate::fetch::NlVertexInput;
+use crate::program_id::{ProgramId, program_id};
 use crate::stage::{
     NlPixelInput, NlSamplerEntry, NlUniformBlockRef, NlVertexSlot, PixelStage, Translation,
     VertexStage, translate_latte, translate_latte_pixel, translate_latte_vertex,
@@ -266,5 +267,29 @@ pub unsafe extern "C" fn nl_translated_pair_view(
 pub unsafe extern "C" fn nl_translated_pair_free(shader: *mut NlTranslatedPair) {
     if !shader.is_null() {
         drop(unsafe { Box::from_raw(shader) });
+    }
+}
+
+/// Writes the 16 bytes of a program's id.
+///
+/// # Safety
+/// `regs` and `program` must have as many readable bytes as their lengths say,
+/// and `id` must be writable for 16 bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_shader_program_id(
+    stage: u8,
+    regs: *const u8,
+    regs_length: usize,
+    program: *const u8,
+    program_length: usize,
+    id: *mut u8,
+) {
+    unsafe {
+        let made = program_id(
+            stage,
+            items(regs, regs_length),
+            items(program, program_length),
+        );
+        id.cast::<ProgramId>().write(made);
     }
 }

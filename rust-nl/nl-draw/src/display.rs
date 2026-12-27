@@ -1,0 +1,255 @@
+//! Everything behind the game's windows: each thing it asks of GX2 becomes
+//! work for the renderer, and what cannot be done is counted.
+
+use crate::drawer::Drawer;
+use crate::fixed::{image, read_surface};
+use crate::guest::read_words;
+use crate::shaders::ShaderCache;
+use crate::sound::SoundClock;
+use crate::state::NlDrawState;
+use crate::tally::Tally;
+use crate::textures::View;
+use nl_guest::Memory;
+use nl_render::Renderer;
+use nl_render::api::{NlImage, NlRenderConfig};
+use nl_shader::pack::{STAGE_PIXEL, STAGE_VERTEX, ShaderPack};
+use nl_surface::{NlSurface, SURFACE_BYTES};
+
+const CLEAR_DEPTH_FLAG: u32 = 1;
+const CLEAR_STENCIL_FLAG: u32 = 2;
+
+pub struct Display {
+    pub renderer: Renderer,
+    pub sound: SoundClock,
+    /// Holds the text C++ reads the summary from.
+    pub summary_text: String,
+    drawer: Drawer,
+    pack: ShaderPack,
+    shaders: ShaderCache,
+    tally: Tally,
+    frame: u64,
+}
+
+impl Display {
+    /// # Safety
+    /// Every pointer in `config` must be valid for its length.
+    pub unsafe fn new(shader_pack: &str, config: &NlRenderConfig) -> Result<Self, String> {
+        let pack = ShaderPack::load(shader_pack)
+            .map_err(|why| format!("cannot load the shader pack: {why}"))?;
+        let renderer = unsafe { Renderer::new(config) }
+            .map_err(|why| format!("cannot start the renderer: {why}"))?;
+        Ok(Self {
+            renderer,
+            sound: SoundClock::start(),
+            summary_text: String::new(),
+            drawer: Drawer::default(),
+            pack,
+            shaders: ShaderCache::default(),
+            tally: Tally::default(),
+            frame: 1,
+        })
+    }
+
+    pub fn skip(&mut self, reason: &str) {
+        self.tally.skip(reason);
+    }
+
+    /// Frames shown so far.
+    pub fn frame_count(&self) -> u64 {
+        self.frame - 1
+    }
+
+    pub fn summary(&self) -> String {
+        self.tally.summary(self.frame_count())
+    }
+
+    /// A shader address of zero means the game set none.
+    ///
+    /// # Safety
+    /// The pointers in `state` must be as their fields say.
+    pub unsafe fn draw(
+        &mut self,
+        memory: &dyn Memory,
+        state: &NlDrawState,
+        (vertex, pixel): (u32, u32),
+    ) {
+        self.tally.draws += 1;
+        if vertex == 0 {
+            self.skip("no vertex shader is set");
+            return;
+        }
+        let pack = &self.pack;
+        let mut find = |stage, address| {
+            let at = (stage, address);
+            self.shaders
+                .find(pack, self.frame, memory, at, &mut self.tally)
+        };
+        let vertex = find(STAGE_VERTEX, vertex);
+        let has_pixel = pixel != 0;
+        let pixel = has_pixel.then(|| find(STAGE_PIXEL, pixel)).flatten();
+        let Some(vertex) = vertex else {
+            return;
+        };
+        if has_pixel && pixel.is_none() {
+            return;
+        }
+        let tally = &mut self.tally;
+        let drawn = unsafe {
+            self.drawer.draw(
+                &mut self.renderer,
+                memory,
+                state,
+                (&vertex, pixel.as_ref()),
+                &mut |reason| tally.skip(reason),
+            )
+        };
+        match drawn {
+            Ok(true) => self.tally.drawn += 1,
+            Ok(false) => {}
+            Err(why) => self.skip(&why),
+        }
+    }
+
+    /// `args` are those of GX2ClearColor: the buffer and four floats.
+    pub fn clear_color(&mut self, memory: &dyn Memory, args: [u32; 5]) {
+        let [buffer, color @ ..] = args;
+        let cleared = read_target(memory, buffer).and_then(|target| {
+            let color = color.map(f32::from_bits);
+            let cleared = self.renderer.clear_color(&target.image(), color);
+            cleared.map_err(|why| format!("clear: {why}"))
+        });
+        self.count(cleared);
+    }
+
+    /// `args` are those of GX2ClearDepthStencilEx: the buffer, the depth, the
+    /// stencil and which of the two to clear.
+    pub fn clear_depth(&mut self, memory: &dyn Memory, args: [u32; 4]) {
+        let [buffer, depth, stencil, flags] = args;
+        let cleared = read_target(memory, buffer).and_then(|target| {
+            let image = NlImage {
+                depth: true,
+                ..target.image()
+            };
+            let which = (
+                flags & CLEAR_DEPTH_FLAG != 0,
+                flags & CLEAR_STENCIL_FLAG != 0,
+            );
+            let depth = f32::from_bits(depth);
+            let cleared = self
+                .renderer
+                .clear_depth(&image, depth, stencil as u8, which);
+            cleared.map_err(|why| format!("clear: {why}"))
+        });
+        self.count(cleared);
+    }
+
+    /// `args` are those of GX2CopySurface: surface, level and slice of the
+    /// source, then of the destination.
+    pub fn copy_surface(&mut self, memory: &dyn Memory, args: [u32; 6]) {
+        let [from, from_mip, from_slice, to, to_mip, to_slice] = args;
+        let copied = read_surface(memory, from)
+            .and_then(|from| Ok((from, read_surface(memory, to)?)))
+            .and_then(|(from, to)| {
+                let from = image(&from, from_mip, from_slice);
+                let to = image(&to, to_mip, to_slice);
+                self.renderer.copy_surface(&from, &to)
+            });
+        self.count(copied.map_err(|why| format!("copy: {why}")));
+    }
+
+    /// The colour buffer is looked up as a texture, whether it was drawn on
+    /// the GPU or filled by the game.
+    pub fn scan_out(
+        &mut self,
+        memory: &dyn Memory,
+        color_buffer: u32,
+        screen: u32,
+        size: (u32, u32),
+    ) {
+        let shown = read_target(memory, color_buffer).and_then(|target| {
+            let view = View::of_target(target.surface, target.mip, target.slice);
+            let tally = &mut self.tally;
+            let texture = self
+                .drawer
+                .texture(&mut self.renderer, memory, &view, &mut |reason| {
+                    tally.skip(reason)
+                });
+            let shown = self
+                .renderer
+                .scan_out(screen as usize, texture, size.0, size.1);
+            shown.map_err(|why| format!("scan-out: {why}"))
+        });
+        self.count(shown);
+    }
+
+    /// Presents both screens and ends the frame.
+    pub fn swap(&mut self) {
+        self.renderer.swap();
+        self.frame += 1;
+    }
+
+    fn count(&mut self, done: Result<(), String>) {
+        if let Err(why) = done {
+            self.skip(&why);
+        }
+    }
+}
+
+/// The surface, level and slice a colour or depth buffer names.
+struct Target {
+    surface: NlSurface,
+    mip: u32,
+    slice: u32,
+}
+
+impl Target {
+    fn image(&self) -> NlImage {
+        image(&self.surface, self.mip, self.slice)
+    }
+}
+
+fn read_target(memory: &dyn Memory, address: u32) -> Result<Target, String> {
+    let surface = read_surface(memory, address)?;
+    // The view fields follow the surface in both kinds of buffer.
+    let view = address.wrapping_add(SURFACE_BYTES as u32);
+    let [mip, slice] = read_words(memory, view, "render target view")?;
+    Ok(Target {
+        surface,
+        mip,
+        slice,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nl_guest::testing::{BASE, Ram};
+
+    fn memory(length: usize, words: &[(u32, u32)]) -> Ram {
+        let mut ram = Ram(vec![0; length]);
+        for &(offset, value) in words {
+            ram.write(BASE + offset, &value.to_be_bytes()).unwrap();
+        }
+        ram
+    }
+
+    /// A surface of 64 by 32 whose buffer names level 2 and slice 5.
+    const BUFFER: [(u32, u32); 4] = [(0x04, 64), (0x08, 32), (0x74, 2), (0x78, 5)];
+
+    #[test]
+    fn a_buffer_names_its_level_and_slice() {
+        let target = read_target(&memory(0x80, &BUFFER), BASE).unwrap();
+        assert_eq!((target.mip, target.slice), (2, 5));
+        let image = target.image();
+        assert_eq!((image.mip, image.slice), (2, 5));
+        assert_eq!((image.width, image.height), (16, 8));
+    }
+
+    #[test]
+    fn a_buffer_cut_off_by_the_end_of_memory_is_refused() {
+        let surface = read_target(&memory(0x70, &BUFFER[..2]), BASE).err();
+        assert_eq!(surface.unwrap(), "surface structure is not readable");
+        let view = read_target(&memory(0x78, &BUFFER[..2]), BASE).err();
+        assert_eq!(view.unwrap(), "render target view is not readable");
+    }
+}

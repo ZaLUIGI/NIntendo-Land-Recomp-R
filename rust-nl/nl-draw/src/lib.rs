@@ -1,17 +1,22 @@
 //! Draws as the game asks for them. The runtime records what the game sets
-//! through GX2; this crate reads the buffers, textures and blocks behind it
-//! from the game's memory and hands the renderer one plain draw.
+//! through GX2; this crate reads the shaders, buffers, textures and blocks
+//! behind it from the game's memory and hands the renderer plain work.
 
+mod display;
 mod drawer;
 mod ffi;
 mod fixed;
 mod guest;
+mod guest_shader;
 mod primitives;
+mod shaders;
+mod sound;
 mod stages;
 mod state;
 mod streams;
+mod tally;
 #[cfg(test)]
 mod test_game;
 mod textures;
 
-pub use drawer::Drawer;
+pub use display::Display;

@@ -73,20 +73,6 @@ pub unsafe extern "C" fn nl_render_read_gamepad(renderer: *mut Renderer, sample:
     unsafe { std::ptr::copy_nonoverlapping(held.0.as_ptr(), sample, held.0.len()) };
 }
 
-/// Queues interleaved stereo taken at `rate` frames a second.
-///
-/// # Safety
-/// `renderer` must be valid and `samples` readable for `count` values.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_render_play_audio(
-    renderer: *mut Renderer,
-    samples: *const i16,
-    count: usize,
-    rate: u32,
-) {
-    unsafe { (*renderer).audio.play(slice(samples, count), rate) };
-}
-
 /// # Safety
 /// `renderer` and `key` must be valid.
 #[unsafe(no_mangle)]
@@ -154,42 +140,6 @@ pub unsafe extern "C" fn nl_render_clear_color(
     }
 }
 
-/// # Safety
-/// The pointers must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_render_clear_depth(
-    renderer: *mut Renderer,
-    image: *const NlImage,
-    depth: f32,
-    stencil: u8,
-    clear_depth: bool,
-    clear_stencil: bool,
-    error: *mut u8,
-    capacity: usize,
-) -> bool {
-    let flags = (clear_depth, clear_stencil);
-    unsafe {
-        let result = (*renderer).clear_depth(&*image, depth, stencil, flags);
-        outcome(result, error, capacity)
-    }
-}
-
-/// # Safety
-/// The pointers must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_render_copy_surface(
-    renderer: *mut Renderer,
-    source: *const NlImage,
-    destination: *const NlImage,
-    error: *mut u8,
-    capacity: usize,
-) -> bool {
-    unsafe {
-        let result = (*renderer).copy_surface(&*source, &*destination);
-        outcome(result, error, capacity)
-    }
-}
-
 /// Screen 0 is the TV, 1 the GamePad; the size is its scan buffer's.
 ///
 /// # Safety
@@ -226,25 +176,6 @@ pub unsafe extern "C" fn nl_render_swap(renderer: *mut Renderer) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_render_finish(renderer: *mut Renderer) {
     unsafe { (*renderer).batch.submit(true) };
-}
-
-/// # Safety
-/// The pointers must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_render_screen_size(
-    renderer: *mut Renderer,
-    screen: u32,
-    width: *mut u32,
-    height: *mut u32,
-) -> bool {
-    let Some(size) = (unsafe { (*renderer).screen_size(screen as usize) }) else {
-        return false;
-    };
-    unsafe {
-        *width = size.0;
-        *height = size.1;
-    }
-    true
 }
 
 /// RGBA rows from the top; `length` is at least width * height * 4.

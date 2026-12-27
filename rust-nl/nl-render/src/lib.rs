@@ -1,5 +1,5 @@
-//! A renderer for recompiled games on SDL's GPU API. The C++ side reads the
-//! guest's GX2 state and hands it over through `ffi` as plain structs.
+//! A renderer for recompiled games on SDL's GPU API. It takes plain structs,
+//! from `nl-draw` or through `ffi`.
 
 pub mod api;
 mod arena;

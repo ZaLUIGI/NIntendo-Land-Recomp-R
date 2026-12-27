@@ -1,11 +1,9 @@
 //! What the C++ side calls to read and write shader packs.
 
 use crate::ffi::items;
-use crate::pack::{Interface, NewShader, ShaderPack, write_pack};
+use crate::pack::{CANNOT_OPEN, Interface, NewShader, ShaderPack, write_pack};
 use crate::stage::{NlPixelInput, NlSamplerEntry, NlVertexSlot};
 use nl_guest::NlReason;
-use std::fs::File;
-use std::io::Read;
 
 /// A loaded shader pack.
 pub struct NlShaderPack(ShaderPack);
@@ -50,13 +48,8 @@ unsafe fn hand_over(made: Result<ShaderPack, String>, reason: *mut NlReason) -> 
 }
 
 fn load(path: &[u8]) -> Result<ShaderPack, String> {
-    let path = std::str::from_utf8(path).ok();
-    let file = path.and_then(|path| File::open(path).ok());
-    let mut bytes = Vec::new();
-    file.ok_or("cannot open the shader pack")?
-        .read_to_end(&mut bytes)
-        .map_err(|_| "cannot read the shader pack")?;
-    ShaderPack::parse(&bytes)
+    let path = std::str::from_utf8(path).map_err(|_| CANNOT_OPEN)?;
+    ShaderPack::load(path)
 }
 
 /// Reads a pack from memory. Null, with the reason, if it is damaged. Free it

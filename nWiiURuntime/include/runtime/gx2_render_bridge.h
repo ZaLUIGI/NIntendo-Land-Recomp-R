@@ -1,6 +1,6 @@
 #pragma once
 
-// Joins a title to the windows, sound and controls in rust-nl/nl-render.
+// Joins a title to the display in rust-nl/nl-draw.
 
 #include <cstdint>
 #include <filesystem>

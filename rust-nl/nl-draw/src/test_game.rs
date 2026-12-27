@@ -3,7 +3,7 @@
 use crate::state::*;
 use nl_guest::Memory;
 use nl_guest::testing::{BASE, Ram};
-use nl_render::api::NlSpirv;
+use nl_shader::pack::Interface;
 use std::ptr::null;
 
 pub const COLOR: u32 = BASE + 0x100;
@@ -77,20 +77,10 @@ impl TestGame {
     }
 }
 
-pub fn shader() -> NlStageShader {
-    NlStageShader {
-        code: NlSpirv {
-            words: null(),
-            count: 0,
-        },
+pub fn shader(interface: &Interface) -> StageShader<'_> {
+    StageShader {
         id: [0; 16],
-        inputs: null(),
-        input_count: 0,
-        samplers: null(),
-        sampler_count: 0,
-        blocks: null(),
-        block_count: 0,
-        outputs: null(),
-        output_count: 0,
+        code: &[],
+        interface,
     }
 }

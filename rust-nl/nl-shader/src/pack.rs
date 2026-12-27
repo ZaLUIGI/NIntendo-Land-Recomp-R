@@ -7,6 +7,8 @@
 //!   samplers and blocks, then those lists in that order
 
 use crate::stage::{NlPixelInput, NlSamplerEntry, NlSamplerKind, NlVertexSlot};
+use std::fs::File;
+use std::io::Read;
 use std::ops::Range;
 
 const MAGIC: u32 = u32::from_le_bytes(*b"PSWN");
@@ -23,6 +25,7 @@ const BLOCK_COUNT: u32 = 16;
 
 pub const STAGE_VERTEX: u8 = 0;
 pub const STAGE_PIXEL: u8 = 2;
+pub const CANNOT_OPEN: &str = "cannot open the shader pack";
 
 const FLAG_DEFAULT: u32 = 3;
 const FLAG_FLAT: u32 = 1 << 2;
@@ -71,6 +74,14 @@ pub struct FoundShader<'a> {
 }
 
 impl ShaderPack {
+    pub fn load(path: &str) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|_| CANNOT_OPEN)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|_| "cannot read the shader pack")?;
+        Self::parse(&bytes)
+    }
+
     /// Checks every size and offset.
     pub fn parse(bytes: &[u8]) -> Result<Self, String> {
         let (words, rest) = bytes.as_chunks::<WORD_BYTES>();
@@ -84,6 +95,10 @@ impl ShaderPack {
 
     pub fn len(&self) -> usize {
         self.records.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
     }
 
     pub fn find(&self, id: &[u8; 16], stage: u8) -> Option<FoundShader<'_>> {

@@ -8,7 +8,6 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/latte_shader.cpp
                                   src/latte_shader_pack.cpp
                                   src/latte_program_id.cpp
-                                  src/gx2_shader_lookup.cpp
                                   src/guest_surface.cpp
                                   src/gx2_commands.cpp
                                   src/gx2_display_lists.cpp
@@ -19,8 +18,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/rust_blocks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
-target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer OpenSSL::Crypto
-                      PkgConfig::SHADERC)
+target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer PkgConfig::SHADERC)
 target_compile_options(nwiiu_runtime PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
@@ -92,7 +90,7 @@ endif()
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
     target_sources(nwiiu_runtime PRIVATE src/nl_hooks.cpp
-        src/gx2_render_bridge.cpp src/gx2_render_draw.cpp)
+        src/gx2_render_bridge.cpp)
     target_compile_definitions(nwiiu_runtime PRIVATE NWIIU_NL_CORE)
     target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-ffi/include"
         "${nl_workspace}/nl-draw/include"
@@ -153,11 +151,6 @@ add_executable(latte_shader_pack_test tests/latte_shader_pack_test.cpp)
 target_link_libraries(latte_shader_pack_test PRIVATE nwiiu_runtime)
 target_include_directories(latte_shader_pack_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME latte_shader_pack_test COMMAND latte_shader_pack_test)
-
-add_executable(gx2_shader_lookup_test tests/gx2_shader_lookup_test.cpp)
-target_link_libraries(gx2_shader_lookup_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_shader_lookup_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_shader_lookup_test COMMAND gx2_shader_lookup_test)
 
 add_executable(cafe_coreinit_test tests/cafe_coreinit_test.cpp)
 target_link_libraries(cafe_coreinit_test PRIVATE nwiiu_runtime)

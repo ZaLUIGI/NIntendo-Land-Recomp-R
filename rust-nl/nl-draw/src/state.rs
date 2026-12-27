@@ -1,8 +1,8 @@
 //! What the runtime passes for one draw. Arguments of a GX2 call are null
 //! until the game makes that call.
 
-use nl_render::api::NlSpirv;
-use nl_shader::NlVertexSlot;
+use nl_shader::ProgramId;
+use nl_shader::pack::Interface;
 
 pub const TEXTURE_UNITS: usize = 32;
 pub const SAMPLER_UNITS: usize = 18;
@@ -82,28 +82,12 @@ pub struct NlDrawState {
     pub pixel: NlStageState,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlSamplerUse {
-    pub unit: u32,
-    /// Numbered as in `NlTextureKey`.
-    pub kind: u8,
-}
-
-/// A translated shader and what it reads and writes.
-#[repr(C)]
+/// A translated shader of the pack and what it reads and writes.
 #[derive(Clone, Copy)]
-pub struct NlStageShader {
-    pub code: NlSpirv,
-    pub id: [u8; 16],
-    pub inputs: *const NlVertexSlot,
-    pub input_count: usize,
-    pub samplers: *const NlSamplerUse,
-    pub sampler_count: usize,
-    pub blocks: *const u32,
-    pub block_count: usize,
-    pub outputs: *const u32,
-    pub output_count: usize,
+pub struct StageShader<'a> {
+    pub id: ProgramId,
+    pub code: &'a [u32],
+    pub interface: &'a Interface,
 }
 
 /// # Safety
