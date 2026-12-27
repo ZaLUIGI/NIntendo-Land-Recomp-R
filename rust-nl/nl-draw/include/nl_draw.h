@@ -52,6 +52,14 @@ typedef struct NlStageState {
    * Addresses for 18 units.
    */
   const uint32_t *samplers;
+  /**
+   * Optional bind-time snapshots: 32 * 0x9C bytes, or null to read guest RAM.
+   */
+  const uint8_t *texture_bytes;
+  /**
+   * Optional bind-time snapshots: 18 * 0x0C bytes, or null to read guest RAM.
+   */
+  const uint8_t *sampler_bytes;
   struct NlUniformBlock blocks[16];
 } NlStageState;
 

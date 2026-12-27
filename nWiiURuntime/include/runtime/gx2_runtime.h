@@ -10,6 +10,7 @@
 #include <cstdint>
 
 struct DisplayLists;
+struct StageBindings;
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -220,6 +221,8 @@ public:
                                      const CPUContext& cpu);
     bool copy_scan_buffer(uint32_t target, std::span<uint8_t> output) const;
     const Gx2State& state() const { return state_; }
+    const uint8_t* texture_snapshot(bool pixel) const;
+    const uint8_t* sampler_snapshot(bool pixel) const;
     std::vector<std::pair<uint32_t, uint32_t>> take_texture_invalidates() {
         return std::exchange(pending_texture_invalidates_, {});
     }
@@ -246,9 +249,13 @@ private:
     struct DisplayListsDeleter {
         void operator()(DisplayLists* lists) const;
     };
+    struct StageBindingsDeleter {
+        void operator()(StageBindings* bindings) const;
+    };
     std::vector<uint8_t> display_list_stack_words_;
     std::vector<uint32_t> display_list_payload_bytes_;
     std::unique_ptr<DisplayLists, DisplayListsDeleter> display_lists_store_;
+    std::unique_ptr<StageBindings, StageBindingsDeleter> bindings_;
     std::vector<std::pair<uint32_t, uint32_t>> pending_texture_invalidates_;
 };
 } // namespace nwii::runtime

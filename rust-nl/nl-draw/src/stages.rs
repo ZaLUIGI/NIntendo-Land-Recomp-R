@@ -2,7 +2,9 @@
 
 use crate::guest::read_bytes;
 use crate::state::{BLOCKS, NlStageState, SAMPLER_UNITS, StageShader, TEXTURE_UNITS, items};
-use crate::textures::{View, read_sampler, read_view};
+use crate::textures::{
+    SAMPLER_BYTES, TEXTURE_BYTES, View, parse_sampler, parse_view, read_sampler, read_view,
+};
 use nl_guest::Memory;
 use nl_render::api::{NlSampler, NlShader, NlSpirv};
 use nl_shader::NlSamplerEntry;
@@ -71,13 +73,34 @@ unsafe fn read_unit(
     let unit = used.unit as usize;
     let texture = *textures.get(unit).ok_or("does not exist")?;
     let sampler = samplers.get(unit).copied().unwrap_or(0);
+    let view = match texture {
+        0 => None,
+        _ if !state.texture_bytes.is_null() => {
+            let bytes = unsafe {
+                &*state
+                    .texture_bytes
+                    .add(unit * TEXTURE_BYTES)
+                    .cast::<[u8; TEXTURE_BYTES]>()
+            };
+            Some(parse_view(bytes, used.kind as u8)?)
+        }
+        address => Some(read_view(memory, address, used.kind as u8)?),
+    };
+    let sampler = if sampler != 0 && !state.sampler_bytes.is_null() && unit < SAMPLER_UNITS {
+        let bytes = unsafe {
+            &*state
+                .sampler_bytes
+                .add(unit * SAMPLER_BYTES)
+                .cast::<[u8; SAMPLER_BYTES]>()
+        };
+        parse_sampler(bytes)
+    } else {
+        read_sampler(memory, sampler)?
+    };
     Ok(Unit {
-        view: match texture {
-            0 => None,
-            address => Some(read_view(memory, address, used.kind as u8)?),
-        },
+        view,
         kind: used.kind as u8,
-        sampler: read_sampler(memory, sampler)?,
+        sampler,
     })
 }
 
@@ -179,5 +202,43 @@ mod tests {
         }];
         let error = stage(&game, &missing, &[]).err().unwrap();
         assert_eq!(error, "texture unit 40: does not exist");
+    }
+
+    #[test]
+    fn snapshots_ignore_later_guest_memory_overwrites() {
+        let mut game = TestGame::new();
+        game.surface(TEXTURE, 0x1A);
+        let mut tex_snap = [0u8; TEXTURE_BYTES * TEXTURE_UNITS];
+        game.ram
+            .read(
+                TEXTURE,
+                &mut tex_snap[2 * TEXTURE_BYTES..3 * TEXTURE_BYTES],
+            )
+            .unwrap();
+        // Overwrite guest RAM with garbage after snapshot.
+        game.write_words(TEXTURE, &[0x40000, 0x46AC_1800, 0x15000]);
+        let mut textures = [0; TEXTURE_UNITS];
+        textures[2] = TEXTURE;
+        game.state.pixel.textures = textures.as_ptr();
+        game.state.pixel.texture_bytes = tex_snap.as_ptr();
+
+        let mut samp_snap = [0u8; SAMPLER_BYTES * SAMPLER_UNITS];
+        let filters: u32 = 1 | 2 << 3 | 1 << 9;
+        samp_snap[2 * SAMPLER_BYTES..2 * SAMPLER_BYTES + 4]
+            .copy_from_slice(&filters.to_be_bytes());
+        let mut samplers = [0; SAMPLER_UNITS];
+        samplers[2] = UNMAPPED;
+        game.state.pixel.samplers = samplers.as_ptr();
+        game.state.pixel.sampler_bytes = samp_snap.as_ptr();
+
+        let uses = [NlSamplerEntry {
+            unit: 2,
+            kind: NlSamplerKind::Plain2D,
+        }];
+        let read = stage(&game, &uses, &[]).unwrap();
+        let view = read.units[0].view.as_ref().unwrap();
+        assert_eq!((view.key.width, view.key.height), (64, 32));
+        assert!(read.units[0].sampler.mag_linear);
+        assert_eq!(read.units[0].sampler.clamp, [1, 2, 0]);
     }
 }

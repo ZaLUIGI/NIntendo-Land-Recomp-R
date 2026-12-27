@@ -297,6 +297,52 @@ bool nl_gx2_display_lists_call(struct DisplayLists *lists,
                                void *context,
                                ReplayDispatch dispatch);
 
+struct StageBindings *nl_gx2_bindings_new(void);
+
+/**
+ * # Safety
+ * `bindings` must be null or returned by `nl_gx2_bindings_new`.
+ */
+void nl_gx2_bindings_free(struct StageBindings *bindings);
+
+/**
+ * # Safety
+ * `bindings` must be valid.
+ */
+void nl_gx2_bindings_clear(struct StageBindings *bindings);
+
+/**
+ * # Safety
+ * `bindings` and `console` must be valid, `unit < 32`.
+ */
+bool nl_gx2_bindings_set_texture(struct StageBindings *bindings,
+                                 const NlConsole *console,
+                                 bool pixel,
+                                 uint32_t unit,
+                                 uint32_t descriptor);
+
+/**
+ * # Safety
+ * `bindings` and `console` must be valid, `unit < 18`.
+ */
+bool nl_gx2_bindings_set_sampler(struct StageBindings *bindings,
+                                 const NlConsole *console,
+                                 bool pixel,
+                                 uint32_t unit,
+                                 uint32_t descriptor);
+
+/**
+ * # Safety
+ * `bindings` must be valid.
+ */
+const uint8_t *nl_gx2_bindings_texture_bytes(const struct StageBindings *bindings, bool pixel);
+
+/**
+ * # Safety
+ * `bindings` must be valid.
+ */
+const uint8_t *nl_gx2_bindings_sampler_bytes(const struct StageBindings *bindings, bool pixel);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

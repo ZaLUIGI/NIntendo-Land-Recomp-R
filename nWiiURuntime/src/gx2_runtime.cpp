@@ -113,7 +113,8 @@ void bind_uniform_block(
 
 template <std::size_t Count>
 void bind_texture(GuestMemory& memory, const CPUContext& cpu,
-                  std::array<uint32_t, Count>& addresses) {
+                  std::array<uint32_t, Count>& addresses,
+                  StageBindings* bindings, bool pixel) {
     const uint32_t descriptor = cpu.gpr[3];
     const uint32_t unit = cpu.gpr[4];
     if (unit >= addresses.size()) {
@@ -124,6 +125,10 @@ void bind_texture(GuestMemory& memory, const CPUContext& cpu,
         memory.validate_range(descriptor, kTextureSize, cpu.pc,
                               MemoryAccess::read);
     }
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_bindings_set_texture(bindings, console, pixel, unit,
+                                           descriptor);
+    });
     addresses[unit] = descriptor;
 }
 void bind_attrib_buffer(GuestMemory& memory, const CPUContext& cpu,
@@ -333,9 +338,23 @@ void Gx2Runtime::DisplayListsDeleter::operator()(DisplayLists* lists) const {
     nl_gx2_display_lists_free(lists);
 }
 
+void Gx2Runtime::StageBindingsDeleter::operator()(
+    StageBindings* bindings) const {
+    nl_gx2_bindings_free(bindings);
+}
+
+const uint8_t* Gx2Runtime::texture_snapshot(bool pixel) const {
+    return nl_gx2_bindings_texture_bytes(bindings_.get(), pixel);
+}
+
+const uint8_t* Gx2Runtime::sampler_snapshot(bool pixel) const {
+    return nl_gx2_bindings_sampler_bytes(bindings_.get(), pixel);
+}
+
 Gx2Runtime::Gx2Runtime(ExecutionImage& image)
     : memory_(image.memory),
-      display_lists_store_(nl_gx2_display_lists_new()) {
+      display_lists_store_(nl_gx2_display_lists_new()),
+      bindings_(nl_gx2_bindings_new()) {
     try {
         memory_.validate_range(kDisplayListReplayScratch,
                                kDisplayListReplayScratchSize, 0,
@@ -604,6 +623,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2Init", [this](CPUContext& cpu, GuestMemory&) {
             auto pending = parse_init(memory_, cpu.gpr[3], cpu.pc);
+            nl_gx2_bindings_clear(bindings_.get());
             state_ = pending;
             return HleAction::return_to_lr;
         });
@@ -767,6 +787,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             }
             memory_.validate_range(cpu.gpr[3], 0x0C, cpu.pc,
                                    MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_bindings_set_sampler(bindings_.get(), console,
+                                                   true, id, cpu.gpr[3]);
+            });
             state_.pixel_sampler_addresses[id] = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
@@ -780,6 +804,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             }
             memory_.validate_range(cpu.gpr[3], 0x0C, cpu.pc,
                                    MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_bindings_set_sampler(bindings_.get(), console,
+                                                   false, id, cpu.gpr[3]);
+            });
             state_.vertex_sampler_addresses[id] = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
@@ -1270,13 +1298,15 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetPixelTexture",
         [this](CPUContext& cpu, GuestMemory&) {
-            bind_texture(memory_, cpu, state_.pixel_texture_addresses);
+            bind_texture(memory_, cpu, state_.pixel_texture_addresses,
+                         bindings_.get(), true);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2SetVertexTexture",
         [this](CPUContext& cpu, GuestMemory&) {
-            bind_texture(memory_, cpu, state_.vertex_texture_addresses);
+            bind_texture(memory_, cpu, state_.vertex_texture_addresses,
+                         bindings_.get(), false);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(

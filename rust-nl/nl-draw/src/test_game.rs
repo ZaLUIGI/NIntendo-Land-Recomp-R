@@ -28,6 +28,8 @@ impl TestGame {
             registers: NO_WORDS.as_ptr(),
             textures: NO_WORDS.as_ptr(),
             samplers: NO_WORDS.as_ptr(),
+            texture_bytes: null(),
+            sampler_bytes: null(),
             blocks: Default::default(),
         };
         let state = NlDrawState {

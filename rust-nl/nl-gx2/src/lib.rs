@@ -1,6 +1,7 @@
 //! GX2 register packing, surface setup, command classification, and context
 //! state helpers shared with the runtime.
 
+mod bindings;
 mod buffers;
 mod commands;
 mod display_list;
@@ -10,6 +11,8 @@ mod init;
 mod memory;
 mod sampler;
 mod texture;
+
+pub use bindings::{SAMPLER_UNITS, StageBindings, TEXTURE_UNITS};
 
 pub use buffers::{
     NlScanTarget, calc_depth_buffer_hiz_info, calc_surface_size_and_alignment,

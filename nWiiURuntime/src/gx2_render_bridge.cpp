@@ -82,15 +82,18 @@ NlStageState stage_state(
     const std::array<uint32_t, 1024>& registers,
     const std::array<uint32_t, 32>& textures,
     const std::array<uint32_t, 18>& samplers,
+    const uint8_t* texture_bytes,
+    const uint8_t* sampler_bytes,
     const std::array<Gx2UniformBlockState, 16>& blocks) {
-    NlStageState stage{registers.data(), textures.data(), samplers.data(), {}};
+    NlStageState stage{registers.data(), textures.data(), samplers.data(),
+                       texture_bytes, sampler_bytes, {}};
     for (size_t i = 0; i < blocks.size(); ++i) {
         stage.blocks[i] = {blocks[i].valid, blocks[i].address, blocks[i].size};
     }
     return stage;
 }
 
-NlDrawState draw_state(const Gx2State& gx2) {
+NlDrawState draw_state(const Gx2Runtime& runtime, const Gx2State& gx2) {
     const Gx2DrawState& last = gx2.last_draw;
     NlDrawState draw{};
     draw.primitive = last.mode;
@@ -124,10 +127,12 @@ NlDrawState draw_state(const Gx2State& gx2) {
     }
     draw.vertex = stage_state(
         gx2.vertex_uniform_registers, gx2.vertex_texture_addresses,
-        gx2.vertex_sampler_addresses, gx2.vertex_uniform_blocks);
+        gx2.vertex_sampler_addresses, runtime.texture_snapshot(false),
+        runtime.sampler_snapshot(false), gx2.vertex_uniform_blocks);
     draw.pixel = stage_state(
         gx2.pixel_uniform_registers, gx2.pixel_texture_addresses,
-        gx2.pixel_sampler_addresses, gx2.pixel_uniform_blocks);
+        gx2.pixel_sampler_addresses, runtime.texture_snapshot(true),
+        runtime.sampler_snapshot(true), gx2.pixel_uniform_blocks);
     return draw;
 }
 
@@ -141,7 +146,7 @@ void with_console(Gx2RenderBridge::State& state, Function function) {
 }
 
 void draw(Gx2RenderBridge::State& state, const Gx2State& gx2) {
-    const NlDrawState flat = draw_state(gx2);
+    const NlDrawState flat = draw_state(state.gx2, gx2);
     with_console(state, [&](const NlConsole& console) {
         nl_display_draw(state.display.get(), &console, &flat,
                         gx2.vertex_shader_address, gx2.pixel_shader_address);

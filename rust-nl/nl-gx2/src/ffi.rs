@@ -1,5 +1,6 @@
 //! What the C++ runtime calls into.
 
+use crate::bindings::{SAMPLER_UNITS, StageBindings, TEXTURE_UNITS};
 use crate::buffers::{self, NlScanTarget};
 use crate::commands;
 use crate::display_list::{DisplayLists, NlPayloadKind, ReplayDispatch};
@@ -423,4 +424,77 @@ pub unsafe extern "C" fn nl_gx2_display_lists_call(
     dispatch: ReplayDispatch,
 ) -> bool {
     unsafe { (*lists).call(&mut *console, address, size, context, dispatch) }.is_ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_gx2_bindings_new() -> *mut StageBindings {
+    Box::into_raw(Box::new(StageBindings::new()))
+}
+
+/// # Safety
+/// `bindings` must be null or returned by `nl_gx2_bindings_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_free(bindings: *mut StageBindings) {
+    if !bindings.is_null() {
+        drop(unsafe { Box::from_raw(bindings) });
+    }
+}
+
+/// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_clear(bindings: *mut StageBindings) {
+    unsafe { (*bindings).clear() };
+}
+
+/// # Safety
+/// `bindings` and `console` must be valid, `unit < 32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_set_texture(
+    bindings: *mut StageBindings,
+    console: *const NlConsole,
+    pixel: bool,
+    unit: u32,
+    descriptor: u32,
+) -> bool {
+    if (unit as usize) >= TEXTURE_UNITS {
+        return false;
+    }
+    unsafe { (*bindings).set_texture(&*console, pixel, unit as usize, descriptor) }.is_ok()
+}
+
+/// # Safety
+/// `bindings` and `console` must be valid, `unit < 18`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_set_sampler(
+    bindings: *mut StageBindings,
+    console: *const NlConsole,
+    pixel: bool,
+    unit: u32,
+    descriptor: u32,
+) -> bool {
+    if (unit as usize) >= SAMPLER_UNITS {
+        return false;
+    }
+    unsafe { (*bindings).set_sampler(&*console, pixel, unit as usize, descriptor) }.is_ok()
+}
+
+/// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_texture_bytes(
+    bindings: *const StageBindings,
+    pixel: bool,
+) -> *const u8 {
+    unsafe { (*bindings).texture_bytes(pixel) }
+}
+
+/// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_sampler_bytes(
+    bindings: *const StageBindings,
+    pixel: bool,
+) -> *const u8 {
+    unsafe { (*bindings).sampler_bytes(pixel) }
 }

@@ -65,11 +65,34 @@ impl Part {
     }
 }
 
+pub const TEXTURE_BYTES: usize = 0x9C;
+pub const SAMPLER_BYTES: usize = 0x0C;
+
 pub fn read_view(memory: &dyn Memory, address: u32, kind: u8) -> Result<View, String> {
     let surface = read_surface(memory, address)?;
     let fields = address.wrapping_add(SURFACE_BYTES as u32);
-    let [first_mip, mip_count, first_slice, _, components] =
-        read_words(memory, fields, "texture view")?;
+    let words = read_words(memory, fields, "texture view")?;
+    build_view(surface, words, kind)
+}
+
+pub fn parse_view(bytes: &[u8; TEXTURE_BYTES], kind: u8) -> Result<View, String> {
+    let surface_bytes: &[u8; SURFACE_BYTES] = bytes[..SURFACE_BYTES].try_into().unwrap();
+    let surface = NlSurface::from_guest(surface_bytes)?;
+    let word = |offset: usize| {
+        u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    };
+    let words = [
+        word(SURFACE_BYTES),
+        word(SURFACE_BYTES + 4),
+        word(SURFACE_BYTES + 8),
+        word(SURFACE_BYTES + 12),
+        word(SURFACE_BYTES + 16),
+    ];
+    build_view(surface, words, kind)
+}
+
+fn build_view(surface: NlSurface, words: [u32; 5], kind: u8) -> Result<View, String> {
+    let [first_mip, mip_count, first_slice, _, components] = words;
     let mips = surface.description.mip_levels.max(1);
     if first_mip >= mips || first_slice >= surface.description.depth.max(1) {
         return Err("texture view is outside its surface".into());
@@ -100,10 +123,19 @@ pub fn read_sampler(memory: &dyn Memory, address: u32) -> Result<NlSampler, Stri
             ..Default::default()
         });
     }
-    let [filters, lods, _] = read_words(memory, address, "sampler")?;
+    let words = read_words(memory, address, "sampler")?;
+    Ok(decode_sampler(words))
+}
+
+pub fn parse_sampler(bytes: &[u8; SAMPLER_BYTES]) -> NlSampler {
+    let word = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
+    decode_sampler([word(0), word(4), word(8)])
+}
+
+fn decode_sampler([filters, lods, _]: [u32; 3]) -> NlSampler {
     let field = |shift: u32, width: u32| filters >> shift & ((1 << width) - 1);
     let lod = |shift: u32| (lods >> shift & 0x3FF) as f32 / LOD_STEPS;
-    Ok(NlSampler {
+    NlSampler {
         clamp: [0, 3, 6].map(|shift| field(shift, 3) as u8),
         mag_linear: field(9, 1) != 0,
         min_linear: field(12, 1) != 0,
@@ -114,7 +146,7 @@ pub fn read_sampler(memory: &dyn Memory, address: u32) -> Result<NlSampler, Stri
         max_lod: lod(10),
         // The bias is the signed top twelve bits.
         lod_bias: (lods as i32 >> 20) as f32 / LOD_STEPS,
-    })
+    }
 }
 
 #[cfg(test)]

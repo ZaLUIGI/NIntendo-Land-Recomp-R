@@ -36,6 +36,10 @@ pub struct NlStageState {
     pub textures: *const u32,
     /// Addresses for 18 units.
     pub samplers: *const u32,
+    /// Optional bind-time snapshots: 32 * 0x9C bytes, or null to read guest RAM.
+    pub texture_bytes: *const u8,
+    /// Optional bind-time snapshots: 18 * 0x0C bytes, or null to read guest RAM.
+    pub sampler_bytes: *const u8,
     pub blocks: [NlUniformBlock; 16],
 }
 
