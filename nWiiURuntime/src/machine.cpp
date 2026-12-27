@@ -209,6 +209,27 @@ void Machine::queue_callback(uint32_t function, uint32_t argument,
     nl_machine_queue_callback(machine_.get(), function, argument, !external);
 }
 
+void Machine::start_task(CPUContext& cpu, uint32_t function,
+                         uint32_t argument) {
+    const uint32_t address = current_thread().address;
+    task_frames_[address].push_back(cpu);
+    cpu.pc = function;
+    cpu.lr = callback_return_address();
+    cpu.gpr[1] = (cpu.gpr[1] - kCallbackStackGap) & ~(kStackAlignment - 1);
+    cpu.gpr[3] = argument;
+}
+
+bool Machine::take_task_result(uint32_t& out) {
+    const uint32_t address = current_thread().address;
+    const auto found = task_results_.find(address);
+    if (found == task_results_.end()) {
+        return false;
+    }
+    out = found->second;
+    task_results_.erase(found);
+    return true;
+}
+
 void Machine::begin_callback(CPUContext& cpu, uint32_t thread_address,
                              const NlCallback& callback) {
     if (!callback.alarm) {
@@ -241,7 +262,22 @@ void Machine::clear_active_callback() {
 bool Machine::return_from_callback() {
     NlCallback callback;
     if (!nl_machine_callback(machine_.get(), &callback)) {
-        return false;
+        const uint32_t address = current_thread().address;
+        const auto found = task_frames_.find(address);
+        if (found == task_frames_.end() || found->second.empty()) {
+            return false;
+        }
+        auto& cpu = contexts_.at(address);
+        const uint32_t result = cpu.gpr[3];
+        const uint64_t instruction_count = cpu.instruction_count;
+        cpu = std::move(found->second.back());
+        found->second.pop_back();
+        if (found->second.empty()) {
+            task_frames_.erase(found);
+        }
+        cpu.instruction_count = instruction_count;
+        task_results_[address] = result;
+        return true;
     }
     const uint32_t address = current_thread().address;
     auto& cpu = contexts_.at(address);

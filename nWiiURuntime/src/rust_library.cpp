@@ -15,7 +15,9 @@ namespace {
 struct CallContext {
     GuestMemory& memory;
     Machine* machine;
+    CPUContext* cpu;
     uint32_t pc;
+    HleAction action = HleAction::return_to_lr;
     std::exception_ptr fault;
 
     template <typename Access> bool attempt(Access access) {
@@ -86,6 +88,11 @@ uint32_t current_core(void* context) {
     return machine ? machine->current_core_id() : 0;
 }
 
+uint32_t current_thread(void* context) {
+    const auto* machine = static_cast<CallContext*>(context)->machine;
+    return machine ? machine->current_thread_address() : 0;
+}
+
 uint64_t current_ticks(void* context) {
     const auto* machine = static_cast<CallContext*>(context)->machine;
     return machine ? machine->current_time_ticks() : 0;
@@ -101,6 +108,14 @@ void arm_alarm(void* context, uint32_t alarm, uint64_t tick,
 bool disarm_alarm(void* context, uint32_t alarm) {
     auto* machine = static_cast<CallContext*>(context)->machine;
     return machine && machine->disarm_alarm(alarm);
+}
+
+void block_current(void* context, uint32_t object) {
+    auto& call = *static_cast<CallContext*>(context);
+    if (call.machine != nullptr) {
+        call.machine->block_current(object);
+        call.action = HleAction::reschedule;
+    }
 }
 
 void wake_waiters(void* context, uint32_t object) {
@@ -119,6 +134,24 @@ bool queue_callback(void* context, uint32_t function, uint32_t argument,
     });
 }
 
+bool start_task(void* context, uint32_t function, uint32_t argument) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine != nullptr && call.cpu != nullptr) {
+            call.machine->start_task(*call.cpu, function, argument);
+            call.action = HleAction::reschedule;
+        }
+    });
+}
+
+bool take_task_result(void* context, uint32_t* out) {
+    auto& call = *static_cast<CallContext*>(context);
+    if (call.machine == nullptr || out == nullptr) {
+        return false;
+    }
+    return call.machine->take_task_result(*out);
+}
+
 NlConsole console_for(CallContext& call) {
     return {.context = &call,
             .read = read_memory,
@@ -126,18 +159,23 @@ NlConsole console_for(CallContext& call) {
             .check = check_memory,
             .refuse = refuse,
             .core = current_core,
+            .current_thread = current_thread,
             .ticks = current_ticks,
             .arm_alarm = arm_alarm,
             .disarm_alarm = disarm_alarm,
+            .block_current = block_current,
             .wake_waiters = wake_waiters,
-            .queue_callback = queue_callback};
+            .queue_callback = queue_callback,
+            .start_task = start_task,
+            .take_task_result = take_task_result};
 }
 } // namespace
 
 void call_with_console(GuestMemory& memory, Machine* machine,
                        const std::function<bool(const NlConsole&)>& function,
                        uint32_t pc) {
-    CallContext call{memory, machine, pc, nullptr};
+    CallContext call{memory, machine, nullptr, pc, HleAction::return_to_lr,
+                     nullptr};
     if (!function(console_for(call))) {
         std::rethrow_exception(call.fault);
     }
@@ -156,7 +194,8 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
             as_string(module), as_string(symbol),
             [&runtime, library = library_.get(), index](CPUContext& cpu,
                                                         GuestMemory& memory) {
-                CallContext call{memory, runtime.machine(), cpu.pc, nullptr};
+                CallContext call{memory, runtime.machine(), &cpu, cpu.pc,
+                                 HleAction::return_to_lr, nullptr};
                 const NlCaller caller{
                     .gpr = cpu.gpr.data(),
                     .fpr = cpu.fpr.front().data(),
@@ -165,7 +204,7 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                 if (!nl_library_call(library, index, &caller)) {
                     std::rethrow_exception(call.fault);
                 }
-                return HleAction::return_to_lr;
+                return call.action;
             });
     }
 }

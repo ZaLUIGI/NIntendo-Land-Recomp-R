@@ -46,18 +46,29 @@ impl Memory for Ram {
 #[derive(Default)]
 pub struct Clock {
     pub core: u32,
+    pub thread: u32,
     pub ticks: u64,
     /// The address, the tick, the period and the handler of each armed alarm.
     pub alarms: Vec<(u32, u64, u64, u32)>,
+    /// The objects the calling thread blocked on.
+    pub blocked: Vec<u32>,
     /// The objects whose waiters were woken.
     pub woken: Vec<u32>,
     /// The function, the argument and whether the caller runs it.
     pub callbacks: Vec<(u32, u32, bool)>,
+    /// Tasks started synchronously on the calling thread.
+    pub started_tasks: Vec<(u32, u32)>,
+    /// Result returned by the next `take_task_result` call.
+    pub task_result: Option<u32>,
 }
 
 impl Console for Clock {
     fn core(&self) -> u32 {
         self.core
+    }
+
+    fn current_thread(&self) -> u32 {
+        self.thread
     }
 
     fn ticks(&self) -> u64 {
@@ -75,6 +86,10 @@ impl Console for Clock {
         self.alarms.len() < armed
     }
 
+    fn block_current(&mut self, object: u32) {
+        self.blocked.push(object);
+    }
+
     fn wake_waiters(&mut self, object: u32) {
         self.woken.push(object);
     }
@@ -89,6 +104,15 @@ impl Console for Clock {
             self.callbacks.push((function, argument, on_caller));
         }
         Ok(())
+    }
+
+    fn start_task(&mut self, function: u32, argument: u32) -> Result<(), Fault> {
+        self.started_tasks.push((function, argument));
+        Ok(())
+    }
+
+    fn take_task_result(&mut self) -> Option<u32> {
+        self.task_result.take()
     }
 }
 

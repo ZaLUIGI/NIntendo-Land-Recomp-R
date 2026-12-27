@@ -687,37 +687,68 @@ fn a_missing_gamepad_reads_as_empty() {
 fn mp_task_queue_runs_and_requeues_tasks() {
     let (mut game, mut mp) = (Game::default(), mptask::library());
     let (queue, slots, task, info) = (BASE, BASE + 0x100, BASE + 0x200, BASE + 0x300);
+    game.clock.thread = 0x2000_0000;
 
     game.call(&mut mp, "MPInitTaskQ", &[queue, slots, 1])
         .unwrap();
-    game.call(&mut mp, "MPInitTask", &[task, 0x0205_ADC0, 0x1234, 24])
+    game.call(&mut mp, "MPInitTask", &[task, BASE + 0x400, 0x1234, 24])
         .unwrap();
     assert_eq!(game.call(&mut mp, "MPEnqueTask", &[queue, task]), Ok(1));
 
     // Resetting an INIT queue must preserve already-enqueued tasks.
     assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(0));
+    // Waiting on RUN while INIT blocks on the queue until MPStartTaskQ wakes it.
+    assert_eq!(game.call(&mut mp, "MPWaitTaskQ", &[queue, 0x12]), Ok(queue));
+    assert_eq!(game.clock.blocked, vec![queue]);
     assert_eq!(game.call(&mut mp, "MPStartTaskQ", &[queue]), Ok(1));
+    assert_eq!(game.clock.woken, vec![queue]);
     assert_eq!(game.call(&mut mp, "MPWaitTaskQ", &[queue, 0x12]), Ok(1));
+
+    // Running starts the task synchronously without marking the queue DONE yet.
+    assert_eq!(
+        game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
+        Ok(queue)
+    );
+    assert_eq!(game.clock.started_tasks, vec![(BASE + 0x400, 0x1234)]);
+    game.call(&mut mp, "MPGetTaskQInfo", &[queue, info])
+        .unwrap();
+    assert_eq!((game.word(info), game.word(info + 12)), (0x02, 1));
+    assert_eq!(game.word(task + 0x08), 0x04);
+
+    // Waiting for DONE while the task is still running must block.
+    assert_eq!(game.call(&mut mp, "MPWaitTaskQ", &[queue, 0x10]), Ok(queue));
+    assert_eq!(game.clock.blocked, vec![queue, queue]);
+
+    // Completing the task records its result, marks DONE, and wakes waiters.
+    game.clock.task_result = Some(42);
     assert_eq!(
         game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
         Ok(1)
     );
-    assert_eq!(game.clock.callbacks, vec![(0x0205_ADC0, 0x1234, true)]);
+    assert_eq!(game.word(task + 0x08), 0x08);
+    assert_eq!(game.word(task + 0x18), 42);
     game.call(&mut mp, "MPGetTaskQInfo", &[queue, info])
         .unwrap();
-    assert_eq!(game.word(info), 0x10);
+    assert_eq!((game.word(info), game.word(info + 12)), (0x10, 0));
+    assert_eq!(game.clock.woken, vec![queue, queue]);
+    assert_eq!(game.call(&mut mp, "MPWaitTaskQ", &[queue, 0x10]), Ok(1));
 
     // Enqueueing after DONE must clear old slot indices even with capacity 1.
-    game.call(&mut mp, "MPInitTask", &[task, 0x0205_ADC4, 0x5678, 24])
+    game.call(&mut mp, "MPInitTask", &[task, BASE + 0x404, 0x5678, 24])
         .unwrap();
     assert_eq!(game.call(&mut mp, "MPEnqueTask", &[queue, task]), Ok(1));
     assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(0));
     assert_eq!(
         game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
+        Ok(queue)
+    );
+    assert_eq!(game.clock.started_tasks.len(), 2);
+    assert_eq!(game.clock.started_tasks[1], (BASE + 0x404, 0x5678));
+    game.clock.task_result = Some(0);
+    assert_eq!(
+        game.call(&mut mp, "MPRunTasksFromTaskQ", &[queue, 1]),
         Ok(1)
     );
-    assert_eq!(game.clock.callbacks.len(), 2);
-    assert_eq!(game.clock.callbacks[1], (0x0205_ADC4, 0x5678, true));
 
     // Resetting a DONE queue without re-enqueueing clears it back to INIT.
     assert_eq!(game.call(&mut mp, "MPResetTaskQ", &[queue]), Ok(1));

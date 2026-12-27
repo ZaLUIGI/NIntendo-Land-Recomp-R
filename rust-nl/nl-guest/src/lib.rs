@@ -103,11 +103,15 @@ pub struct NlConsole {
     pub check: unsafe extern "C" fn(*mut c_void, u32, u32, NlAccess) -> bool,
     pub refuse: unsafe extern "C" fn(*mut c_void, NlText, u32, NlAccess),
     pub core: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub current_thread: unsafe extern "C" fn(*mut c_void) -> u32,
     pub ticks: unsafe extern "C" fn(*mut c_void) -> u64,
     pub arm_alarm: unsafe extern "C" fn(*mut c_void, u32, u64, u64, u32),
     pub disarm_alarm: unsafe extern "C" fn(*mut c_void, u32) -> bool,
+    pub block_current: unsafe extern "C" fn(*mut c_void, u32),
     pub wake_waiters: unsafe extern "C" fn(*mut c_void, u32),
     pub queue_callback: unsafe extern "C" fn(*mut c_void, u32, u32, bool) -> bool,
+    pub start_task: unsafe extern "C" fn(*mut c_void, u32, u32) -> bool,
+    pub take_task_result: unsafe extern "C" fn(*mut c_void, *mut u32) -> bool,
 }
 
 /// The thread that makes a call.
@@ -162,6 +166,10 @@ impl Console for NlConsole {
         unsafe { (self.core)(self.context) }
     }
 
+    fn current_thread(&self) -> u32 {
+        unsafe { (self.current_thread)(self.context) }
+    }
+
     fn ticks(&self) -> u64 {
         unsafe { (self.ticks)(self.context) }
     }
@@ -172,6 +180,10 @@ impl Console for NlConsole {
 
     fn disarm_alarm(&mut self, alarm: u32) -> bool {
         unsafe { (self.disarm_alarm)(self.context, alarm) }
+    }
+
+    fn block_current(&mut self, object: u32) {
+        unsafe { (self.block_current)(self.context, object) }
     }
 
     fn wake_waiters(&mut self, object: u32) {
@@ -185,6 +197,19 @@ impl Console for NlConsole {
         on_caller: bool,
     ) -> Result<(), Fault> {
         allowed(unsafe { (self.queue_callback)(self.context, function, argument, on_caller) })
+    }
+
+    fn start_task(&mut self, function: u32, argument: u32) -> Result<(), Fault> {
+        allowed(unsafe { (self.start_task)(self.context, function, argument) })
+    }
+
+    fn take_task_result(&mut self) -> Option<u32> {
+        let mut result = 0u32;
+        if unsafe { (self.take_task_result)(self.context, &mut result) } {
+            Some(result)
+        } else {
+            None
+        }
     }
 }
 

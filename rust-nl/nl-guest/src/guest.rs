@@ -20,12 +20,18 @@ pub trait Memory {
 pub trait Console {
     /// The core the calling thread runs on.
     fn core(&self) -> u32;
+    /// The calling thread's address, or zero without a scheduler.
+    fn current_thread(&self) -> u32 {
+        0
+    }
     fn ticks(&self) -> u64;
     /// Calls `handler` at `tick` with the address of the alarm, and then every
     /// `period` ticks unless that is zero.
     fn arm_alarm(&mut self, alarm: u32, tick: u64, period: u64, handler: u32);
     /// Returns whether the alarm was armed.
     fn disarm_alarm(&mut self, alarm: u32) -> bool;
+    /// Blocks the calling thread on `object` and re-runs this call once woken.
+    fn block_current(&mut self, _object: u32) {}
     /// Wakes the threads that wait on the object at this address.
     fn wake_waiters(&mut self, object: u32);
     /// Has the title run `function` with `argument` soon, unless `function` is
@@ -36,6 +42,15 @@ pub trait Console {
         argument: u32,
         on_caller: bool,
     ) -> Result<(), Fault>;
+    /// Runs `function(argument)` on the calling thread and re-runs this call
+    /// when it returns, making its return value available via `take_task_result`.
+    fn start_task(&mut self, _function: u32, _argument: u32) -> Result<(), Fault> {
+        Ok(())
+    }
+    /// Returns the result of the task started by this thread if it just returned.
+    fn take_task_result(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 /// The thread that made a call.

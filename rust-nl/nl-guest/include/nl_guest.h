@@ -37,11 +37,15 @@ typedef struct NlConsole {
   bool (*check)(void*, uint32_t, uint32_t, enum NlAccess);
   void (*refuse)(void*, struct NlText, uint32_t, enum NlAccess);
   uint32_t (*core)(void*);
+  uint32_t (*current_thread)(void*);
   uint64_t (*ticks)(void*);
   void (*arm_alarm)(void*, uint32_t, uint64_t, uint64_t, uint32_t);
   bool (*disarm_alarm)(void*, uint32_t);
+  void (*block_current)(void*, uint32_t);
   void (*wake_waiters)(void*, uint32_t);
   bool (*queue_callback)(void*, uint32_t, uint32_t, bool);
+  bool (*start_task)(void*, uint32_t, uint32_t);
+  bool (*take_task_result)(void*, uint32_t*);
 } NlConsole;
 
 /**

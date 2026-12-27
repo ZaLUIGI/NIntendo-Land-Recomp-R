@@ -13,6 +13,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <vector>
 
 struct NlMachine;
 struct NlThread;
@@ -70,6 +71,8 @@ public:
     uint64_t current_time_ticks() const;
     void queue_callback(uint32_t function, uint32_t argument,
                         bool external = false);
+    void start_task(CPUContext& cpu, uint32_t function, uint32_t argument);
+    bool take_task_result(uint32_t& out);
     bool return_from_callback();
     void clear_active_callback();
     void block_current(uint32_t wait_object);
@@ -118,6 +121,8 @@ private:
     uint64_t slice_start_instruction_count_{};
     uint32_t last_active_thread_{};
     std::optional<CPUContext> callback_saved_context_;
+    std::map<uint32_t, std::vector<CPUContext>> task_frames_;
+    std::map<uint32_t, uint32_t> task_results_;
     uint32_t callback_return_address_{};
 };
 } // namespace nwii::runtime
