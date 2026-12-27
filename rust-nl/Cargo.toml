@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["nl-ffi", "nl-coreinit", "nl-draw", "nl-files", "nl-guest", "nl-gx2", "nl-input", "nl-kernel", "nl-machine", "nl-mii", "nl-ppc", "nl-recompiler", "nl-render", "nl-settings", "nl-shader", "nl-sound", "nl-surface", "nl-system"]
+members = ["nl-ffi", "nl-analyzer", "nl-coreinit", "nl-draw", "nl-files", "nl-guest", "nl-gx2", "nl-input", "nl-kernel", "nl-machine", "nl-mii", "nl-ppc", "nl-recompiler", "nl-render", "nl-settings", "nl-shader", "nl-sound", "nl-surface", "nl-system"]
 
 [workspace.package]
 edition = "2024"

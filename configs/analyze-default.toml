@@ -1,0 +1,10 @@
+# The build that nwiiu-analyze expects when it is given no profile.
+project_name = "wwhd"
+
+[target]
+product_code  = "WUP-P-BCZP"
+title_id      = "0005000010143600"
+title_version = 0
+sha256        = "f9f461738949a09481dc1a31c01ad27db813c4c6058fdd7d015624a4146bbf0b"
+entry_point   = 0x028EA9E0
+name          = "The Legend of Zelda: The Wind Waker HD (EU v0)"

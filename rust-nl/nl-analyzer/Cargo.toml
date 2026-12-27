@@ -1,0 +1,16 @@
+[package]
+name = "nl-analyzer"
+description = "Reads a game's program file and finds the code in it"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nl-analyze"
+path = "src/main.rs"
+
+[dependencies]
+nl-machine = { path = "../nl-machine" }
+nl-recompiler = { path = "../nl-recompiler" }
+sha2 = "0.10"
+zlib-rs = "0.6"

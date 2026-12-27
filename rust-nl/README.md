@@ -148,6 +148,14 @@ file. `fixtures/instructions.rs` has every instruction once. Its unit test
 writes that file again when the output changes, and the runtime's
 `recompiled_code_test` compares each instruction with the interpreter.
 
+`nl-analyzer` is the program analyzer. It reads a game profile and an RPX,
+finds the functions and their basic blocks, writes the manifest and lays the
+program out in guest memory with `nl-machine`, with its imports, branch
+overrides and the processor's start values. Its binary `nl-analyze` takes the
+arguments of `nwiiu-analyze`; without `--config` or `--any-title` it accepts
+only the build in `configs/analyze-default.toml`. The recompiler tools and the runtime
+still call the C++ analyzer in `nWiiUAnalyzer`.
+
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the
 windows' events, and plays the TV's sound, resampled to 48 kHz stereo. Its C
