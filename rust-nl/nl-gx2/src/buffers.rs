@@ -13,9 +13,8 @@ const CONTEXT_DISPLAY_LIST_SIZE_OFFSET: u32 = 0x9804;
 const CONTEXT_DISPLAY_LIST_OFFSET: u32 = 0x9E00;
 const OPCODE_LOAD_CONTEXT: u16 = 1;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct NlScanTarget {
+pub struct ScanTarget {
     pub valid: bool,
     pub address: u32,
     pub size: u32,
@@ -140,7 +139,11 @@ pub fn calc_surface_size_and_alignment(memory: &mut dyn Memory, address: u32) ->
     write_be32(memory, address.wrapping_add(0x38), layout.alignment)?;
     write_be32(memory, address.wrapping_add(0x3C), layout.pitch)?;
     for (index, &offset) in layout.mip_offsets.iter().enumerate() {
-        write_be32(memory, address.wrapping_add(0x40 + index as u32 * 4), offset)?;
+        write_be32(
+            memory,
+            address.wrapping_add(0x40 + index as u32 * 4),
+            offset,
+        )?;
     }
     Ok(())
 }
@@ -154,16 +157,31 @@ pub fn calc_depth_buffer_hiz_info(
     let pitch = (u64::from(read_be32(memory, depth_buffer.wrapping_add(0x3C))?) + 0xFF) & !0xFF;
     let height = (u64::from(read_be32(memory, depth_buffer.wrapping_add(0x08))?) + 0xFF) & !0xFF;
     let slices = u64::from(read_be32(memory, depth_buffer.wrapping_add(0x0C))?);
-    let area = pitch
-        .checked_mul(height)
-        .ok_or_else(|| refuse(memory, "GX2 HiZ size overflow", depth_buffer, NlAccess::Read))?;
-    let bytes = area
-        .checked_mul(slices)
-        .ok_or_else(|| refuse(memory, "GX2 HiZ size overflow", depth_buffer, NlAccess::Read))?
-        / 16;
+    let area = pitch.checked_mul(height).ok_or_else(|| {
+        refuse(
+            memory,
+            "GX2 HiZ size overflow",
+            depth_buffer,
+            NlAccess::Read,
+        )
+    })?;
+    let bytes = area.checked_mul(slices).ok_or_else(|| {
+        refuse(
+            memory,
+            "GX2 HiZ size overflow",
+            depth_buffer,
+            NlAccess::Read,
+        )
+    })? / 16;
     let aligned = (bytes + 0xFFF) & !0xFFF;
-    let aligned = u32::try_from(aligned)
-        .map_err(|_| refuse(memory, "GX2 HiZ size overflow", depth_buffer, NlAccess::Read))?;
+    let aligned = u32::try_from(aligned).map_err(|_| {
+        refuse(
+            memory,
+            "GX2 HiZ size overflow",
+            depth_buffer,
+            NlAccess::Read,
+        )
+    })?;
 
     memory.check(depth_buffer.wrapping_add(0x84), 4, NlAccess::Write)?;
     if out_size != 0 {
@@ -249,7 +267,8 @@ pub fn init_depth_buffer_regs(memory: &mut dyn Memory, address: u32) -> Result<(
 
     let size = (pitch_tiles - 1) | ((slice_tiles as u32 - 1) << 10);
     let view = first_slice | ((last_slice as u32) << 13);
-    let info = depth_format | (1 << 3) | ((layout.tile_mode & 0xF) << 15) | (u32::from(hiz != 0) << 25);
+    let info =
+        depth_format | (1 << 3) | ((layout.tile_mode & 0xF) << 15) | (u32::from(hiz != 0) << 25);
     let prefetch = (surface.height / 8).wrapping_sub(1) & 0x3FF;
     let preload = (((surface.width / 32) & 0xFF) << 16) | (((surface.height / 32) & 0xFF) << 24);
     write_be32(memory, address.wrapping_add(0x90), size)?;
@@ -445,7 +464,7 @@ fn surface_pixel_offset(x: u32, y: u32, pitch: u32, mode: u32, swizzle: u32, bpe
 pub fn copy_color_buffer_to_scan(
     memory: &mut dyn Memory,
     descriptor: u32,
-    scan: &NlScanTarget,
+    scan: &ScanTarget,
 ) -> Result<(), Fault> {
     if !scan.valid {
         return Err(refuse(
@@ -567,7 +586,11 @@ pub fn setup_context_state_ex(
         write_be16(memory, dl, OPCODE_LOAD_CONTEXT)?;
         write_be16(memory, dl.wrapping_add(2), 1)?;
         write_be32(memory, dl.wrapping_add(4), address)?;
-        write_be32(memory, address.wrapping_add(CONTEXT_DISPLAY_LIST_SIZE_OFFSET), 8)?;
+        write_be32(
+            memory,
+            address.wrapping_add(CONTEXT_DISPLAY_LIST_SIZE_OFFSET),
+            8,
+        )?;
     }
     Ok(())
 }

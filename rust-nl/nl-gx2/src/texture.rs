@@ -1,6 +1,6 @@
 //! GX2 texture register packing and scan-buffer texture description.
 
-use crate::buffers::NlScanTarget;
+use crate::buffers::ScanTarget;
 use crate::memory::{TEXTURE_BYTES, read_be32, set_field, write_be32, zero_range};
 use nl_guest::{Fault, Memory, NlAccess};
 
@@ -122,7 +122,7 @@ pub fn init_texture_regs(memory: &mut dyn Memory, address: u32) -> Result<(), Fa
 pub fn describe_last_frame(
     memory: &mut dyn Memory,
     texture: u32,
-    scan: &NlScanTarget,
+    scan: &ScanTarget,
 ) -> Result<bool, Fault> {
     memory.check(texture, TEXTURE_BYTES, NlAccess::Write)?;
     if !scan.valid {
@@ -159,9 +159,9 @@ mod tests {
     #[test]
     fn describes_scan_buffer_and_clamps_minimums() {
         let mut ram = Ram(vec![0; 0x100]);
-        let unset = NlScanTarget::default();
+        let unset = ScanTarget::default();
         assert!(!describe_last_frame(&mut ram, BASE, &unset).unwrap());
-        let scan = NlScanTarget {
+        let scan = ScanTarget {
             valid: true,
             address: BASE + 0x1000,
             size: 1280 * 720 * 4,
@@ -172,7 +172,10 @@ mod tests {
         assert!(describe_last_frame(&mut ram, BASE, &scan).unwrap());
         assert_eq!(read_be32(&ram, BASE + 0x04).unwrap(), 1280);
         assert_eq!(read_be32(&ram, BASE + 0x08).unwrap(), 720);
-        assert_eq!(read_be32(&ram, BASE + 0x84).unwrap(), IDENTITY_COMPONENT_MAP);
+        assert_eq!(
+            read_be32(&ram, BASE + 0x84).unwrap(),
+            IDENTITY_COMPONENT_MAP
+        );
         assert_eq!(read_be32(&ram, BASE + 0x98).unwrap() >> 30, 2);
     }
 }

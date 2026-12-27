@@ -92,6 +92,15 @@ pub enum NlAccess {
     Execute,
 }
 
+/// A function of the runtime that a library asks it to run, so that whatever it
+/// throws stays on the runtime's side.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NlHook {
+    pub context: *mut c_void,
+    pub run: unsafe extern "C" fn(*mut c_void, u32),
+}
+
 /// The memory and the machine. `context` goes to every callback. Those that
 /// return false keep the reason, and the call then returns false too.
 #[repr(C)]
@@ -112,6 +121,11 @@ pub struct NlConsole {
     pub queue_callback: unsafe extern "C" fn(*mut c_void, u32, u32, bool) -> bool,
     pub start_task: unsafe extern "C" fn(*mut c_void, u32, u32) -> bool,
     pub take_task_result: unsafe extern "C" fn(*mut c_void, *mut u32) -> bool,
+    pub scheduled: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub sleep: unsafe extern "C" fn(*mut c_void, u64),
+    pub pin_core: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub unpin_core: unsafe extern "C" fn(*mut c_void) -> bool,
+    pub run_hook: unsafe extern "C" fn(*mut c_void, NlHook, u32) -> bool,
 }
 
 /// The thread that makes a call.
@@ -201,6 +215,26 @@ impl Console for NlConsole {
 
     fn start_task(&mut self, function: u32, argument: u32) -> Result<(), Fault> {
         allowed(unsafe { (self.start_task)(self.context, function, argument) })
+    }
+
+    fn scheduled(&self) -> bool {
+        unsafe { (self.scheduled)(self.context) }
+    }
+
+    fn sleep(&mut self, ticks: u64) {
+        unsafe { (self.sleep)(self.context, ticks) }
+    }
+
+    fn pin_core(&mut self) -> Result<(), Fault> {
+        allowed(unsafe { (self.pin_core)(self.context) })
+    }
+
+    fn unpin_core(&mut self) -> Result<(), Fault> {
+        allowed(unsafe { (self.unpin_core)(self.context) })
+    }
+
+    fn run_hook(&mut self, hook: NlHook, value: u32) -> Result<(), Fault> {
+        allowed(unsafe { (self.run_hook)(self.context, hook, value) })
     }
 
     fn take_task_result(&mut self) -> Option<u32> {

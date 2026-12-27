@@ -1,4 +1,4 @@
-use crate::NlAccess;
+use crate::{NlAccess, NlHook};
 
 const STRING_START_CAPACITY: usize = 64;
 
@@ -45,6 +45,23 @@ pub trait Console {
     /// Runs `function(argument)` on the calling thread and re-runs this call
     /// when it returns, making its return value available via `take_task_result`.
     fn start_task(&mut self, _function: u32, _argument: u32) -> Result<(), Fault> {
+        Ok(())
+    }
+    /// Whether threads are scheduled, so that there is a clock and cores.
+    fn scheduled(&self) -> bool {
+        true
+    }
+    /// Sleeps the calling thread, which resumes after this call.
+    fn sleep(&mut self, _ticks: u64) {}
+    /// Keeps the calling thread on its core until `unpin_core`.
+    fn pin_core(&mut self) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn unpin_core(&mut self) -> Result<(), Fault> {
+        Ok(())
+    }
+    /// Has the runtime run one of its own functions with `value`.
+    fn run_hook(&mut self, _hook: NlHook, _value: u32) -> Result<(), Fault> {
         Ok(())
     }
     /// Returns the result of the task started by this thread if it just returned.

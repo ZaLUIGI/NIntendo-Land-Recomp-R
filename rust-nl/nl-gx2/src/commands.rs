@@ -131,11 +131,17 @@ mod tests {
 
     #[test]
     fn register_decoders_extract_expected_fields() {
-        assert_eq!(decode_alpha_test_reg(0b1101, 0x3F00_0000), [1, 5, 0x3F00_0000]);
+        assert_eq!(
+            decode_alpha_test_reg(0b1101, 0x3F00_0000),
+            [1, 5, 0x3F00_0000]
+        );
         assert_eq!(decode_color_control_reg(0x00CC_3312), [0xCC, 0x33, 1, 0]);
         assert_eq!(decode_color_control_reg(0x00CC_0000), [0xCC, 0x00, 0, 1]);
         assert_eq!(
-            decode_blend_control_reg(2, (1 << 29) | (3 << 24) | (5 << 21) | (4 << 16) | (6 << 8) | (7 << 5) | 2),
+            decode_blend_control_reg(
+                2,
+                (1 << 29) | (3 << 24) | (5 << 21) | (4 << 16) | (6 << 8) | (7 << 5) | 2
+            ),
             [2, 2, 6, 7, 1, 4, 3, 5]
         );
     }

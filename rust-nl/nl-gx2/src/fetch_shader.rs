@@ -116,7 +116,14 @@ pub fn init_fetch_shader(
     if attrib_count != 0 {
         let total = attrib_count
             .checked_mul(ATTRIB_ENTRY_BYTES)
-            .ok_or_else(|| refuse(memory, "invalid GX2 attribute format", attribs, NlAccess::Read))?;
+            .ok_or_else(|| {
+                refuse(
+                    memory,
+                    "invalid GX2 attribute format",
+                    attribs,
+                    NlAccess::Read,
+                )
+            })?;
         memory.check(attribs, total, NlAccess::Read)?;
     }
 
@@ -143,7 +150,12 @@ pub fn init_fetch_shader(
 
         let mut word0 = 0;
         word0 = set_field(word0, 1, 0, 5);
-        word0 = set_field(word0, 0x140u32.wrapping_add(attr_buffer).wrapping_sub(0xA0), 8, 8);
+        word0 = set_field(
+            word0,
+            0x140u32.wrapping_add(attr_buffer).wrapping_sub(0xA0),
+            8,
+            8,
+        );
         if attr_type != 0 {
             let sel_x = if alu_divisor == 1 {
                 3

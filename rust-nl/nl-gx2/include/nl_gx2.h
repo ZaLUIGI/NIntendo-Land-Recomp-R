@@ -9,23 +9,127 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 
-typedef enum NlPayloadKind {
-  NL_PAYLOAD_KIND_NONE,
-  NL_PAYLOAD_KIND_STRUCT,
-  NL_PAYLOAD_KIND_INDEXED_DRAW,
-  NL_PAYLOAD_KIND_UNIFORM_REG,
-} NlPayloadKind;
+typedef struct NlGx2Scalar_13 {
+  bool valid;
+  uint32_t args[13];
+} NlGx2Scalar_13;
 
-typedef struct NlScanTarget {
+typedef struct NlGx2Scalar_6 {
+  bool valid;
+  uint32_t args[6];
+} NlGx2Scalar_6;
+
+typedef struct NlGx2Scalar_9 {
+  bool valid;
+  uint32_t args[9];
+} NlGx2Scalar_9;
+
+typedef struct NlGx2Scalar_5 {
+  bool valid;
+  uint32_t args[5];
+} NlGx2Scalar_5;
+
+typedef struct NlGx2Scalar_7 {
+  bool valid;
+  uint32_t args[7];
+} NlGx2Scalar_7;
+
+typedef struct NlGx2UniformBlock {
   bool valid;
   uint32_t address;
   uint32_t size;
+} NlGx2UniformBlock;
+
+typedef struct NlGx2Scalar_4 {
+  bool valid;
+  uint32_t args[4];
+} NlGx2Scalar_4;
+
+typedef struct NlGx2Scalar_8 {
+  bool valid;
+  uint32_t args[8];
+} NlGx2Scalar_8;
+
+typedef struct NlGx2Scalar_2 {
+  bool valid;
+  uint32_t args[2];
+} NlGx2Scalar_2;
+
+typedef struct NlGx2Scalar_3 {
+  bool valid;
+  uint32_t args[3];
+} NlGx2Scalar_3;
+
+typedef struct NlGx2Scalar_1 {
+  bool valid;
+  uint32_t args[1];
+} NlGx2Scalar_1;
+
+typedef struct NlGx2ScanBuffer {
+  bool valid;
+  uint32_t address;
+  uint32_t size;
+  uint32_t mode;
+  uint32_t format;
+  uint32_t buffering;
   uint32_t width;
   uint32_t height;
   uint32_t pitch;
-} NlScanTarget;
+} NlGx2ScanBuffer;
 
-typedef struct NlGx2InitParams {
+/**
+ * A display list set aside while another is recorded inside it.
+ */
+typedef struct NlGx2DisplayList {
+  uint32_t address;
+  uint32_t capacity;
+  uint32_t size;
+  bool profiling;
+} NlGx2DisplayList;
+
+/**
+ * What one core is recording.
+ */
+typedef struct NlGx2DisplayListContext {
+  bool active;
+  uint32_t address;
+  uint32_t capacity;
+  uint32_t size;
+  bool profiling;
+  struct NlGx2DisplayList stack[4];
+  uint32_t depth;
+} NlGx2DisplayListContext;
+
+typedef struct NlGx2AttribBuffer {
+  bool valid;
+  uint32_t address;
+  uint32_t size;
+  uint32_t stride;
+} NlGx2AttribBuffer;
+
+typedef struct NlGx2Draw {
+  bool valid;
+  bool indexed;
+  uint32_t mode;
+  uint32_t count;
+  uint32_t index_type;
+  uint32_t indices;
+  uint32_t offset;
+  uint32_t instances;
+} NlGx2Draw;
+
+typedef struct NlGx2Invalidate {
+  bool valid;
+  uint32_t count;
+  uint32_t mode;
+  uint32_t buffer;
+  uint32_t size;
+  uint32_t aligned_size;
+} NlGx2Invalidate;
+
+typedef struct NlGx2State {
+  bool initialized;
+  uint32_t main_core_id;
   uint32_t command_buffer_base;
   uint32_t command_buffer_size;
   uint32_t app_io_stack_base;
@@ -34,31 +138,87 @@ typedef struct NlGx2InitParams {
   uint32_t argv;
   uint32_t profile_mode;
   uint32_t toss_stage;
-} NlGx2InitParams;
+  bool events_initialized;
+  bool flip_callback_installed;
+  bool command_buffer_pool_initialized;
+  bool default_state_initialized;
+  uint32_t flush_count;
+  struct NlGx2Scalar_13 depth_stencil;
+  struct NlGx2Scalar_6 stencil_mask;
+  struct NlGx2Scalar_9 polygon_control;
+  /**
+   * Register values: front scale and offset, the same for the back, clamp.
+   */
+  struct NlGx2Scalar_5 polygon_offset;
+  struct NlGx2Scalar_7 shader_mode;
+  bool vertex_uniforms_valid;
+  bool pixel_uniforms_valid;
+  uint32_t vertex_uniform_registers[1024];
+  uint32_t pixel_uniform_registers[1024];
+  struct NlGx2UniformBlock vertex_uniform_blocks[16];
+  struct NlGx2UniformBlock pixel_uniform_blocks[16];
+  struct NlGx2Scalar_4 color_control;
+  struct NlGx2Scalar_8 blend_controls[8];
+  struct NlGx2Scalar_2 color_buffers[8];
+  uint32_t depth_buffer_address;
+  struct NlGx2Scalar_5 last_color_clear;
+  uint64_t color_clear_count;
+  struct NlGx2Scalar_4 last_depth_stencil_clear;
+  uint64_t depth_stencil_clear_count;
+  /**
+   * Source surface, level, slice, then the destination's.
+   */
+  struct NlGx2Scalar_6 last_surface_copy;
+  struct NlGx2Scalar_4 blend_constant;
+  struct NlGx2Scalar_3 alpha_test;
+  struct NlGx2Scalar_8 target_channel_masks;
+  struct NlGx2Scalar_2 alpha_to_mask;
+  struct NlGx2Scalar_2 context_setup;
+  struct NlGx2Scalar_6 viewport;
+  struct NlGx2Scalar_4 scissor;
+  struct NlGx2Scalar_1 primitive_restart_index;
+  struct NlGx2Scalar_1 tv_gamma;
+  struct NlGx2Scalar_1 drc_gamma;
+  struct NlGx2Scalar_4 conditional_render;
+  uint32_t context_state_address;
+  struct NlGx2ScanBuffer tv_scan_buffer;
+  struct NlGx2ScanBuffer drc_scan_buffer;
+  bool tv_enabled;
+  bool drc_enabled;
+  struct NlGx2Scalar_2 last_scan_copy;
+  uint64_t scan_copy_count;
+  struct NlGx2Scalar_2 tv_scale;
+  struct NlGx2Scalar_2 drc_scale;
+  uint32_t swap_interval;
+  uint64_t vsync_wait_count;
+  uint32_t swap_count;
+  uint32_t flip_count;
+  uint64_t last_flip;
+  uint64_t last_vsync;
+  struct NlGx2DisplayListContext display_lists[3];
+  uint32_t vertex_shader_address;
+  uint32_t pixel_shader_address;
+  uint32_t fetch_shader_address;
+  uint32_t pixel_texture_addresses[32];
+  uint32_t vertex_texture_addresses[32];
+  struct NlGx2AttribBuffer attribute_buffers[16];
+  uint64_t draw_count;
+  struct NlGx2Draw last_draw;
+  uint32_t pixel_sampler_addresses[18];
+  uint32_t vertex_sampler_addresses[18];
+  struct NlGx2Invalidate last_invalidate;
+} NlGx2State;
 
 /**
- * Callback invoked for each replayed command. Returning false stops replay
- * with the fault already captured on the caller side.
+ * Runs one recorded command: eight general and eight floating-point argument
+ * registers, and the stack pointer unless that is zero. Returns false to stop
+ * the replay.
  */
-typedef bool (*ReplayDispatch)(void *context,
-                               uint32_t command,
-                               const uint32_t *gpr,
-                               const uint64_t *fpr,
-                               uint32_t stack_pointer,
-                               uint32_t data_address);
-
-typedef struct NlDefaultState {
-  uint32_t depth_stencil[13];
-  uint32_t stencil_mask[6];
-  uint32_t polygon_control[9];
-  uint32_t color_control[4];
-  uint32_t blend_controls[8][8];
-  uint32_t blend_constant[4];
-  uint32_t alpha_test[3];
-  uint32_t target_channel_masks[8];
-  uint32_t alpha_to_mask[2];
-  uint32_t primitive_restart_index;
-} NlDefaultState;
+typedef bool (*NlGx2Replay)(void *context,
+                            uint32_t command,
+                            const uint32_t *gpr,
+                            const uint64_t *fpr,
+                            uint32_t stack_pointer);
 
 #ifdef __cplusplus
 extern "C" {
@@ -71,489 +231,137 @@ extern "C" {
 bool nl_gx2_is_gpu_command(NlText symbol);
 
 /**
- * # Safety
- * `symbol` must be null or valid UTF-8 for its length.
+ * Must be given back to `nl_gx2_free`.
  */
-uint32_t nl_gx2_command_struct_size(NlText symbol);
+struct NlGx2 *nl_gx2_new(void);
 
 /**
  * # Safety
- * `out` must be writable for 3 words.
+ * `gx2` must come from `nl_gx2_new` and not be used again.
  */
-void nl_gx2_decode_alpha_test_reg(uint32_t control, uint32_t reference, uint32_t *out);
+void nl_gx2_free(struct NlGx2 *gx2);
 
 /**
+ * The calls of `gx2`.
+ *
  * # Safety
- * `out` must be writable for 8 words.
+ * `gx2` must come from `nl_gx2_new`.
  */
-void nl_gx2_decode_blend_control_reg(uint32_t target, uint32_t value, uint32_t *out);
+NlLibrary *nl_gx2_library(const struct NlGx2 *gx2);
 
 /**
+ * Where the state stays while `gx2` lives. It changes only inside calls, and
+ * must not be read while one is changing it.
+ *
  * # Safety
- * `out` must be writable for 4 words.
+ * `gx2` must come from `nl_gx2_new`.
  */
-void nl_gx2_decode_color_control_reg(uint32_t value, uint32_t *out);
+const struct NlGx2State *nl_gx2_state(const struct NlGx2 *gx2);
 
 /**
+ * Sets what is run for each event, or nothing if `hook` is null. With
+ * `gpu_surfaces` the guest memory of colour, depth and scan buffers is left
+ * alone.
+ *
  * # Safety
- * `out` must be writable for 13 words.
+ * `gx2` must come from `nl_gx2_new`; `hook` must be null or readable.
  */
-void nl_gx2_decode_depth_control_reg(uint32_t value, uint32_t *out);
+void nl_gx2_set_events(const struct NlGx2 *gx2, const NlHook *hook, bool gpu_surfaces);
 
 /**
+ * The texture descriptors bound to a stage, one after another.
+ *
  * # Safety
- * `out` must be writable for 9 words.
+ * `gx2` must come from `nl_gx2_new`.
  */
-void nl_gx2_decode_polygon_control_reg(uint32_t value, uint32_t *out);
-
-uint32_t nl_gx2_calc_fetch_shader_size(uint32_t attribs);
+const uint8_t *nl_gx2_texture_bytes(const struct NlGx2 *gx2, bool pixel);
 
 /**
+ * The sampler descriptors bound to a stage, one after another.
+ *
  * # Safety
- * `console` must be valid.
+ * `gx2` must come from `nl_gx2_new`.
  */
-bool nl_gx2_init_fetch_shader(NlConsole *console,
-                              uint32_t fetch_shader,
-                              uint32_t buffer,
-                              uint32_t attrib_count,
-                              uint32_t attribs,
-                              uint32_t shader_type,
-                              uint32_t tess_mode);
+const uint8_t *nl_gx2_sampler_bytes(const struct NlGx2 *gx2, bool pixel);
 
 /**
+ * Takes the oldest range the title has invalidated. Returns false if there is
+ * none.
+ *
  * # Safety
- * `console` must be valid.
+ * `gx2` must come from `nl_gx2_new`; `address` and `size` must be writable.
  */
-bool nl_gx2_init_sampler(NlConsole *console,
-                         uint32_t sampler,
-                         uint32_t clamp_mode,
-                         uint32_t min_mag_filter);
+bool nl_gx2_take_invalidate(const struct NlGx2 *gx2, uint32_t *address, uint32_t *size);
 
 /**
+ * Copies the picture of screen `target` into `output`.
+ *
  * # Safety
- * `console` must be valid.
+ * `gx2` must come from `nl_gx2_new`, the callbacks of `console` must accept
+ * its `context`, `output` must be writable for `length` bytes and `copied`
+ * writable.
  */
-bool nl_gx2_init_sampler_clamping(NlConsole *console,
-                                  uint32_t sampler,
-                                  uint32_t clamp_x,
-                                  uint32_t clamp_y,
-                                  uint32_t clamp_z);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_sampler_xy_filter(NlConsole *console,
-                                   uint32_t sampler,
-                                   uint32_t filter_mag,
-                                   uint32_t filter_min,
-                                   uint32_t max_aniso);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_sampler_zm_filter(NlConsole *console,
-                                   uint32_t sampler,
-                                   uint32_t filter_z,
-                                   uint32_t filter_mip);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_sampler_lod(NlConsole *console,
-                             uint32_t sampler,
-                             double lod_min,
-                             double lod_max,
-                             double lod_bias);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_sampler_depth_compare(NlConsole *console,
-                                       uint32_t sampler,
-                                       uint32_t depth_compare);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_sampler_border_type(NlConsole *console, uint32_t sampler, uint32_t border_type);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_texture_regs(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` and `scan` must be valid; `present` must be writable.
- */
-bool nl_gx2_describe_last_frame(NlConsole *console,
-                                uint32_t texture,
-                                const struct NlScanTarget *scan,
-                                bool *present);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_calc_surface_size_and_alignment(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_calc_depth_buffer_hiz_info(NlConsole *console,
-                                       uint32_t depth_buffer,
-                                       uint32_t out_size,
-                                       uint32_t out_alignment);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_depth_buffer_regs(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_color_buffer_regs(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid; `color` holds four float bit patterns.
- */
-bool nl_gx2_clear_color_surface(NlConsole *console, uint32_t descriptor, const uint32_t *color);
-
-/**
- * # Safety
- * `console` and `scan` must be valid.
- */
-bool nl_gx2_copy_color_buffer_to_scan(NlConsole *console,
-                                      uint32_t descriptor,
-                                      const struct NlScanTarget *scan);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_get_context_state_display_list(NlConsole *console,
-                                           uint32_t state,
-                                           uint32_t out_display_list,
-                                           uint32_t out_size);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_setup_context_state_ex(NlConsole *console, uint32_t address, uint32_t flags);
-
-/**
- * # Safety
- * `console` must be valid and `out` writable.
- */
-bool nl_gx2_parse_init(NlConsole *console, uint32_t attributes, struct NlGx2InitParams *out);
-
-struct DisplayLists *nl_gx2_display_lists_new(void);
-
-/**
- * # Safety
- * `lists` must come from `nl_gx2_display_lists_new` and not be used again.
- */
-void nl_gx2_display_lists_free(struct DisplayLists *lists);
-
-/**
- * # Safety
- * `lists` must be valid and `core` in `0..3`.
- */
-void nl_gx2_display_lists_begin(struct DisplayLists *lists, uint32_t core, bool nested);
-
-/**
- * # Safety
- * `lists` and `console` must be valid, `core` in `0..3`, `gpr` readable for
- * 8 words, `fpr` readable for 8 words.
- */
-bool nl_gx2_display_lists_record(struct DisplayLists *lists,
-                                 NlConsole *console,
-                                 uint32_t core,
-                                 uint32_t command,
-                                 const uint32_t *gpr,
-                                 const uint64_t *fpr,
-                                 uint32_t stack_base,
-                                 uint8_t stack_words,
-                                 enum NlPayloadKind payload_kind,
-                                 uint32_t payload_bytes);
-
-/**
- * # Safety
- * `lists` must be valid and `core` in `0..3`.
- */
-uint32_t nl_gx2_display_lists_end(struct DisplayLists *lists,
-                                  uint32_t core,
-                                  uint32_t address,
-                                  uint32_t size,
-                                  bool pop);
-
-/**
- * # Safety
- * `lists` and `console` must be valid, and `dispatch` safe for `context`.
- */
-bool nl_gx2_display_lists_call(struct DisplayLists *lists,
-                               NlConsole *console,
-                               uint32_t address,
-                               uint32_t size,
-                               void *context,
-                               ReplayDispatch dispatch);
-
-struct StageBindings *nl_gx2_bindings_new(void);
-
-/**
- * # Safety
- * `bindings` must be null or returned by `nl_gx2_bindings_new`.
- */
-void nl_gx2_bindings_free(struct StageBindings *bindings);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-void nl_gx2_bindings_clear(struct StageBindings *bindings);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-void nl_gx2_bindings_reset_current(struct StageBindings *bindings);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-void nl_gx2_bindings_save_context(struct StageBindings *bindings, uint32_t context);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-bool nl_gx2_bindings_load_context(struct StageBindings *bindings, uint32_t context);
-
-/**
- * # Safety
- * `bindings` and `console` must be valid, `unit < 32`.
- */
-bool nl_gx2_bindings_set_texture(struct StageBindings *bindings,
-                                 const NlConsole *console,
-                                 bool pixel,
-                                 uint32_t unit,
-                                 uint32_t descriptor);
-
-/**
- * # Safety
- * `bindings` and `console` must be valid, `unit < 18`.
- */
-bool nl_gx2_bindings_set_sampler(struct StageBindings *bindings,
-                                 const NlConsole *console,
-                                 bool pixel,
-                                 uint32_t unit,
-                                 uint32_t descriptor);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-const uint8_t *nl_gx2_bindings_texture_bytes(const struct StageBindings *bindings, bool pixel);
-
-/**
- * # Safety
- * `bindings` must be valid.
- */
-const uint8_t *nl_gx2_bindings_sampler_bytes(const struct StageBindings *bindings, bool pixel);
-
-/**
- * # Safety
- * `out` must be writable.
- */
-void nl_gx2_default_state(struct NlDefaultState *out);
-
-/**
- * # Safety
- * `console` must be valid and `registers` writable for 1024 words.
- */
-bool nl_gx2_set_uniform_registers(NlConsole *console,
-                                  uint32_t offset,
-                                  uint32_t count,
-                                  uint32_t data,
-                                  uint32_t *registers);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_uniform_block(NlConsole *console,
-                                   uint32_t index,
-                                   uint32_t size,
-                                   uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_attrib_buffer(NlConsole *console,
-                                   uint32_t index,
-                                   uint32_t size,
-                                   uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_indexed_draw(NlConsole *console,
-                                  uint32_t count,
-                                  uint32_t index_type,
-                                  uint32_t indices);
-
-/**
- * # Safety
- * `console` must be valid; `active` and `aligned_size` must be writable.
- */
-bool nl_gx2_validate_invalidate(NlConsole *console,
-                                uint32_t mode,
-                                uint32_t buffer,
-                                uint32_t size,
-                                bool *active,
-                                uint32_t *aligned_size);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_calc_color_buffer_aux_info(NlConsole *console,
-                                       uint32_t buffer,
-                                       uint32_t out_size,
-                                       uint32_t out_align);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_set_surface_swizzle(NlConsole *console, uint32_t surface, uint32_t swizzle);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_init_depth_buffer_hiz_enable(NlConsole *console, uint32_t buffer, bool enable);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_set_clear_depth_stencil(NlConsole *console,
-                                    uint32_t buffer,
-                                    uint32_t depth_bits,
-                                    uint32_t stencil);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_mark_color_buffer_copied(NlConsole *console, uint32_t descriptor);
-
-/**
- * # Safety
- * `console` must be valid; `out` must be writable.
- */
-bool nl_gx2_shader_gprs(const NlConsole *console, uint32_t shader, uint32_t *out);
-
-/**
- * # Safety
- * `console` must be valid; `out` must be writable.
- */
-bool nl_gx2_shader_stack_entries(const NlConsole *console, uint32_t shader, uint32_t *out);
-
-/**
- * # Safety
- * `console` and `scan` must be valid; `output` must be writable for `len`
- * bytes and `copied` must be writable.
- */
-bool nl_gx2_copy_scan_buffer(const NlConsole *console,
-                             const struct NlScanTarget *scan,
+bool nl_gx2_copy_scan_buffer(const struct NlGx2 *gx2,
+                             const NlConsole *console,
+                             uint32_t target,
                              uint8_t *output,
-                             size_t len,
+                             size_t length,
                              bool *copied);
 
-uint32_t nl_gx2_gpu_version(void);
-
-uint32_t nl_gx2_calc_gs_ring_buffer_size(uint32_t ring_item_size);
+/**
+ * Makes `symbol` a command that display lists can hold, and returns its
+ * number, which is never zero.
+ *
+ * # Safety
+ * `gx2` must come from `nl_gx2_new`; `symbol` must be valid text.
+ */
+uint32_t nl_gx2_register_command(const struct NlGx2 *gx2, NlText symbol);
 
 /**
+ * Adds command `command` to the list that `core` is recording, and sets
+ * `recorded` if there is one.
+ *
  * # Safety
- * `console` and `out` must be valid.
+ * `gx2` must come from `nl_gx2_new`, `command` from
+ * `nl_gx2_register_command`, `core` be below 3, and the callbacks of
+ * `console` accept its `context`. `gpr` must hold 32 registers, `fpr` 32
+ * pairs, and `recorded` be writable.
  */
-bool nl_gx2_calc_fetch_shader_size_ex(NlConsole *console,
-                                      uint32_t attribs,
-                                      uint32_t shader_type,
-                                      uint32_t *out);
+bool nl_gx2_record(const struct NlGx2 *gx2,
+                   const NlConsole *console,
+                   uint32_t core,
+                   uint32_t command,
+                   const uint32_t *gpr,
+                   const uint64_t *fpr,
+                   uint32_t pc,
+                   uint32_t lr,
+                   bool *recorded);
 
 /**
+ * Replays the display lists at `address` that cover `size` bytes.
+ *
  * # Safety
- * `console` must be valid.
+ * `gx2` must come from `nl_gx2_new`, the callbacks of `console` must accept
+ * its `context`, and `replay` must accept `context`.
  */
-bool nl_gx2_validate_shader_struct(NlConsole *console, uint32_t kind, uint32_t address);
+bool nl_gx2_call_display_list(const struct NlGx2 *gx2,
+                              const NlConsole *console,
+                              uint32_t address,
+                              uint32_t size,
+                              void *context,
+                              NlGx2Replay replay);
 
 /**
+ * Copies one slice of a surface to another. Both arrays name the surface
+ * structure, the level and the slice.
+ *
  * # Safety
- * `console` must be valid.
+ * The callbacks of `console` must accept its `context`; `source` and
+ * `destination` must each hold three words.
  */
-bool nl_gx2_validate_sampler_binding(NlConsole *console,
-                                     bool pixel,
-                                     uint32_t id,
-                                     uint32_t descriptor);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_blend_target(NlConsole *console, uint32_t target);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_render_target(NlConsole *console, uint32_t target, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_depth_buffer(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_scan_target(NlConsole *console, uint32_t target);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_validate_context_state(NlConsole *console, uint32_t address);
-
-/**
- * # Safety
- * `console` must be valid.
- */
-bool nl_gx2_write_scan_size_outputs(NlConsole *console,
-                                    uint32_t out_size,
-                                    uint32_t out_alignment,
-                                    uint32_t size,
-                                    uint32_t alignment);
+bool nl_gx2_copy_surface(const NlConsole *console,
+                         const uint32_t *source,
+                         const uint32_t *destination);
 
 #ifdef __cplusplus
 }  // extern "C"

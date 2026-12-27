@@ -12,7 +12,9 @@ mod test_pictures;
 mod texture;
 mod tiling;
 
+pub use copy::{NlSurfaceSlice, copy as copy_slice, view};
 pub use format::HostFormat;
 pub use layout::{Level, NlLayoutError, NlSurfaceLayout, new_surface};
+pub use scan::{NlScanBuffer, NlScanError, gamepad as gamepad_scan_buffer, tv as tv_scan_buffer};
 pub use surface::{NlSurface, NlSurfaceShape, SURFACE_BYTES};
 pub use texture::{Texture, TextureLevel, decode};

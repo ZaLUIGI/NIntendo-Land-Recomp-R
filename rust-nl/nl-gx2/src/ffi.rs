@@ -1,846 +1,303 @@
-//! What the C++ runtime calls into.
+//! What the runtime calls.
 
-use crate::bindings::{SAMPLER_UNITS, StageBindings, TEXTURE_UNITS};
-use crate::buffers::{self, NlScanTarget};
-use crate::commands;
-use crate::display_list::{DisplayLists, NlPayloadKind, ReplayDispatch};
-use crate::fetch_shader;
-use crate::init::{self, NlGx2InitParams};
-use crate::sampler;
-use crate::state::{self, NlDefaultState, UNIFORM_REG_COUNT};
-use crate::texture;
-use nl_guest::{NlConsole, NlText};
 use std::ffi::c_void;
 
-unsafe fn text<'a>(value: NlText) -> &'a str {
-    unsafe { value.as_str() }.unwrap_or("")
+use nl_guest::{Memory, NlConsole, NlHook, NlLibrary, NlText};
+
+use crate::calls::Gx2Calls;
+use crate::commands;
+use crate::display_list::Replayed;
+use crate::gpu_state::NlGx2State;
+use crate::runtime::{self, Shared};
+use crate::state;
+use crate::surface_copy::{SliceOf, copy_surface};
+
+/// The graphics library, shared by the title's calls and the runtime.
+pub struct NlGx2(Shared);
+
+/// Runs one recorded command: eight general and eight floating-point argument
+/// registers, and the stack pointer unless that is zero. Returns false to stop
+/// the replay.
+pub type NlGx2Replay = unsafe extern "C" fn(
+    context: *mut c_void,
+    command: u32,
+    gpr: *const u32,
+    fpr: *const u64,
+    stack_pointer: u32,
+) -> bool;
+
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`.
+unsafe fn shared<'a>(gx2: *const NlGx2) -> &'a Shared {
+    // SAFETY: the caller vouches for the pointer.
+    unsafe { &(*gx2).0 }
+}
+
+/// # Safety
+/// `symbol` must be null or valid UTF-8 for its length.
+unsafe fn text<'a>(symbol: NlText) -> &'a str {
+    // SAFETY: the caller vouches for the text.
+    unsafe { symbol.as_str() }.unwrap_or("")
 }
 
 /// # Safety
 /// `symbol` must be null or valid UTF-8 for its length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_gx2_is_gpu_command(symbol: NlText) -> bool {
+    // SAFETY: the caller vouches for the text.
     commands::is_gx2_gpu_command(unsafe { text(symbol) })
 }
 
-/// # Safety
-/// `symbol` must be null or valid UTF-8 for its length.
+/// Must be given back to `nl_gx2_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_command_struct_size(symbol: NlText) -> u32 {
-    commands::gx2_command_struct_size(unsafe { text(symbol) })
+pub extern "C" fn nl_gx2_new() -> *mut NlGx2 {
+    Box::into_raw(Box::new(NlGx2(Shared::default())))
 }
 
 /// # Safety
-/// `out` must be writable for 3 words.
+/// `gx2` must come from `nl_gx2_new` and not be used again.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_decode_alpha_test_reg(
-    control: u32,
-    reference: u32,
-    out: *mut u32,
+pub unsafe extern "C" fn nl_gx2_free(gx2: *mut NlGx2) {
+    if !gx2.is_null() {
+        // SAFETY: the caller hands back what `nl_gx2_new` boxed.
+        drop(unsafe { Box::from_raw(gx2) });
+    }
+}
+
+/// The calls of `gx2`.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_library(gx2: *const NlGx2) -> *mut NlLibrary {
+    // SAFETY: the caller vouches for the pointer.
+    let calls = Gx2Calls(unsafe { shared(gx2) }.clone());
+    NlLibrary::export(vec![Box::new(calls)])
+}
+
+/// Where the state stays while `gx2` lives. It changes only inside calls, and
+/// must not be read while one is changing it.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_state(gx2: *const NlGx2) -> *const NlGx2State {
+    // SAFETY: the caller vouches for the pointer. The cell never moves what it
+    // holds, and no reference is made here.
+    unsafe { &raw const (*shared(gx2).as_ptr()).state }
+}
+
+/// Sets what is run for each event, or nothing if `hook` is null. With
+/// `gpu_surfaces` the guest memory of colour, depth and scan buffers is left
+/// alone.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`; `hook` must be null or readable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_set_events(
+    gx2: *const NlGx2,
+    hook: *const NlHook,
+    gpu_surfaces: bool,
 ) {
-    unsafe { out.cast::<[u32; 3]>().write(commands::decode_alpha_test_reg(control, reference)) };
+    // SAFETY: the caller vouches for both pointers.
+    let (gx2, hook) = unsafe { (shared(gx2), hook.as_ref()) };
+    let mut gx2 = gx2.borrow_mut();
+    gx2.events = hook.copied();
+    gx2.gpu_surfaces = gpu_surfaces;
 }
 
+/// The texture descriptors bound to a stage, one after another.
+///
 /// # Safety
-/// `out` must be writable for 8 words.
+/// `gx2` must come from `nl_gx2_new`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_decode_blend_control_reg(
+pub unsafe extern "C" fn nl_gx2_texture_bytes(gx2: *const NlGx2, pixel: bool) -> *const u8 {
+    // SAFETY: the caller vouches for the pointer.
+    unsafe { shared(gx2) }
+        .borrow()
+        .bindings
+        .texture_bytes(pixel)
+}
+
+/// The sampler descriptors bound to a stage, one after another.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_sampler_bytes(gx2: *const NlGx2, pixel: bool) -> *const u8 {
+    // SAFETY: the caller vouches for the pointer.
+    unsafe { shared(gx2) }
+        .borrow()
+        .bindings
+        .sampler_bytes(pixel)
+}
+
+/// Takes the oldest range the title has invalidated. Returns false if there is
+/// none.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`; `address` and `size` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_take_invalidate(
+    gx2: *const NlGx2,
+    address: *mut u32,
+    size: *mut u32,
+) -> bool {
+    // SAFETY: the caller vouches for the pointer.
+    let Some(range) = unsafe { shared(gx2) }.borrow_mut().invalidates.pop_front() else {
+        return false;
+    };
+    // SAFETY: the caller vouches for both outputs.
+    unsafe {
+        address.write(range.0);
+        size.write(range.1);
+    }
+    true
+}
+
+/// Copies the picture of screen `target` into `output`.
+///
+/// # Safety
+/// `gx2` must come from `nl_gx2_new`, the callbacks of `console` must accept
+/// its `context`, `output` must be writable for `length` bytes and `copied`
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_copy_scan_buffer(
+    gx2: *const NlGx2,
+    console: *const NlConsole,
     target: u32,
-    value: u32,
-    out: *mut u32,
-) {
-    unsafe { out.cast::<[u32; 8]>().write(commands::decode_blend_control_reg(target, value)) };
-}
-
-/// # Safety
-/// `out` must be writable for 4 words.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_decode_color_control_reg(value: u32, out: *mut u32) {
-    unsafe { out.cast::<[u32; 4]>().write(commands::decode_color_control_reg(value)) };
-}
-
-/// # Safety
-/// `out` must be writable for 13 words.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_decode_depth_control_reg(value: u32, out: *mut u32) {
-    unsafe { out.cast::<[u32; 13]>().write(commands::decode_depth_control_reg(value)) };
-}
-
-/// # Safety
-/// `out` must be writable for 9 words.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_decode_polygon_control_reg(value: u32, out: *mut u32) {
-    unsafe { out.cast::<[u32; 9]>().write(commands::decode_polygon_control_reg(value)) };
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn nl_gx2_calc_fetch_shader_size(attribs: u32) -> u32 {
-    fetch_shader::calc_fetch_shader_size(attribs)
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_fetch_shader(
-    console: *mut NlConsole,
-    fetch_shader: u32,
-    buffer: u32,
-    attrib_count: u32,
-    attribs: u32,
-    shader_type: u32,
-    tess_mode: u32,
+    output: *mut u8,
+    length: usize,
+    copied: *mut bool,
 ) -> bool {
-    let memory = unsafe { &mut *console };
-    fetch_shader::init_fetch_shader(
-        memory,
-        fetch_shader,
-        buffer,
-        attrib_count,
-        attribs,
-        shader_type,
-        tess_mode,
-    )
-    .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler(
-    console: *mut NlConsole,
-    sampler: u32,
-    clamp_mode: u32,
-    min_mag_filter: u32,
-) -> bool {
-    sampler::init_sampler(unsafe { &mut *console }, sampler, clamp_mode, min_mag_filter).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_clamping(
-    console: *mut NlConsole,
-    sampler: u32,
-    clamp_x: u32,
-    clamp_y: u32,
-    clamp_z: u32,
-) -> bool {
-    sampler::init_sampler_clamping(unsafe { &mut *console }, sampler, clamp_x, clamp_y, clamp_z)
-        .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_xy_filter(
-    console: *mut NlConsole,
-    sampler: u32,
-    filter_mag: u32,
-    filter_min: u32,
-    max_aniso: u32,
-) -> bool {
-    sampler::init_sampler_xy_filter(
-        unsafe { &mut *console },
-        sampler,
-        filter_mag,
-        filter_min,
-        max_aniso,
-    )
-    .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_zm_filter(
-    console: *mut NlConsole,
-    sampler: u32,
-    filter_z: u32,
-    filter_mip: u32,
-) -> bool {
-    sampler::init_sampler_zm_filter(unsafe { &mut *console }, sampler, filter_z, filter_mip).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_lod(
-    console: *mut NlConsole,
-    sampler: u32,
-    lod_min: f64,
-    lod_max: f64,
-    lod_bias: f64,
-) -> bool {
-    sampler::init_sampler_lod(unsafe { &mut *console }, sampler, lod_min, lod_max, lod_bias).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_depth_compare(
-    console: *mut NlConsole,
-    sampler: u32,
-    depth_compare: u32,
-) -> bool {
-    sampler::init_sampler_depth_compare(unsafe { &mut *console }, sampler, depth_compare).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_sampler_border_type(
-    console: *mut NlConsole,
-    sampler: u32,
-    border_type: u32,
-) -> bool {
-    sampler::init_sampler_border_type(unsafe { &mut *console }, sampler, border_type).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_texture_regs(console: *mut NlConsole, address: u32) -> bool {
-    texture::init_texture_regs(unsafe { &mut *console }, address).is_ok()
-}
-
-/// # Safety
-/// `console` and `scan` must be valid; `present` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_describe_last_frame(
-    console: *mut NlConsole,
-    texture: u32,
-    scan: *const NlScanTarget,
-    present: *mut bool,
-) -> bool {
-    match texture::describe_last_frame(unsafe { &mut *console }, texture, unsafe { &*scan }) {
-        Ok(value) => {
-            unsafe { present.write(value) };
-            true
+    // SAFETY: the caller vouches for both pointers.
+    let (gx2, console) = unsafe { (shared(gx2), &*console) };
+    let scan = {
+        let state = &gx2.borrow().state;
+        match target {
+            1 => state.tv_scan_buffer.target(),
+            4 => state.drc_scan_buffer.target(),
+            _ => Default::default(),
         }
-        Err(_) => false,
-    }
+    };
+    let bytes = match length {
+        0 => &mut [],
+        // SAFETY: the caller vouches for the output.
+        _ => unsafe { std::slice::from_raw_parts_mut(output, length) },
+    };
+    let result = state::copy_scan_buffer(console, &scan, bytes);
+    // SAFETY: the caller vouches for the output.
+    unsafe { copied.write(result == Ok(true)) };
+    result.is_ok()
 }
 
+/// Makes `symbol` a command that display lists can hold, and returns its
+/// number, which is never zero.
+///
 /// # Safety
-/// `console` must be valid.
+/// `gx2` must come from `nl_gx2_new`; `symbol` must be valid text.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_calc_surface_size_and_alignment(
-    console: *mut NlConsole,
-    address: u32,
-) -> bool {
-    buffers::calc_surface_size_and_alignment(unsafe { &mut *console }, address).is_ok()
+pub unsafe extern "C" fn nl_gx2_register_command(gx2: *const NlGx2, symbol: NlText) -> u32 {
+    // SAFETY: the caller vouches for both.
+    let (gx2, symbol) = unsafe { (shared(gx2), text(symbol)) };
+    gx2.borrow_mut().register_command(symbol)
 }
 
+/// Adds command `command` to the list that `core` is recording, and sets
+/// `recorded` if there is one.
+///
 /// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_calc_depth_buffer_hiz_info(
-    console: *mut NlConsole,
-    depth_buffer: u32,
-    out_size: u32,
-    out_alignment: u32,
-) -> bool {
-    buffers::calc_depth_buffer_hiz_info(
-        unsafe { &mut *console },
-        depth_buffer,
-        out_size,
-        out_alignment,
-    )
-    .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_depth_buffer_regs(
-    console: *mut NlConsole,
-    address: u32,
-) -> bool {
-    buffers::init_depth_buffer_regs(unsafe { &mut *console }, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_color_buffer_regs(
-    console: *mut NlConsole,
-    address: u32,
-) -> bool {
-    buffers::init_color_buffer_regs(unsafe { &mut *console }, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid; `color` holds four float bit patterns.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_clear_color_surface(
-    console: *mut NlConsole,
-    descriptor: u32,
-    color: *const u32,
-) -> bool {
-    buffers::clear_color_surface(unsafe { &mut *console }, descriptor, unsafe {
-        *color.cast()
-    })
-    .is_ok()
-}
-
-/// # Safety
-/// `console` and `scan` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_copy_color_buffer_to_scan(
-    console: *mut NlConsole,
-    descriptor: u32,
-    scan: *const NlScanTarget,
-) -> bool {
-    buffers::copy_color_buffer_to_scan(unsafe { &mut *console }, descriptor, unsafe { &*scan })
-        .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_get_context_state_display_list(
-    console: *mut NlConsole,
-    state: u32,
-    out_display_list: u32,
-    out_size: u32,
-) -> bool {
-    buffers::get_context_state_display_list(
-        unsafe { &mut *console },
-        state,
-        out_display_list,
-        out_size,
-    )
-    .is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_setup_context_state_ex(
-    console: *mut NlConsole,
-    address: u32,
-    flags: u32,
-) -> bool {
-    buffers::setup_context_state_ex(unsafe { &mut *console }, address, flags).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid and `out` writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_parse_init(
-    console: *mut NlConsole,
-    attributes: u32,
-    out: *mut NlGx2InitParams,
-) -> bool {
-    match init::parse_init(unsafe { &mut *console }, attributes) {
-        Ok(params) => {
-            unsafe { out.write(params) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn nl_gx2_display_lists_new() -> *mut DisplayLists {
-    Box::into_raw(Box::default())
-}
-
-/// # Safety
-/// `lists` must come from `nl_gx2_display_lists_new` and not be used again.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_display_lists_free(lists: *mut DisplayLists) {
-    if !lists.is_null() {
-        drop(unsafe { Box::from_raw(lists) });
-    }
-}
-
-/// # Safety
-/// `lists` must be valid and `core` in `0..3`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_display_lists_begin(
-    lists: *mut DisplayLists,
-    core: u32,
-    nested: bool,
-) {
-    unsafe { (*lists).begin(core as usize, nested) };
-}
-
-/// # Safety
-/// `lists` and `console` must be valid, `core` in `0..3`, `gpr` readable for
-/// 8 words, `fpr` readable for 8 words.
+/// `gx2` must come from `nl_gx2_new`, `command` from
+/// `nl_gx2_register_command`, `core` be below 3, and the callbacks of
+/// `console` accept its `context`. `gpr` must hold 32 registers, `fpr` 32
+/// pairs, and `recorded` be writable.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn nl_gx2_display_lists_record(
-    lists: *mut DisplayLists,
-    console: *mut NlConsole,
+pub unsafe extern "C" fn nl_gx2_record(
+    gx2: *const NlGx2,
+    console: *const NlConsole,
     core: u32,
     command: u32,
     gpr: *const u32,
     fpr: *const u64,
-    stack_base: u32,
-    stack_words: u8,
-    payload_kind: NlPayloadKind,
-    payload_bytes: u32,
+    pc: u32,
+    lr: u32,
+    recorded: *mut bool,
 ) -> bool {
-    unsafe {
-        (*lists)
-            .record(
-                &mut *console,
-                core as usize,
-                command,
-                *gpr.cast(),
-                *fpr.cast(),
-                stack_base,
-                stack_words,
-                payload_kind,
-                payload_bytes,
-            )
-            .is_ok()
-    }
+    // SAFETY: the caller vouches for the pointers and the register counts.
+    let (gx2, mut console, gpr, fpr) = unsafe {
+        (
+            shared(gx2),
+            *console,
+            &*gpr.cast::<[u32; 32]>(),
+            &*fpr.cast::<[[u64; 2]; 32]>(),
+        )
+    };
+    let result =
+        gx2.borrow_mut()
+            .record(&mut console, core as usize, command, (gpr, fpr), (pc, lr));
+    // SAFETY: the caller vouches for the output.
+    unsafe { recorded.write(result == Ok(true)) };
+    result.is_ok()
 }
 
+/// Replays the display lists at `address` that cover `size` bytes.
+///
 /// # Safety
-/// `lists` must be valid and `core` in `0..3`.
+/// `gx2` must come from `nl_gx2_new`, the callbacks of `console` must accept
+/// its `context`, and `replay` must accept `context`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_display_lists_end(
-    lists: *mut DisplayLists,
-    core: u32,
-    address: u32,
-    size: u32,
-    pop: bool,
-) -> u32 {
-    unsafe { (*lists).end(core as usize, address, size, pop) }
-}
-
-/// # Safety
-/// `lists` and `console` must be valid, and `dispatch` safe for `context`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_display_lists_call(
-    lists: *mut DisplayLists,
-    console: *mut NlConsole,
+pub unsafe extern "C" fn nl_gx2_call_display_list(
+    gx2: *const NlGx2,
+    console: *const NlConsole,
     address: u32,
     size: u32,
     context: *mut c_void,
-    dispatch: ReplayDispatch,
+    replay: NlGx2Replay,
 ) -> bool {
-    unsafe { (*lists).call(&mut *console, address, size, context, dispatch) }.is_ok()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn nl_gx2_bindings_new() -> *mut StageBindings {
-    Box::into_raw(Box::new(StageBindings::new()))
-}
-
-/// # Safety
-/// `bindings` must be null or returned by `nl_gx2_bindings_new`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_free(bindings: *mut StageBindings) {
-    if !bindings.is_null() {
-        drop(unsafe { Box::from_raw(bindings) });
-    }
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_clear(bindings: *mut StageBindings) {
-    unsafe { (*bindings).clear() };
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_reset_current(bindings: *mut StageBindings) {
-    unsafe { (*bindings).reset_current() };
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_save_context(bindings: *mut StageBindings, context: u32) {
-    unsafe { (*bindings).save_context(context) };
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_load_context(
-    bindings: *mut StageBindings,
-    context: u32,
-) -> bool {
-    unsafe { (*bindings).load_context(context) }
-}
-
-/// # Safety
-/// `bindings` and `console` must be valid, `unit < 32`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_set_texture(
-    bindings: *mut StageBindings,
-    console: *const NlConsole,
-    pixel: bool,
-    unit: u32,
-    descriptor: u32,
-) -> bool {
-    if (unit as usize) >= TEXTURE_UNITS {
-        return false;
-    }
-    unsafe { (*bindings).set_texture(&*console, pixel, unit as usize, descriptor) }.is_ok()
-}
-
-/// # Safety
-/// `bindings` and `console` must be valid, `unit < 18`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_set_sampler(
-    bindings: *mut StageBindings,
-    console: *const NlConsole,
-    pixel: bool,
-    unit: u32,
-    descriptor: u32,
-) -> bool {
-    if (unit as usize) >= SAMPLER_UNITS {
-        return false;
-    }
-    unsafe { (*bindings).set_sampler(&*console, pixel, unit as usize, descriptor) }.is_ok()
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_texture_bytes(
-    bindings: *const StageBindings,
-    pixel: bool,
-) -> *const u8 {
-    unsafe { (*bindings).texture_bytes(pixel) }
-}
-
-/// # Safety
-/// `bindings` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_bindings_sampler_bytes(
-    bindings: *const StageBindings,
-    pixel: bool,
-) -> *const u8 {
-    unsafe { (*bindings).sampler_bytes(pixel) }
-}
-
-/// # Safety
-/// `out` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_default_state(out: *mut NlDefaultState) {
-    unsafe { out.write(state::default_state()) };
-}
-
-/// # Safety
-/// `console` must be valid and `registers` writable for 1024 words.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_set_uniform_registers(
-    console: *mut NlConsole,
-    offset: u32,
-    count: u32,
-    data: u32,
-    registers: *mut u32,
-) -> bool {
-    let regs = unsafe { &mut *registers.cast::<[u32; UNIFORM_REG_COUNT]>() };
-    state::set_uniform_registers(unsafe { &mut *console }, offset, count, data, regs).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_uniform_block(
-    console: *mut NlConsole,
-    index: u32,
-    size: u32,
-    address: u32,
-) -> bool {
-    state::validate_uniform_block(unsafe { &mut *console }, index, size, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_attrib_buffer(
-    console: *mut NlConsole,
-    index: u32,
-    size: u32,
-    address: u32,
-) -> bool {
-    state::validate_attrib_buffer(unsafe { &mut *console }, index, size, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_indexed_draw(
-    console: *mut NlConsole,
-    count: u32,
-    index_type: u32,
-    indices: u32,
-) -> bool {
-    state::validate_indexed_draw(unsafe { &mut *console }, count, index_type, indices).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid; `active` and `aligned_size` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_invalidate(
-    console: *mut NlConsole,
-    mode: u32,
-    buffer: u32,
-    size: u32,
-    active: *mut bool,
-    aligned_size: *mut u32,
-) -> bool {
-    match state::validate_invalidate(unsafe { &mut *console }, mode, buffer, size) {
-        Ok(Some(aligned)) => {
-            unsafe {
-                active.write(true);
-                aligned_size.write(aligned);
-            }
-            true
+    // SAFETY: the caller vouches for both pointers.
+    let (gx2, mut console) = unsafe { (shared(gx2), *console) };
+    let mut run = |command: Replayed| {
+        // SAFETY: the caller vouches for `replay`, which gets eight registers
+        // of each kind.
+        unsafe {
+            replay(
+                context,
+                command.command,
+                command.gpr.as_ptr(),
+                command.fpr.as_ptr(),
+                command.stack_pointer,
+            )
         }
-        Ok(None) => {
-            unsafe { active.write(false) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_calc_color_buffer_aux_info(
-    console: *mut NlConsole,
-    buffer: u32,
-    out_size: u32,
-    out_align: u32,
-) -> bool {
-    state::calc_color_buffer_aux_info(unsafe { &mut *console }, buffer, out_size, out_align).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_set_surface_swizzle(
-    console: *mut NlConsole,
-    surface: u32,
-    swizzle: u32,
-) -> bool {
-    state::set_surface_swizzle(unsafe { &mut *console }, surface, swizzle).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_init_depth_buffer_hiz_enable(
-    console: *mut NlConsole,
-    buffer: u32,
-    enable: bool,
-) -> bool {
-    state::init_depth_buffer_hiz_enable(unsafe { &mut *console }, buffer, enable).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_set_clear_depth_stencil(
-    console: *mut NlConsole,
-    buffer: u32,
-    depth_bits: u32,
-    stencil: u32,
-) -> bool {
-    state::set_clear_depth_stencil(unsafe { &mut *console }, buffer, depth_bits, stencil).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_mark_color_buffer_copied(
-    console: *mut NlConsole,
-    descriptor: u32,
-) -> bool {
-    state::mark_color_buffer_copied(unsafe { &mut *console }, descriptor).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid; `out` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_shader_gprs(
-    console: *const NlConsole,
-    shader: u32,
-    out: *mut u32,
-) -> bool {
-    match state::shader_gprs(unsafe { &*console }, shader) {
-        Ok(value) => {
-            unsafe { out.write(value) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// # Safety
-/// `console` must be valid; `out` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_shader_stack_entries(
-    console: *const NlConsole,
-    shader: u32,
-    out: *mut u32,
-) -> bool {
-    match state::shader_stack_entries(unsafe { &*console }, shader) {
-        Ok(value) => {
-            unsafe { out.write(value) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// # Safety
-/// `console` and `scan` must be valid; `output` must be writable for `len`
-/// bytes and `copied` must be writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_copy_scan_buffer(
-    console: *const NlConsole,
-    scan: *const NlScanTarget,
-    output: *mut u8,
-    len: usize,
-    copied: *mut bool,
-) -> bool {
-    let bytes = if len == 0 {
-        &mut []
-    } else {
-        unsafe { std::slice::from_raw_parts_mut(output, len) }
     };
-    match state::copy_scan_buffer(unsafe { &*console }, unsafe { &*scan }, bytes) {
-        Ok(done) => {
-            unsafe { copied.write(done) };
-            true
-        }
-        Err(_) => false,
-    }
+    let memory: &mut dyn Memory = &mut console;
+    runtime::call_display_list(gx2, memory, address, size, &mut run).is_ok()
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn nl_gx2_gpu_version() -> u32 {
-    state::gpu_version()
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn nl_gx2_calc_gs_ring_buffer_size(ring_item_size: u32) -> u32 {
-    state::calc_gs_ring_buffer_size(ring_item_size)
-}
-
+/// Copies one slice of a surface to another. Both arrays name the surface
+/// structure, the level and the slice.
+///
 /// # Safety
-/// `console` and `out` must be valid.
+/// The callbacks of `console` must accept its `context`; `source` and
+/// `destination` must each hold three words.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_calc_fetch_shader_size_ex(
-    console: *mut NlConsole,
-    attribs: u32,
-    shader_type: u32,
-    out: *mut u32,
+pub unsafe extern "C" fn nl_gx2_copy_surface(
+    console: *const NlConsole,
+    source: *const u32,
+    destination: *const u32,
 ) -> bool {
-    match state::calc_fetch_shader_size_ex(unsafe { &mut *console }, attribs, shader_type) {
-        Ok(size) => {
-            unsafe { out.write(size) };
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_shader_struct(
-    console: *mut NlConsole,
-    kind: u32,
-    address: u32,
-) -> bool {
-    state::validate_shader_struct(unsafe { &mut *console }, kind, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_sampler_binding(
-    console: *mut NlConsole,
-    pixel: bool,
-    id: u32,
-    descriptor: u32,
-) -> bool {
-    state::validate_sampler_binding(unsafe { &mut *console }, pixel, id, descriptor).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_blend_target(
-    console: *mut NlConsole,
-    target: u32,
-) -> bool {
-    state::validate_blend_target(unsafe { &mut *console }, target).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_render_target(
-    console: *mut NlConsole,
-    target: u32,
-    address: u32,
-) -> bool {
-    state::validate_render_target(unsafe { &mut *console }, target, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_depth_buffer(
-    console: *mut NlConsole,
-    address: u32,
-) -> bool {
-    state::validate_depth_buffer(unsafe { &mut *console }, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_scan_target(
-    console: *mut NlConsole,
-    target: u32,
-) -> bool {
-    state::validate_scan_target(unsafe { &mut *console }, target).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_validate_context_state(
-    console: *mut NlConsole,
-    address: u32,
-) -> bool {
-    state::validate_context_state(unsafe { &mut *console }, address).is_ok()
-}
-
-/// # Safety
-/// `console` must be valid.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_gx2_write_scan_size_outputs(
-    console: *mut NlConsole,
-    out_size: u32,
-    out_alignment: u32,
-    size: u32,
-    alignment: u32,
-) -> bool {
-    state::write_scan_size_outputs(
-        unsafe { &mut *console },
-        out_size,
-        out_alignment,
-        size,
-        alignment,
-    )
-    .is_ok()
+    // SAFETY: the caller vouches for the pointers and the lengths.
+    let (mut console, source, destination) = unsafe {
+        (
+            *console,
+            *source.cast::<[u32; 3]>(),
+            *destination.cast::<[u32; 3]>(),
+        )
+    };
+    let slice = |[address, level, slice]: [u32; 3]| SliceOf {
+        address,
+        level,
+        slice,
+    };
+    copy_surface(&mut console, slice(source), slice(destination)).is_ok()
 }

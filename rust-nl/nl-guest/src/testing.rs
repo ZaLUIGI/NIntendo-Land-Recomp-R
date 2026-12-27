@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::{Console, Fault, Guest, Library, Memory, NlAccess};
+use crate::{Console, Fault, Guest, Library, Memory, NlAccess, NlHook};
 
 pub const BASE: u32 = 0x1000_0000;
 
@@ -60,6 +60,10 @@ pub struct Clock {
     pub started_tasks: Vec<(u32, u32)>,
     /// Result returned by the next `take_task_result` call.
     pub task_result: Option<u32>,
+    /// How long the calling thread asked to sleep, each time.
+    pub slept: Vec<u64>,
+    /// The values the runtime's hooks were run with.
+    pub hooked: Vec<u32>,
 }
 
 impl Console for Clock {
@@ -108,6 +112,15 @@ impl Console for Clock {
 
     fn start_task(&mut self, function: u32, argument: u32) -> Result<(), Fault> {
         self.started_tasks.push((function, argument));
+        Ok(())
+    }
+
+    fn sleep(&mut self, ticks: u64) {
+        self.slept.push(ticks);
+    }
+
+    fn run_hook(&mut self, _hook: NlHook, value: u32) -> Result<(), Fault> {
+        self.hooked.push(value);
         Ok(())
     }
 

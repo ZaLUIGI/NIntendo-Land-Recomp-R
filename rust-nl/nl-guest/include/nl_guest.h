@@ -27,6 +27,15 @@ typedef struct NlText {
 } NlText;
 
 /**
+ * A function of the runtime that a library asks it to run, so that whatever it
+ * throws stays on the runtime's side.
+ */
+typedef struct NlHook {
+  void *context;
+  void (*run)(void*, uint32_t);
+} NlHook;
+
+/**
  * The memory and the machine. `context` goes to every callback. Those that
  * return false keep the reason, and the call then returns false too.
  */
@@ -46,6 +55,11 @@ typedef struct NlConsole {
   bool (*queue_callback)(void*, uint32_t, uint32_t, bool);
   bool (*start_task)(void*, uint32_t, uint32_t);
   bool (*take_task_result)(void*, uint32_t*);
+  bool (*scheduled)(void*);
+  void (*sleep)(void*, uint64_t);
+  bool (*pin_core)(void*);
+  bool (*unpin_core)(void*);
+  bool (*run_hook)(void*, struct NlHook, uint32_t);
 } NlConsole;
 
 /**

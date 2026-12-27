@@ -7,9 +7,8 @@ const DEFAULT_COMMAND_BUFFER_SIZE: u32 = 0x0040_0000;
 const MINIMUM_COMMAND_BUFFER_SIZE: u32 = 0x2000;
 const DEFAULT_APP_IO_STACK_SIZE: u32 = 0x1000;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NlGx2InitParams {
+pub struct InitParams {
     pub command_buffer_base: u32,
     pub command_buffer_size: u32,
     pub app_io_stack_base: u32,
@@ -20,11 +19,8 @@ pub struct NlGx2InitParams {
     pub toss_stage: u32,
 }
 
-pub fn parse_init(
-    memory: &mut dyn Memory,
-    attributes: u32,
-) -> Result<NlGx2InitParams, Fault> {
-    let mut params = NlGx2InitParams {
+pub fn parse_init(memory: &mut dyn Memory, attributes: u32) -> Result<InitParams, Fault> {
+    let mut params = InitParams {
         command_buffer_size: DEFAULT_COMMAND_BUFFER_SIZE,
         app_io_stack_size: DEFAULT_APP_IO_STACK_SIZE,
         ..Default::default()
@@ -104,7 +100,10 @@ mod tests {
         let params = parse_init(&mut ram, BASE).unwrap();
         assert_eq!(params.command_buffer_base, pool);
         assert_eq!(params.app_io_stack_base % 64, 0);
-        assert_eq!(params.command_buffer_size + params.app_io_stack_size, 0x3000);
+        assert_eq!(
+            params.command_buffer_size + params.app_io_stack_size,
+            0x3000
+        );
         assert_eq!((params.argc, params.profile_mode), (2, 3));
     }
 

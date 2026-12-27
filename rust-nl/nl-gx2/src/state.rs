@@ -1,7 +1,7 @@
 //! GX2 runtime state defaults, validation, register updates, and small
 //! guest-memory descriptor helpers.
 
-use crate::buffers::NlScanTarget;
+use crate::buffers::ScanTarget;
 use crate::memory::{COLOR_BUFFER_BYTES, DEPTH_BUFFER_BYTES, read_be32, refuse, write_be32};
 use nl_guest::{Fault, Memory, NlAccess};
 
@@ -29,9 +29,8 @@ const DEPTH_HIZ_ENABLE_OFFSET: u32 = 0x98;
 const DEPTH_CLEAR_VALUE_OFFSET: u32 = 0x88;
 const DEPTH_CLEAR_STENCIL_OFFSET: u32 = 0x8C;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlDefaultState {
+pub struct DefaultState {
     pub depth_stencil: [u32; 13],
     pub stencil_mask: [u32; 6],
     pub polygon_control: [u32; 9],
@@ -44,14 +43,14 @@ pub struct NlDefaultState {
     pub primitive_restart_index: u32,
 }
 
-pub const fn default_state() -> NlDefaultState {
+pub const fn default_state() -> DefaultState {
     let mut blend_controls = [[0u32; 8]; 8];
     let mut target = 0usize;
     while target < 8 {
         blend_controls[target] = [target as u32, 4, 5, 0, 1, 4, 5, 0];
         target += 1;
     }
-    NlDefaultState {
+    DefaultState {
         depth_stencil: [1, 1, 1, 0, 0, 7, 2, 2, 2, 7, 2, 2, 2],
         stencil_mask: [0xFF, 0xFF, 1, 0xFF, 0xFF, 1],
         polygon_control: [0, 0, 0, 0, 2, 2, 0, 0, 0],
@@ -152,14 +151,9 @@ pub fn validate_indexed_draw(
             ));
         }
     };
-    let bytes = count.checked_mul(index_size).ok_or_else(|| {
-        refuse(
-            memory,
-            "invalid GX2 index range",
-            indices,
-            NlAccess::Read,
-        )
-    })?;
+    let bytes = count
+        .checked_mul(index_size)
+        .ok_or_else(|| refuse(memory, "invalid GX2 index range", indices, NlAccess::Read))?;
     memory.check(indices, bytes, NlAccess::Read)
 }
 
@@ -392,7 +386,7 @@ pub fn write_scan_size_outputs(
 
 pub fn copy_scan_buffer(
     memory: &dyn Memory,
-    scan: &NlScanTarget,
+    scan: &ScanTarget,
     output: &mut [u8],
 ) -> Result<bool, Fault> {
     if !scan.valid {
@@ -473,7 +467,10 @@ mod tests {
     fn descriptor_helpers_and_scan_copy() {
         let mut ram = Ram(vec![0; 0x200]);
         calc_color_buffer_aux_info(&mut ram, BASE, BASE + 0xB0, BASE + 0xB4).unwrap();
-        assert_eq!(read_be32(&ram, BASE + COLOR_AUX_SIZE_OFFSET).unwrap(), 0x800);
+        assert_eq!(
+            read_be32(&ram, BASE + COLOR_AUX_SIZE_OFFSET).unwrap(),
+            0x800
+        );
         assert_eq!(read_be32(&ram, BASE + 0xB0).unwrap(), 0x800);
         assert_eq!(read_be32(&ram, BASE + 0xB4).unwrap(), 0x800);
 
@@ -485,9 +482,15 @@ mod tests {
         );
 
         init_depth_buffer_hiz_enable(&mut ram, BASE, true).unwrap();
-        assert_ne!(read_be32(&ram, BASE + DEPTH_HIZ_ENABLE_OFFSET).unwrap() & (1 << 25), 0);
+        assert_ne!(
+            read_be32(&ram, BASE + DEPTH_HIZ_ENABLE_OFFSET).unwrap() & (1 << 25),
+            0
+        );
         init_depth_buffer_hiz_enable(&mut ram, BASE, false).unwrap();
-        assert_eq!(read_be32(&ram, BASE + DEPTH_HIZ_ENABLE_OFFSET).unwrap() & (1 << 25), 0);
+        assert_eq!(
+            read_be32(&ram, BASE + DEPTH_HIZ_ENABLE_OFFSET).unwrap() & (1 << 25),
+            0
+        );
 
         set_clear_depth_stencil(&mut ram, BASE, 0x3F80_0000, 0x1234).unwrap();
         assert_eq!(
@@ -503,7 +506,7 @@ mod tests {
         assert_eq!(shader_gprs(&ram, BASE).unwrap(), 0x0A);
         assert_eq!(shader_stack_entries(&ram, BASE).unwrap(), 0x05);
 
-        let scan = NlScanTarget {
+        let scan = ScanTarget {
             valid: true,
             address: BASE + 0x100,
             size: 32,
@@ -516,10 +519,7 @@ mod tests {
             .unwrap();
         let mut out = [0u8; 16];
         assert!(copy_scan_buffer(&ram, &scan, &mut out).unwrap());
-        assert_eq!(
-            out,
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-        );
+        assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     }
 
     #[test]

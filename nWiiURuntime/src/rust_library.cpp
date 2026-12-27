@@ -152,6 +152,42 @@ bool take_task_result(void* context, uint32_t* out) {
     return call.machine->take_task_result(*out);
 }
 
+bool scheduled(void* context) {
+    return static_cast<CallContext*>(context)->machine != nullptr;
+}
+
+void sleep_current(void* context, uint64_t ticks) {
+    auto& call = *static_cast<CallContext*>(context);
+    if (call.machine != nullptr && call.cpu != nullptr) {
+        call.machine->sleep_current(ticks);
+        call.cpu->pc = call.cpu->lr;
+        call.action = HleAction::reschedule;
+    }
+}
+
+bool pin_core(void* context) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine != nullptr) {
+            call.machine->pin_current_core();
+        }
+    });
+}
+
+bool unpin_core(void* context) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine != nullptr) {
+            call.machine->unpin_current_core();
+        }
+    });
+}
+
+bool run_hook(void* context, NlHook hook, uint32_t value) {
+    return static_cast<CallContext*>(context)->attempt(
+        [&] { hook.run(hook.context, value); });
+}
+
 NlConsole console_for(CallContext& call) {
     return {.context = &call,
             .read = read_memory,
@@ -167,7 +203,12 @@ NlConsole console_for(CallContext& call) {
             .wake_waiters = wake_waiters,
             .queue_callback = queue_callback,
             .start_task = start_task,
-            .take_task_result = take_task_result};
+            .take_task_result = take_task_result,
+            .scheduled = scheduled,
+            .sleep = sleep_current,
+            .pin_core = pin_core,
+            .unpin_core = unpin_core,
+            .run_hook = run_hook};
 }
 } // namespace
 

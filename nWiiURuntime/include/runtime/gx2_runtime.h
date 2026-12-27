@@ -1,17 +1,17 @@
 #pragma once
-#include <array>
 #include "runtime/executor.h"
+#include "runtime/rust_library.h"
+
+#include <array>
 #include <cstddef>
-#include <memory>
-#include <unordered_map>
-
-#include <span>
-#include <vector>
-#include <utility>
 #include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
 
-struct DisplayLists;
-struct StageBindings;
+struct NlGx2;
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -197,6 +197,7 @@ enum class Gx2Event {
 
 using Gx2EventCallback = void (*)(void*, Gx2Event, const Gx2State&);
 
+// The calls and the state live in rust-nl/nl-gx2; this class binds them.
 class Gx2Runtime {
 public:
     explicit Gx2Runtime(ExecutionImage& image);
@@ -206,58 +207,40 @@ public:
     Gx2Runtime& operator=(Gx2Runtime&&) = delete;
 
     void register_handlers(CafeRuntime& runtime);
-    void register_register_setters(CafeRuntime& runtime);
     void attach_machine(Machine& machine) { machine_ = &machine; }
     // With `gpu_surfaces` the callback holds colour, depth and scan buffers on
     // the GPU, and their guest memory is left alone.
     void attach_event_callback(void* context, Gx2EventCallback callback,
-                               bool gpu_surfaces = false) {
-        event_context_ = context;
-        event_callback_ = callback;
-        gpu_surfaces_ = gpu_surfaces;
-    }
+                               bool gpu_surfaces = false);
     uint32_t register_display_list_handler(std::string name,
                                            HleHandler handler);
     bool record_display_list_command(uint32_t command,
                                      const CPUContext& cpu);
     bool copy_scan_buffer(uint32_t target, std::span<uint8_t> output) const;
-    const Gx2State& state() const { return state_; }
+    const Gx2State& state() const { return *state_; }
     const uint8_t* texture_snapshot(bool pixel) const;
     const uint8_t* sampler_snapshot(bool pixel) const;
-    std::vector<std::pair<uint32_t, uint32_t>> take_texture_invalidates() {
-        return std::exchange(pending_texture_invalidates_, {});
-    }
+    std::vector<std::pair<uint32_t, uint32_t>> take_texture_invalidates();
 
 private:
-    Gx2DisplayListContext& current_display_list();
-    void copy_color_buffer_to_scan(uint32_t descriptor,
-                                   const Gx2ScanBufferState& scan,
-                                   uint32_t pc);
+    struct DisplayListCommand {
+        std::string name;
+        HleHandler handler;
+    };
+    struct Free {
+        void operator()(NlGx2* gx2) const;
+    };
+
     void call_display_list(uint32_t address, uint32_t size, uint32_t pc);
-    void notify(Gx2Event event) const {
-        if (event_callback_ != nullptr) {
-            event_callback_(event_context_, event, state_);
-        }
-    }
+    static void forward_event(void* self, uint32_t event);
+
+    GuestMemory& memory_;
     Machine* machine_{};
     void* event_context_{};
     Gx2EventCallback event_callback_{};
-    bool gpu_surfaces_{};
-    GuestMemory& memory_;
-    Gx2State state_;
-    std::vector<HleHandler> display_list_handlers_;
-    std::vector<std::string> display_list_handler_names_;
-    struct DisplayListsDeleter {
-        void operator()(DisplayLists* lists) const;
-    };
-    struct StageBindingsDeleter {
-        void operator()(StageBindings* bindings) const;
-    };
-    std::vector<uint8_t> display_list_stack_words_;
-    std::vector<uint32_t> display_list_payload_bytes_;
-    std::unique_ptr<DisplayLists, DisplayListsDeleter> display_lists_store_;
-    std::unique_ptr<StageBindings, StageBindingsDeleter> bindings_;
-    std::unordered_map<uint32_t, Gx2State> context_snapshots_;
-    std::vector<std::pair<uint32_t, uint32_t>> pending_texture_invalidates_;
+    std::unique_ptr<NlGx2, Free> gx2_;
+    const Gx2State* state_;
+    RustLibrary library_;
+    std::vector<DisplayListCommand> display_list_commands_;
 };
 } // namespace nwii::runtime

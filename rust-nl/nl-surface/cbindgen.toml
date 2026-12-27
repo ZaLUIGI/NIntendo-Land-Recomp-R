@@ -2,7 +2,6 @@ language = "C"
 cpp_compat = true
 pragma_once = true
 usize_is_size_t = true
-includes = ["nl_guest.h"]
 header = "/* Written by cbindgen from nl-surface/src; change the Rust and rebuild. */"
 
 [enum]
