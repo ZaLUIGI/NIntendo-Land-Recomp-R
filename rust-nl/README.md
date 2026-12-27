@@ -85,7 +85,8 @@ zlib, the serial and video registers and the GamePad readings are here too.
 `nl-sound` is the sound library. It mixes the voices a title starts into frames
 of 3 ms, lets the title change each one, and keeps them for the host to play.
 
-`nl-coreinit` holds the frame and expanded heaps and the calendar and tick
+`nl-coreinit` holds the frame and expanded heaps, mutexes, events, message
+queues, bulk memory operations, Yaz0 decompression and the calendar and tick
 conversions used by `cafe_coreinit`.
 
 `nl-gx2` holds the GX2 command checks, register decoders, fetch-shader

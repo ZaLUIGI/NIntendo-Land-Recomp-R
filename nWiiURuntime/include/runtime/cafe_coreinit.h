@@ -13,6 +13,7 @@
 #include <vector>
 
 struct Heaps;
+struct Sync;
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -75,30 +76,11 @@ public:
     friend struct CafeCoreinitTestAccess;
 
 private:
-    struct MutexWaiter {
-        uint32_t thread;
-        int32_t priority;
-        uint64_t sequence;
-    };
-
-    struct MutexState {
-        uint32_t owner{};
-        uint32_t recursion{};
-        uint32_t granted{};
-        std::vector<MutexWaiter> waiters;
-    };
-
-    struct MessageQueueState {
-        // ponytail: ring first/used/size live only in the guest-mirrored
-        // OSMessageQueue fields; host state is the waiter bookkeeping.
-        std::vector<MutexWaiter> send_waiters;
-        std::vector<MutexWaiter> recv_waiters;
-    };
-
-    struct EventState {
-        std::vector<MutexWaiter> waiters;
-        std::vector<uint32_t> granted;
-    };
+    void seed_mutex_for_test(uint32_t address, uint32_t owner,
+                             uint32_t recursion);
+    uint32_t mutex_owner_for_test(uint32_t address) const;
+    uint32_t mutex_recursion_for_test(uint32_t address) const;
+    void seed_message_queue_for_test(uint32_t address);
 
     [[noreturn]] void fault(const char* reason, uint32_t address,
                             uint32_t width, uint32_t pc,
@@ -106,35 +88,28 @@ private:
     void validate_range(uint32_t address, uint32_t size, uint32_t pc,
                         MemoryAccess access) const;
     bool& interrupt_state(uint32_t pc);
-    MutexState& mutex(uint32_t address, uint32_t pc);
-    void mirror_mutex(uint32_t address, const MutexState& state, uint32_t pc);
     HleAction lock_mutex(uint32_t address, CPUContext& cpu);
     HleAction unlock_mutex(uint32_t address, CPUContext& cpu);
     HleAction try_lock_mutex(uint32_t address, CPUContext& cpu);
     uint32_t pointer_to_mutex(CPUContext& cpu, GuestMemory& memory) const;
-    MessageQueueState& message_queue(uint32_t address, uint32_t pc);
-    void mirror_thread_queue(uint32_t base, uint32_t head_offset,
-                             const std::vector<MutexWaiter>& waiters,
-                             uint32_t pc);
     HleAction send_message(CPUContext& cpu);
     HleAction receive_message(CPUContext& cpu);
-    EventState& event(uint32_t address, uint32_t pc);
     HleAction wait_event(CPUContext& cpu, bool timed);
     HleAction join_thread(CPUContext& cpu);
     HleAction signal_event(CPUContext& cpu, bool all);
-    static bool waiter_before(const MutexWaiter& left,
-                              const MutexWaiter& right);
 
     struct HeapsDeleter {
         void operator()(Heaps* heaps) const;
+    };
+    struct SyncDeleter {
+        void operator()(Sync* sync) const;
     };
 
     ExecutionImage& image_;
     GuestMemory& memory_;
     Machine* machine_{};
     std::unique_ptr<Heaps, HeapsDeleter> heaps_;
-    std::map<uint32_t, MutexState> mutexes_;
-    std::map<uint32_t, MessageQueueState> message_queues_;
+    std::unique_ptr<Sync, SyncDeleter> sync_;
     std::vector<uint8_t> shared_font_;
     uint32_t dynload_alloc_{};
     uint32_t dynload_free_{};
@@ -142,8 +117,6 @@ private:
     std::array<uint32_t, 15> exception_callbacks_{};
     uint16_t next_thread_id_{2};
     uint64_t ticks_{};
-    std::map<uint32_t, EventState> events_;
-    uint64_t wait_sequence_{};
     bool home_button_menu_enabled_{true};
     bool dim_enabled_{true};
     // ponytail: models the mask only; dispatch pending IRQs when devices emit

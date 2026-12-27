@@ -19,23 +19,21 @@ namespace nwii::runtime {
 struct CafeCoreinitTestAccess {
     static void seed_mutex(CafeCoreinit& coreinit, uint32_t address,
                            uint32_t owner, uint32_t recursion) {
-        coreinit.mutexes_.insert_or_assign(
-            address, CafeCoreinit::MutexState{owner, recursion, 0, {}});
+        coreinit.seed_mutex_for_test(address, owner, recursion);
     }
 
     static uint32_t mutex_owner(const CafeCoreinit& coreinit,
                                 uint32_t address) {
-        return coreinit.mutexes_.at(address).owner;
+        return coreinit.mutex_owner_for_test(address);
     }
 
     static uint32_t mutex_recursion(const CafeCoreinit& coreinit,
                                     uint32_t address) {
-        return coreinit.mutexes_.at(address).recursion;
+        return coreinit.mutex_recursion_for_test(address);
     }
 
     static void seed_message_queue(CafeCoreinit& coreinit, uint32_t address) {
-        coreinit.message_queues_.insert_or_assign(
-            address, CafeCoreinit::MessageQueueState{});
+        coreinit.seed_message_queue_for_test(address);
     }
 
     static uint32_t dynload_alloc(const CafeCoreinit& coreinit) {

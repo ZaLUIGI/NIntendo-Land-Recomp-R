@@ -1,8 +1,11 @@
 //! What the C++ coreinit runtime calls into.
 
 use crate::heaps::{self, Heaps};
+use crate::memory_ops;
+use crate::sync::{NlSyncResult, Sync, WakeCallback};
 use crate::time::{self, NlCalendarTime};
 use nl_guest::NlConsole;
+use std::ffi::c_void;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn nl_coreinit_nanoseconds_to_ticks(nanoseconds: u64) -> u64 {
@@ -193,4 +196,310 @@ pub unsafe extern "C" fn nl_heaps_expanded_total_free(
     out: *mut u32,
 ) -> bool {
     unsafe { write_out((*heaps).expanded_total_free(&mut *console, handle), out) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_sync_new() -> *mut Sync {
+    Box::into_raw(Box::default())
+}
+
+/// # Safety
+/// `sync` must come from `nl_sync_new` and not be used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_free(sync: *mut Sync) {
+    if !sync.is_null() {
+        drop(unsafe { Box::from_raw(sync) });
+    }
+}
+
+/// # Safety
+/// `sync` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_seed_mutex(
+    sync: *mut Sync,
+    address: u32,
+    owner: u32,
+    recursion: u32,
+) {
+    unsafe { (*sync).seed_mutex(address, owner, recursion) };
+}
+
+/// # Safety
+/// `sync` must be valid and hold a mutex at `address`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_mutex_owner(sync: *const Sync, address: u32) -> u32 {
+    unsafe { (*sync).mutex_owner(address) }
+}
+
+/// # Safety
+/// `sync` must be valid and hold a mutex at `address`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_mutex_recursion(sync: *const Sync, address: u32) -> u32 {
+    unsafe { (*sync).mutex_recursion(address) }
+}
+
+/// # Safety
+/// `sync` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_seed_message_queue(sync: *mut Sync, address: u32) {
+    unsafe { (*sync).seed_message_queue(address) };
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_erase_mutex(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+) -> bool {
+    unsafe { (*sync).erase_mutex(&mut *console, address) }.is_ok()
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_init_mutex(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+) -> bool {
+    unsafe { (*sync).init_mutex(&mut *console, address) }.is_ok()
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_lock_mutex(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    current: u32,
+    priority: i32,
+    out: *mut NlSyncResult,
+) -> bool {
+    unsafe { write_out((*sync).lock_mutex(&mut *console, address, current, priority), out) }
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_try_lock_mutex(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    current: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out((*sync).try_lock_mutex(&mut *console, address, current), out) }
+}
+
+/// # Safety
+/// `sync` and `console` must be valid, and `wake` safe for `context`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_unlock_mutex(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    current: u32,
+    context: *mut c_void,
+    wake: WakeCallback,
+) -> bool {
+    unsafe { (*sync).unlock_mutex(&mut *console, address, current, context, wake) }.is_ok()
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_init_event(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    value: bool,
+    mode: u32,
+) -> bool {
+    unsafe { (*sync).init_event(&mut *console, address, value, mode) }.is_ok()
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_reset_event(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+) -> bool {
+    unsafe { (*sync).reset_event(&mut *console, address) }.is_ok()
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nl_sync_wait_event(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    current: u32,
+    priority: i32,
+    timed: bool,
+    timeout_nanoseconds: u64,
+    timed_out: bool,
+    out: *mut NlSyncResult,
+) -> bool {
+    unsafe {
+        write_out(
+            (*sync).wait_event(
+                &mut *console,
+                address,
+                current,
+                priority,
+                timed,
+                timeout_nanoseconds,
+                timed_out,
+            ),
+            out,
+        )
+    }
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_cancel_timed_wait(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    thread: u32,
+    wait_object: u32,
+) -> bool {
+    unsafe { (*sync).cancel_timed_wait(&mut *console, thread, wait_object) }.is_ok()
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_signal_event(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    address: u32,
+    all: bool,
+    context: *mut c_void,
+    wake: WakeCallback,
+    out: *mut NlSyncResult,
+) -> bool {
+    unsafe { write_out((*sync).signal_event(&mut *console, address, all, context, wake), out) }
+}
+
+/// # Safety
+/// `sync` and `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sync_init_message_queue(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    queue: u32,
+    messages: u32,
+    size: u32,
+) -> bool {
+    unsafe { (*sync).init_message_queue(&mut *console, queue, messages, size) }.is_ok()
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nl_sync_send_message(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    queue: u32,
+    message: u32,
+    flags: u32,
+    current: u32,
+    priority: i32,
+    context: *mut c_void,
+    wake: WakeCallback,
+    out: *mut NlSyncResult,
+) -> bool {
+    unsafe {
+        write_out(
+            (*sync).send_message(
+                &mut *console,
+                queue,
+                message,
+                flags,
+                current,
+                priority,
+                context,
+                wake,
+            ),
+            out,
+        )
+    }
+}
+
+/// # Safety
+/// `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn nl_sync_receive_message(
+    sync: *mut Sync,
+    console: *mut NlConsole,
+    queue: u32,
+    message: u32,
+    flags: u32,
+    current: u32,
+    priority: i32,
+    context: *mut c_void,
+    wake: WakeCallback,
+    out: *mut NlSyncResult,
+) -> bool {
+    unsafe {
+        write_out(
+            (*sync).receive_message(
+                &mut *console,
+                queue,
+                message,
+                flags,
+                current,
+                priority,
+                context,
+                wake,
+            ),
+            out,
+        )
+    }
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_memmove(
+    console: *mut NlConsole,
+    destination: u32,
+    source: u32,
+    count: u32,
+) -> bool {
+    memory_ops::memmove(unsafe { &mut *console }, destination, source, count).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_memset(
+    console: *mut NlConsole,
+    destination: u32,
+    value: u8,
+    count: u32,
+) -> bool {
+    memory_ops::memset(unsafe { &mut *console }, destination, value, count).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_yaz0_decompress(
+    console: *mut NlConsole,
+    destination: u32,
+    source: u32,
+) -> bool {
+    memory_ops::yaz0_decompress(unsafe { &mut *console }, destination, source).is_ok()
 }

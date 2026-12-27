@@ -5,5 +5,9 @@ usize_is_size_t = true
 includes = ["nl_guest.h"]
 header = "/* Written by cbindgen from nl-coreinit/src; change the Rust and rebuild. */"
 
+[enum]
+prefix_with_name = true
+rename_variants = "ScreamingSnakeCase"
+
 [export]
 item_types = ["enums", "structs", "typedefs", "functions"]

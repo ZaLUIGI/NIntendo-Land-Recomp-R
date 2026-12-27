@@ -45,16 +45,65 @@ void with_coreinit(GuestMemory& memory, uint32_t pc, Function function) {
         },
         pc);
 }
+void wake_thread_callback(void* context, uint32_t thread) {
+    static_cast<Machine*>(context)->wake_thread(thread);
+}
+
+HleAction apply_sync(const NlSyncResult& result, CPUContext& cpu,
+                     Machine& machine) {
+    switch (result.outcome) {
+    case NL_SYNC_OUTCOME_RETURN:
+        if (result.write_r3) {
+            cpu.gpr[3] = result.return_value;
+        }
+        return HleAction::return_to_lr;
+    case NL_SYNC_OUTCOME_BLOCK:
+        machine.block_current(result.wait_object);
+        return HleAction::reschedule;
+    case NL_SYNC_OUTCOME_BLOCK_TIMED:
+        machine.block_current_until(result.wait_object, result.timeout_ticks);
+        return HleAction::reschedule;
+    case NL_SYNC_OUTCOME_RESCHEDULE:
+        if (result.write_r3) {
+            cpu.gpr[3] = result.return_value;
+        }
+        cpu.pc = cpu.lr;
+        return HleAction::reschedule;
+    }
+    return HleAction::return_to_lr;
+}
 } // namespace
 
 void CafeCoreinit::HeapsDeleter::operator()(Heaps* heaps) const {
     nl_heaps_free(heaps);
 }
 
+void CafeCoreinit::SyncDeleter::operator()(Sync* sync) const {
+    nl_sync_free(sync);
+}
+
+void CafeCoreinit::seed_mutex_for_test(uint32_t address, uint32_t owner,
+                                       uint32_t recursion) {
+    nl_sync_seed_mutex(sync_.get(), address, owner, recursion);
+}
+
+uint32_t CafeCoreinit::mutex_owner_for_test(uint32_t address) const {
+    return nl_sync_mutex_owner(sync_.get(), address);
+}
+
+uint32_t CafeCoreinit::mutex_recursion_for_test(uint32_t address) const {
+    return nl_sync_mutex_recursion(sync_.get(), address);
+}
+
+void CafeCoreinit::seed_message_queue_for_test(uint32_t address) {
+    nl_sync_seed_message_queue(sync_.get(), address);
+}
+
 CafeCoreinit::CafeCoreinit(
     ExecutionImage& image,
     std::optional<std::filesystem::path> shared_font)
-    : image_(image), memory_(image.memory), heaps_(nl_heaps_new()) {
+    : image_(image), memory_(image.memory), heaps_(nl_heaps_new()),
+      sync_(nl_sync_new()) {
     constexpr std::array ranges{
         std::pair{abi::kCafeSystemStart, abi::kCafeSystemEnd},
         std::pair{abi::kMem2Heap, abi::kMem2End},
@@ -261,161 +310,64 @@ void CafeCoreinit::init_mutex(uint32_t address, uint32_t pc) {
         fault("invalid mutex alignment", address, abi::kOsMutexSize, pc);
     }
     validate_range(address, abi::kOsMutexSize, pc, MemoryAccess::write);
-    for (uint32_t offset = 0; offset < abi::kOsMutexSize; ++offset) {
-        memory_.write8(address + offset, 0, pc);
-    }
-    abi::write_u32(memory_, address, abi::kMutexTagOffset, abi::kOsMutexTag,
-                   pc);
-    mutexes_.insert_or_assign(address, MutexState{});
-}
-
-CafeCoreinit::MutexState& CafeCoreinit::mutex(uint32_t address, uint32_t pc) {
-    if ((address & 3) != 0) {
-        fault("invalid mutex alignment", address, abi::kOsMutexSize, pc);
-    }
-    validate_range(address, abi::kOsMutexSize, pc, MemoryAccess::read);
-    const auto found = mutexes_.find(address);
-    if (found == mutexes_.end() ||
-        abi::read_u32(memory_, address, abi::kMutexTagOffset, pc) !=
-            abi::kOsMutexTag) {
-        fault("invalid mutex", address, abi::kOsMutexSize, pc);
-    }
-    return found->second;
-}
-
-bool CafeCoreinit::waiter_before(const MutexWaiter& left,
-                                 const MutexWaiter& right) {
-    return left.priority < right.priority ||
-           (left.priority == right.priority &&
-            left.sequence < right.sequence);
-}
-
-void CafeCoreinit::mirror_thread_queue(
-    uint32_t base, uint32_t head_offset,
-    const std::vector<MutexWaiter>& waiters, uint32_t pc) {
-    uint32_t head = 0;
-    uint32_t tail = 0;
-    if (!waiters.empty()) {
-        head = std::min_element(waiters.begin(), waiters.end(),
-                                waiter_before)
-                   ->thread;
-        tail = std::max_element(waiters.begin(), waiters.end(),
-                                waiter_before)
-                   ->thread;
-    }
-    abi::write_u32(memory_, base, head_offset, head, pc);
-    abi::write_u32(memory_, base, head_offset + 4, tail, pc);
-}
-
-void CafeCoreinit::mirror_mutex(uint32_t address, const MutexState& state,
-                                uint32_t pc) {
-    mirror_thread_queue(address, abi::kMutexQueueHeadOffset, state.waiters,
-                        pc);
-    abi::write_u32(memory_, address, abi::kMutexOwnerOffset, state.owner, pc);
-    abi::write_u32(memory_, address, abi::kMutexRecursionOffset,
-                   state.recursion, pc);
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_sync_init_mutex(sync_.get(), console, address);
+    });
 }
 
 HleAction CafeCoreinit::lock_mutex(uint32_t address, CPUContext& cpu) {
-    auto& state = mutex(address, cpu.pc);
+    if ((address & 3) != 0) {
+        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
+    }
+    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
     if (machine_ == nullptr) {
         fault("mutex requires Cafe scheduler", address, abi::kOsMutexSize,
               cpu.pc);
     }
-    const uint32_t current = machine_->current_thread_address();
-    if (state.owner == 0) {
-        state.owner = current;
-        state.recursion = 1;
-        state.granted = 0;
-        mirror_mutex(address, state, cpu.pc);
-        return HleAction::return_to_lr;
-    }
-    if (state.owner == current) {
-        if (state.granted == current) {
-            state.granted = 0;
-        } else {
-            if (state.recursion == std::numeric_limits<uint32_t>::max()) {
-                fault("mutex recursion overflow", address,
-                      abi::kOsMutexSize, cpu.pc);
-            }
-            ++state.recursion;
-        }
-        mirror_mutex(address, state, cpu.pc);
-        return HleAction::return_to_lr;
-    }
-
-    const auto waiting = std::find_if(
-        state.waiters.begin(), state.waiters.end(),
-        [current](const MutexWaiter& waiter) {
-            return waiter.thread == current;
-        });
-    if (waiting == state.waiters.end()) {
-        state.waiters.push_back(
-            {current, machine_->current_thread_priority(),
-             wait_sequence_++});
-    }
-    mirror_mutex(address, state, cpu.pc);
-    machine_->block_current(address);
-    return HleAction::reschedule;
+    NlSyncResult result{};
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_lock_mutex(sync_.get(), console, address,
+                                  machine_->current_thread_address(),
+                                  machine_->current_thread_priority(),
+                                  &result);
+    });
+    return apply_sync(result, cpu, *machine_);
 }
 
 HleAction CafeCoreinit::try_lock_mutex(uint32_t address, CPUContext& cpu) {
-    auto& state = mutex(address, cpu.pc);
+    if ((address & 3) != 0) {
+        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
+    }
+    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
     if (machine_ == nullptr) {
         fault("mutex requires Cafe scheduler", address, abi::kOsMutexSize,
               cpu.pc);
     }
-    const uint32_t current = machine_->current_thread_address();
-    if (state.owner != 0 && state.owner != current) {
-        cpu.gpr[3] = 0;
-        return HleAction::return_to_lr;
-    }
-    if (state.owner == current &&
-        state.recursion == std::numeric_limits<uint32_t>::max()) {
-        fault("mutex recursion overflow", address, abi::kOsMutexSize, cpu.pc);
-    }
     validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::write);
-    if (state.owner == 0) {
-        state.owner = current;
-        state.recursion = 1;
-        state.granted = 0;
-    } else {
-        ++state.recursion;
-    }
-    mirror_mutex(address, state, cpu.pc);
-    cpu.gpr[3] = 1;
+    uint32_t locked = 0;
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_try_lock_mutex(sync_.get(), console, address,
+                                      machine_->current_thread_address(),
+                                      &locked);
+    });
+    cpu.gpr[3] = locked;
     return HleAction::return_to_lr;
 }
 
 HleAction CafeCoreinit::unlock_mutex(uint32_t address, CPUContext& cpu) {
-    auto& state = mutex(address, cpu.pc);
-    if (machine_ == nullptr ||
-        state.owner != machine_->current_thread_address()) {
+    if ((address & 3) != 0) {
+        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
+    }
+    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
+    if (machine_ == nullptr) {
         fault("mutex unlock by non-owner", address, abi::kOsMutexSize,
               cpu.pc);
     }
-    if (state.recursion > 1) {
-        --state.recursion;
-        mirror_mutex(address, state, cpu.pc);
-        return HleAction::return_to_lr;
-    }
-    if (state.waiters.empty()) {
-        state.owner = 0;
-        state.recursion = 0;
-        state.granted = 0;
-        mirror_mutex(address, state, cpu.pc);
-        return HleAction::return_to_lr;
-    }
-
-    const auto next = std::min_element(state.waiters.begin(),
-                                       state.waiters.end(), waiter_before);
-    const uint32_t woken = next->thread;
-    state.waiters.erase(next);
-    state.owner = woken;
-    state.recursion = 1;
-    state.granted = woken;
-    mirror_mutex(address, state, cpu.pc);
-    machine_->wake_thread(woken);
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_unlock_mutex(sync_.get(), console, address,
+                                    machine_->current_thread_address(),
+                                    machine_, wake_thread_callback);
+    });
     return HleAction::return_to_lr;
 }
 
@@ -429,100 +381,31 @@ uint32_t CafeCoreinit::pointer_to_mutex(CPUContext& cpu,
     return memory.read32(pointer, cpu.pc);
 }
 
-CafeCoreinit::MessageQueueState& CafeCoreinit::message_queue(uint32_t address,
-                                                             uint32_t pc) {
-    validate_range(address, abi::kOsMessageQueueSize, pc, MemoryAccess::read);
-    const auto found = message_queues_.find(address);
-    if (found == message_queues_.end() ||
-        abi::read_u32(memory_, address, abi::kMessageQueueTagOffset, pc) !=
-            abi::kOsMessageQueueTag) {
-        fault("invalid message queue", address, abi::kOsMessageQueueSize, pc);
-    }
-    return found->second;
-}
-
-CafeCoreinit::EventState& CafeCoreinit::event(uint32_t address, uint32_t pc) {
-    validate_range(address, abi::kOsEventSize, pc, MemoryAccess::read);
-    const auto found = events_.find(address);
-    if (found == events_.end() ||
-        abi::read_u32(memory_, address, 0, pc) != abi::kOsEventTag) {
-        fault("invalid event", address, abi::kOsEventSize, pc);
-    }
-    return found->second;
-}
-
 HleAction CafeCoreinit::wait_event(CPUContext& cpu, bool timed) {
-    const uint32_t address = cpu.gpr[3];
-    auto& state = event(address, cpu.pc);
+    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::read);
     if (machine_ == nullptr) {
-        fault("event requires Cafe scheduler", address, abi::kOsEventSize,
+        fault("event requires Cafe scheduler", cpu.gpr[3], abi::kOsEventSize,
               cpu.pc);
     }
-    validate_range(address, abi::kOsEventSize, cpu.pc, MemoryAccess::write);
-    const uint32_t mode =
-        abi::read_u32(memory_, address, abi::kEventModeOffset, cpu.pc);
-    if (mode > 1) {
-        fault("invalid event mode", address, abi::kOsEventSize, cpu.pc);
-    }
+    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::write);
+    const uint32_t current = machine_->current_thread_address();
     const uint64_t timeout_nanoseconds =
         uint64_t{cpu.gpr[5]} << 32 | cpu.gpr[6];
-    const auto finish = [&cpu, timed](bool signalled) {
-        if (timed) {
-            cpu.gpr[3] = signalled;
-        }
-        return HleAction::return_to_lr;
-    };
-    const uint32_t current = machine_->current_thread_address();
-    if (timed && machine_->take_wait_timeout(current)) {
-        return finish(false);
-    }
-    const auto granted =
-        std::find(state.granted.begin(), state.granted.end(), current);
-    if (granted != state.granted.end()) {
-        state.granted.erase(granted);
-        return finish(true);
-    }
-    if (abi::read_u32(memory_, address, abi::kEventValueOffset, cpu.pc) != 0) {
-        if (mode == 1) {
-            abi::write_u32(memory_, address, abi::kEventValueOffset, 0,
-                           cpu.pc);
-        }
-        return finish(true);
-    }
-    if (timed && timeout_nanoseconds == 0) {
-        return finish(false);
-    }
-    if (std::none_of(
-            state.waiters.begin(), state.waiters.end(),
-            [current](const MutexWaiter& waiter) {
-                return waiter.thread == current;
-            })) {
-        state.waiters.push_back(
-            {current, machine_->current_thread_priority(), wait_sequence_++});
-        mirror_thread_queue(address, abi::kEventQueueOffset, state.waiters,
-                            cpu.pc);
-    }
-    if (timed) {
-        machine_->block_current_until(
-            address, nl_coreinit_nanoseconds_to_ticks(timeout_nanoseconds));
-    } else {
-        machine_->block_current(address);
-    }
-    return HleAction::reschedule;
+    const bool timed_out = timed && machine_->take_wait_timeout(current);
+    NlSyncResult result{};
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_wait_event(sync_.get(), console, cpu.gpr[3], current,
+                                  machine_->current_thread_priority(), timed,
+                                  timeout_nanoseconds, timed_out, &result);
+    });
+    return apply_sync(result, cpu, *machine_);
 }
 
 void CafeCoreinit::cancel_timed_wait(uint32_t thread, uint32_t wait_object) {
-    const auto found = events_.find(wait_object);
-    if (found == events_.end()) {
-        return;
-    }
-    auto& waiters = found->second.waiters;
-    waiters.erase(std::remove_if(waiters.begin(), waiters.end(),
-                                 [thread](const MutexWaiter& waiter) {
-                                     return waiter.thread == thread;
-                                 }),
-                  waiters.end());
-    mirror_thread_queue(wait_object, abi::kEventQueueOffset, waiters, 0);
+    with_coreinit(memory_, 0, [&](NlConsole* console) {
+        return nl_sync_cancel_timed_wait(sync_.get(), console, thread,
+                                         wait_object);
+    });
 }
 
 HleAction CafeCoreinit::join_thread(CPUContext& cpu) {
@@ -552,229 +435,58 @@ HleAction CafeCoreinit::join_thread(CPUContext& cpu) {
 }
 
 HleAction CafeCoreinit::signal_event(CPUContext& cpu, bool all) {
-    const uint32_t address = cpu.gpr[3];
-    auto& state = event(address, cpu.pc);
+    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::read);
     if (machine_ == nullptr) {
-        fault("event requires Cafe scheduler", address, abi::kOsEventSize,
+        fault("event requires Cafe scheduler", cpu.gpr[3], abi::kOsEventSize,
               cpu.pc);
     }
-    validate_range(address, abi::kOsEventSize, cpu.pc, MemoryAccess::write);
-    const uint32_t mode =
-        abi::read_u32(memory_, address, abi::kEventModeOffset, cpu.pc);
-    if (mode > 1) {
-        fault("invalid event mode", address, abi::kOsEventSize, cpu.pc);
-    }
-    if (abi::read_u32(memory_, address, abi::kEventValueOffset, cpu.pc) != 0) {
-        return HleAction::return_to_lr;
-    }
-    if (state.waiters.empty()) {
-        abi::write_u32(memory_, address, abi::kEventValueOffset, 1, cpu.pc);
-        return HleAction::return_to_lr;
-    }
-
-    if (mode == 1 && !all) {
-        const auto next = std::min_element(state.waiters.begin(),
-                                           state.waiters.end(), waiter_before);
-        const uint32_t thread = next->thread;
-        state.waiters.erase(next);
-        state.granted.push_back(thread);
-        mirror_thread_queue(address, abi::kEventQueueOffset, state.waiters,
-                            cpu.pc);
-        machine_->wake_thread(thread);
-    } else {
-        if (mode == 0) {
-            abi::write_u32(memory_, address, abi::kEventValueOffset, 1,
-                           cpu.pc);
-        }
-        for (const auto& waiter : state.waiters) {
-            if (mode == 1) {
-                state.granted.push_back(waiter.thread);
-            }
-            machine_->wake_thread(waiter.thread);
-        }
-        state.waiters.clear();
-        mirror_thread_queue(address, abi::kEventQueueOffset, state.waiters,
-                            cpu.pc);
-    }
-    cpu.pc = cpu.lr;
-    return HleAction::reschedule;
+    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::write);
+    NlSyncResult result{};
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_signal_event(sync_.get(), console, cpu.gpr[3], all,
+                                    machine_, wake_thread_callback, &result);
+    });
+    return apply_sync(result, cpu, *machine_);
 }
 
-
 HleAction CafeCoreinit::send_message(CPUContext& cpu) {
-    const uint32_t queue = cpu.gpr[3];
-    const uint32_t message = cpu.gpr[4];
-    const uint32_t flags = cpu.gpr[5];
-    auto& state = message_queue(queue, cpu.pc);
+    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
+                   MemoryAccess::read);
     if (machine_ == nullptr) {
-        fault("message queue requires Cafe scheduler", queue,
+        fault("message queue requires Cafe scheduler", cpu.gpr[3],
               abi::kOsMessageQueueSize, cpu.pc);
     }
-    validate_range(queue, abi::kOsMessageQueueSize, cpu.pc,
+    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
                    MemoryAccess::write);
-    const uint32_t messages = abi::read_u32(
-        memory_, queue, abi::kMessageQueueMessagesOffset, cpu.pc);
-    const uint32_t size =
-        abi::read_u32(memory_, queue, abi::kMessageQueueSizeOffset, cpu.pc);
-    const uint32_t first =
-        abi::read_u32(memory_, queue, abi::kMessageQueueFirstOffset, cpu.pc);
-    const uint32_t used =
-        abi::read_u32(memory_, queue, abi::kMessageQueueUsedOffset, cpu.pc);
-    if (used > size || (size != 0 && first >= size)) {
-        fault("corrupt message queue ring", queue, abi::kOsMessageQueueSize,
-              cpu.pc);
-    }
-    const uint64_t buffer_bytes = uint64_t{size} * abi::kOsMessageSize;
-    if (buffer_bytes > std::numeric_limits<uint32_t>::max()) {
-        fault("message buffer overflow", messages, abi::kOsMessageSize,
-              cpu.pc, MemoryAccess::write);
-    }
-    memory_.validate_range(messages, static_cast<uint32_t>(buffer_bytes),
-                           cpu.pc, MemoryAccess::write);
-    memory_.validate_range(message, abi::kOsMessageSize, cpu.pc,
-                           MemoryAccess::read);
-
-    const uint32_t current = machine_->current_thread_address();
-    const auto self = std::find_if(
-        state.send_waiters.begin(), state.send_waiters.end(),
-        [current](const MutexWaiter& waiter) {
-            return waiter.thread == current;
-        });
-    if (used == size) {
-        if ((flags & abi::kMessageFlagBlocking) == 0) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        }
-        if (self == state.send_waiters.end()) {
-            state.send_waiters.push_back(
-                {current, machine_->current_thread_priority(),
-                 wait_sequence_++});
-            mirror_thread_queue(queue, abi::kMessageQueueSendQueueOffset,
-                                state.send_waiters, cpu.pc);
-        }
-        machine_->block_current(queue);
-        return HleAction::reschedule;
-    }
-    if (self != state.send_waiters.end()) {
-        state.send_waiters.erase(self);
-        mirror_thread_queue(queue, abi::kMessageQueueSendQueueOffset,
-                            state.send_waiters, cpu.pc);
-    }
-
-    uint32_t slot;
-    if ((flags & abi::kMessageFlagHighPriority) != 0) {
-        slot = first == 0 ? size - 1 : first - 1;
-        abi::write_u32(memory_, queue, abi::kMessageQueueFirstOffset, slot,
-                       cpu.pc);
-    } else {
-        slot = (first + used) % size;
-    }
-    const uint32_t destination = messages + slot * abi::kOsMessageSize;
-    for (uint32_t offset = 0; offset < abi::kOsMessageSize; ++offset) {
-        memory_.write8(destination + offset,
-                       memory_.read8(message + offset, cpu.pc), cpu.pc);
-    }
-    abi::write_u32(memory_, queue, abi::kMessageQueueUsedOffset, used + 1,
-                   cpu.pc);
-    cpu.gpr[3] = 1;
-    if (!state.recv_waiters.empty()) {
-        const auto woken = std::min_element(state.recv_waiters.begin(),
-                                            state.recv_waiters.end(),
-                                            waiter_before);
-        const uint32_t thread = woken->thread;
-        state.recv_waiters.erase(woken);
-        mirror_thread_queue(queue, abi::kMessageQueueRecvQueueOffset,
-                            state.recv_waiters, cpu.pc);
-        machine_->wake_thread(thread);
-        cpu.pc = cpu.lr;
-        return HleAction::reschedule;
-    }
-    return HleAction::return_to_lr;
+    NlSyncResult result{};
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_send_message(sync_.get(), console, cpu.gpr[3],
+                                    cpu.gpr[4], cpu.gpr[5],
+                                    machine_->current_thread_address(),
+                                    machine_->current_thread_priority(),
+                                    machine_, wake_thread_callback, &result);
+    });
+    return apply_sync(result, cpu, *machine_);
 }
 
 HleAction CafeCoreinit::receive_message(CPUContext& cpu) {
-    const uint32_t queue = cpu.gpr[3];
-    const uint32_t message = cpu.gpr[4];
-    const uint32_t flags = cpu.gpr[5];
-    auto& state = message_queue(queue, cpu.pc);
+    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
+                   MemoryAccess::read);
     if (machine_ == nullptr) {
-        fault("message queue requires Cafe scheduler", queue,
+        fault("message queue requires Cafe scheduler", cpu.gpr[3],
               abi::kOsMessageQueueSize, cpu.pc);
     }
-    validate_range(queue, abi::kOsMessageQueueSize, cpu.pc,
+    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
                    MemoryAccess::write);
-    const uint32_t messages = abi::read_u32(
-        memory_, queue, abi::kMessageQueueMessagesOffset, cpu.pc);
-    const uint32_t size =
-        abi::read_u32(memory_, queue, abi::kMessageQueueSizeOffset, cpu.pc);
-    const uint32_t first =
-        abi::read_u32(memory_, queue, abi::kMessageQueueFirstOffset, cpu.pc);
-    const uint32_t used =
-        abi::read_u32(memory_, queue, abi::kMessageQueueUsedOffset, cpu.pc);
-    if (used > size || (size != 0 && first >= size)) {
-        fault("corrupt message queue ring", queue, abi::kOsMessageQueueSize,
-              cpu.pc);
-    }
-    const uint64_t buffer_bytes = uint64_t{size} * abi::kOsMessageSize;
-    if (buffer_bytes > std::numeric_limits<uint32_t>::max()) {
-        fault("message buffer overflow", messages, abi::kOsMessageSize,
-              cpu.pc);
-    }
-    memory_.validate_range(messages, static_cast<uint32_t>(buffer_bytes),
-                           cpu.pc, MemoryAccess::read);
-    memory_.validate_range(message, abi::kOsMessageSize, cpu.pc,
-                           MemoryAccess::write);
-
-    const uint32_t current = machine_->current_thread_address();
-    const auto self = std::find_if(
-        state.recv_waiters.begin(), state.recv_waiters.end(),
-        [current](const MutexWaiter& waiter) {
-            return waiter.thread == current;
-        });
-    if (used == 0) {
-        if ((flags & abi::kMessageFlagBlocking) == 0) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        }
-        if (self == state.recv_waiters.end()) {
-            state.recv_waiters.push_back(
-                {current, machine_->current_thread_priority(),
-                 wait_sequence_++});
-            mirror_thread_queue(queue, abi::kMessageQueueRecvQueueOffset,
-                                state.recv_waiters, cpu.pc);
-        }
-        machine_->block_current(queue);
-        return HleAction::reschedule;
-    }
-    if (self != state.recv_waiters.end()) {
-        state.recv_waiters.erase(self);
-        mirror_thread_queue(queue, abi::kMessageQueueRecvQueueOffset,
-                            state.recv_waiters, cpu.pc);
-    }
-
-    const uint32_t source = messages + first * abi::kOsMessageSize;
-    for (uint32_t offset = 0; offset < abi::kOsMessageSize; ++offset) {
-        memory_.write8(message + offset,
-                       memory_.read8(source + offset, cpu.pc), cpu.pc);
-    }
-    abi::write_u32(memory_, queue, abi::kMessageQueueFirstOffset,
-                   (first + 1) % size, cpu.pc);
-    abi::write_u32(memory_, queue, abi::kMessageQueueUsedOffset, used - 1,
-                   cpu.pc);
-    cpu.gpr[3] = 1;
-    if (!state.send_waiters.empty()) {
-        const auto woken = std::min_element(state.send_waiters.begin(),
-                                            state.send_waiters.end(),
-                                            waiter_before);
-        const uint32_t thread = woken->thread;
-        state.send_waiters.erase(woken);
-        mirror_thread_queue(queue, abi::kMessageQueueSendQueueOffset,
-                            state.send_waiters, cpu.pc);
-        machine_->wake_thread(thread);
-        cpu.pc = cpu.lr;
-        return HleAction::reschedule;
-    }
-    return HleAction::return_to_lr;
+    NlSyncResult result{};
+    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+        return nl_sync_receive_message(
+            sync_.get(), console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5],
+            machine_->current_thread_address(),
+            machine_->current_thread_priority(), machine_,
+            wake_thread_callback, &result);
+    });
+    return apply_sync(result, cpu, *machine_);
 }
 
 void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
@@ -791,51 +503,10 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "runtime", "Yaz0Decompress",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint32_t source = cpu.gpr[4];
-            if (memory.read32(source, cpu.pc) != 0x59617A30) {
-                throw GuestFault("invalid Yaz0 header", source, 4, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint32_t output_size = memory.read32(source + 4, cpu.pc);
-            memory.validate_range(destination, output_size, cpu.pc,
-                                  MemoryAccess::write);
-            uint32_t input = source + 16;
-            uint32_t output = destination;
-            uint32_t code = 0;
-            uint32_t bits = 0;
-            while (output - destination < output_size) {
-                if (bits == 0) {
-                    code = memory.read8(input++, cpu.pc);
-                    bits = 8;
-                }
-                if ((code & 0x80) != 0) {
-                    memory.write8(output++, memory.read8(input++, cpu.pc),
-                                  cpu.pc);
-                } else {
-                    const uint32_t first = memory.read8(input++, cpu.pc);
-                    const uint32_t second = memory.read8(input++, cpu.pc);
-                    uint32_t count = first >> 4;
-                    count = count == 0
-                                ? memory.read8(input++, cpu.pc) + 0x12
-                                : count + 2;
-                    const uint32_t distance =
-                        ((first & 0xF) << 8) | second;
-                    if (distance >= output - destination) {
-                        throw GuestFault("invalid Yaz0 back-reference", input,
-                                         1, cpu.pc, MemoryAccess::read);
-                    }
-                    uint32_t copy = output - distance - 1;
-                    while (count-- != 0 &&
-                           output - destination < output_size) {
-                        memory.write8(output++, memory.read8(copy++, cpu.pc),
-                                      cpu.pc);
-                    }
-                }
-                code <<= 1;
-                --bits;
-            }
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_yaz0_decompress(console, cpu.gpr[3],
+                                                   cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -938,39 +609,20 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSBlockMove",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint32_t source = cpu.gpr[4];
-            const uint32_t count = cpu.gpr[5];
-            memory.validate_range(source, count, cpu.pc, MemoryAccess::read);
-            memory.validate_range(destination, count, cpu.pc,
-                                  MemoryAccess::write);
-            if (destination > source && destination - source < count) {
-                for (uint32_t remaining = count; remaining != 0; --remaining) {
-                    memory.write8(
-                        destination + remaining - 1,
-                        memory.read8(source + remaining - 1, cpu.pc), cpu.pc);
-                }
-            } else {
-                for (uint32_t index = 0; index < count; ++index) {
-                    memory.write8(destination + index,
-                                  memory.read8(source + index, cpu.pc), cpu.pc);
-                }
-            }
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
+                                           cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSBlockSet",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint8_t value = static_cast<uint8_t>(cpu.gpr[4]);
-            const uint32_t count = cpu.gpr[5];
-            memory.validate_range(destination, count, cpu.pc,
-                                  MemoryAccess::write);
-            for (uint32_t index = 0; index < count; ++index) {
-                memory.write8(destination + index, value, cpu.pc);
-            }
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memset(console, cpu.gpr[3],
+                                          static_cast<uint8_t>(cpu.gpr[4]),
+                                          cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -979,11 +631,9 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "DCZeroRange",
         [](CPUContext& cpu, GuestMemory& memory) {
-            memory.validate_range(cpu.gpr[3], cpu.gpr[4], cpu.pc,
-                                  MemoryAccess::write);
-            for (uint32_t index = 0; index < cpu.gpr[4]; ++index) {
-                memory.write8(cpu.gpr[3] + index, 0, cpu.pc);
-            }
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memset(console, cpu.gpr[3], 0, cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     const auto flush_range = [](CPUContext& cpu, GuestMemory& memory) {
@@ -1601,29 +1251,22 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSInitEvent",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t event = cpu.gpr[3];
-            validate_range(event, abi::kOsEventSize, cpu.pc,
+            validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc,
                            MemoryAccess::write);
-            abi::write_u32(memory_, event, 0, abi::kOsEventTag, cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventNameOffset, 0, cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventValueOffset,
-                           cpu.gpr[4] != 0, cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventQueueOffset, 0, cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventQueueOffset + 4, 0,
-                           cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventQueueOffset + 8, event,
-                           cpu.pc);
-            abi::write_u32(memory_, event, abi::kEventModeOffset, cpu.gpr[5],
-                           cpu.pc);
-            events_.insert_or_assign(event, EventState{});
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_sync_init_event(sync_.get(), console, cpu.gpr[3],
+                                          cpu.gpr[4] != 0, cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSResetEvent",
         [this](CPUContext& cpu, GuestMemory&) {
-            static_cast<void>(event(cpu.gpr[3], cpu.pc));
-            abi::write_u32(memory_, cpu.gpr[3], abi::kEventValueOffset, 0,
-                           cpu.pc);
+            validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc,
+                           MemoryAccess::read);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_sync_reset_event(sync_.get(), console, cpu.gpr[3]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1709,35 +1352,13 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSInitMessageQueue",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t queue = cpu.gpr[3];
-            validate_range(queue, abi::kOsMessageQueueSize, cpu.pc,
+            validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
                            MemoryAccess::write);
-            abi::write_u32(memory_, queue, abi::kMessageQueueTagOffset,
-                           abi::kOsMessageQueueTag, cpu.pc);
-            abi::write_u32(memory_, queue, abi::kMessageQueueNameOffset, 0,
-                           cpu.pc);
-            for (const uint32_t offset :
-                 {abi::kMessageQueueSendQueueOffset,
-                  abi::kMessageQueueRecvQueueOffset}) {
-                abi::write_u32(memory_, queue,
-                               offset + abi::kThreadQueueHeadOffset, 0,
-                               cpu.pc);
-                abi::write_u32(memory_, queue,
-                               offset + abi::kThreadQueueTailOffset, 0,
-                               cpu.pc);
-                abi::write_u32(memory_, queue,
-                               offset + abi::kThreadQueueParentOffset, queue,
-                               cpu.pc);
-            }
-            abi::write_u32(memory_, queue, abi::kMessageQueueMessagesOffset,
-                           cpu.gpr[4], cpu.pc);
-            abi::write_u32(memory_, queue, abi::kMessageQueueSizeOffset,
-                           cpu.gpr[5], cpu.pc);
-            abi::write_u32(memory_, queue, abi::kMessageQueueFirstOffset, 0,
-                           cpu.pc);
-            abi::write_u32(memory_, queue, abi::kMessageQueueUsedOffset, 0,
-                           cpu.pc);
-            message_queues_.insert_or_assign(queue, MessageQueueState{});
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_sync_init_message_queue(sync_.get(), console,
+                                                  cpu.gpr[3], cpu.gpr[4],
+                                                  cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1898,12 +1519,9 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         [this](CPUContext& cpu, GuestMemory& memory) {
             const uint32_t pointer = cpu.gpr[3];
             const uint32_t address = pointer_to_mutex(cpu, memory);
-            auto& state = mutex(address, cpu.pc);
-            if (state.owner != 0 || !state.waiters.empty()) {
-                fault("destroying locked GHS mutex", address,
-                      abi::kOsMutexSize, cpu.pc);
-            }
-            mutexes_.erase(address);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_sync_erase_mutex(sync_.get(), console, address);
+            });
             free_expanded(abi::kMem2Heap, address, cpu.pc);
             validate_range(pointer, 4, cpu.pc, MemoryAccess::write);
             memory.write32(pointer, 0, cpu.pc);
@@ -1945,68 +1563,29 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "memmove",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint32_t source = cpu.gpr[4];
-            const uint32_t count = cpu.gpr[5];
-            memory.validate_range(source, count, cpu.pc, MemoryAccess::read);
-            memory.validate_range(destination, count, cpu.pc,
-                                  MemoryAccess::write);
-            std::array<uint8_t, 4096> buffer{};
-            if (destination > source && destination - source < count) {
-                uint32_t remaining = count;
-                while (remaining != 0) {
-                    const uint32_t amount =
-                        std::min<uint32_t>(buffer.size(), remaining);
-                    remaining -= amount;
-                    const std::span chunk(buffer.data(), amount);
-                    memory.read_bytes(source + remaining, chunk, cpu.pc);
-                    memory.write_bytes(destination + remaining, chunk, cpu.pc);
-                }
-            } else {
-                for (uint32_t copied = 0; copied < count;) {
-                    const uint32_t amount =
-                        std::min<uint32_t>(buffer.size(), count - copied);
-                    const std::span chunk(buffer.data(), amount);
-                    memory.read_bytes(source + copied, chunk, cpu.pc);
-                    memory.write_bytes(destination + copied, chunk, cpu.pc);
-                    copied += amount;
-                }
-            }
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
+                                           cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "memcpy",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint32_t source = cpu.gpr[4];
-            const uint32_t count = cpu.gpr[5];
-            memory.validate_range(source, count, cpu.pc, MemoryAccess::read);
-            memory.validate_range(destination, count, cpu.pc,
-                                  MemoryAccess::write);
-            std::array<uint8_t, 4096> buffer{};
-            for (uint32_t copied = 0; copied < count;) {
-                const uint32_t amount =
-                    std::min<uint32_t>(buffer.size(), count - copied);
-                const std::span chunk(buffer.data(), amount);
-                memory.read_bytes(source + copied, chunk, cpu.pc);
-                memory.write_bytes(destination + copied, chunk, cpu.pc);
-                copied += amount;
-            }
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
+                                           cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "memset",
         [](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t destination = cpu.gpr[3];
-            const uint8_t value = static_cast<uint8_t>(cpu.gpr[4]);
-            const uint32_t count = cpu.gpr[5];
-            memory.validate_range(destination, count, cpu.pc,
-                                  MemoryAccess::write);
-            const std::array pattern{value};
-            memory.fill(destination, count, pattern, cpu.pc);
-            cpu.gpr[3] = destination;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_memset(console, cpu.gpr[3],
+                                          static_cast<uint8_t>(cpu.gpr[4]),
+                                          cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
 }

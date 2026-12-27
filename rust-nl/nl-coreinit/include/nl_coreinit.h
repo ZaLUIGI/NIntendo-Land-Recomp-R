@@ -9,6 +9,13 @@
 #include <stdlib.h>
 #include "nl_guest.h"
 
+typedef enum NlSyncOutcome {
+  NL_SYNC_OUTCOME_RETURN,
+  NL_SYNC_OUTCOME_BLOCK,
+  NL_SYNC_OUTCOME_BLOCK_TIMED,
+  NL_SYNC_OUTCOME_RESCHEDULE,
+} NlSyncOutcome;
+
 typedef struct NlCalendarTime {
   int32_t second;
   int32_t minute;
@@ -21,6 +28,16 @@ typedef struct NlCalendarTime {
   int32_t millisecond;
   int32_t microsecond;
 } NlCalendarTime;
+
+typedef struct NlSyncResult {
+  enum NlSyncOutcome outcome;
+  bool write_r3;
+  uint32_t return_value;
+  uint32_t wait_object;
+  uint64_t timeout_ticks;
+} NlSyncResult;
+
+typedef void (*WakeCallback)(void *context, uint32_t thread);
 
 #ifdef __cplusplus
 extern "C" {
@@ -149,6 +166,191 @@ bool nl_heaps_expanded_total_free(const struct Heaps *heaps,
                                   NlConsole *console,
                                   uint32_t handle,
                                   uint32_t *out);
+
+struct Sync *nl_sync_new(void);
+
+/**
+ * # Safety
+ * `sync` must come from `nl_sync_new` and not be used again.
+ */
+void nl_sync_free(struct Sync *sync);
+
+/**
+ * # Safety
+ * `sync` must be valid.
+ */
+void nl_sync_seed_mutex(struct Sync *sync, uint32_t address, uint32_t owner, uint32_t recursion);
+
+/**
+ * # Safety
+ * `sync` must be valid and hold a mutex at `address`.
+ */
+uint32_t nl_sync_mutex_owner(const struct Sync *sync, uint32_t address);
+
+/**
+ * # Safety
+ * `sync` must be valid and hold a mutex at `address`.
+ */
+uint32_t nl_sync_mutex_recursion(const struct Sync *sync, uint32_t address);
+
+/**
+ * # Safety
+ * `sync` must be valid.
+ */
+void nl_sync_seed_message_queue(struct Sync *sync, uint32_t address);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_erase_mutex(struct Sync *sync, NlConsole *console, uint32_t address);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_init_mutex(struct Sync *sync, NlConsole *console, uint32_t address);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid.
+ */
+bool nl_sync_lock_mutex(struct Sync *sync,
+                        NlConsole *console,
+                        uint32_t address,
+                        uint32_t current,
+                        int32_t priority,
+                        struct NlSyncResult *out);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid.
+ */
+bool nl_sync_try_lock_mutex(struct Sync *sync,
+                            NlConsole *console,
+                            uint32_t address,
+                            uint32_t current,
+                            uint32_t *out);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid, and `wake` safe for `context`.
+ */
+bool nl_sync_unlock_mutex(struct Sync *sync,
+                          NlConsole *console,
+                          uint32_t address,
+                          uint32_t current,
+                          void *context,
+                          WakeCallback wake);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_init_event(struct Sync *sync,
+                        NlConsole *console,
+                        uint32_t address,
+                        bool value,
+                        uint32_t mode);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_reset_event(struct Sync *sync, NlConsole *console, uint32_t address);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid.
+ */
+bool nl_sync_wait_event(struct Sync *sync,
+                        NlConsole *console,
+                        uint32_t address,
+                        uint32_t current,
+                        int32_t priority,
+                        bool timed,
+                        uint64_t timeout_nanoseconds,
+                        bool timed_out,
+                        struct NlSyncResult *out);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_cancel_timed_wait(struct Sync *sync,
+                               NlConsole *console,
+                               uint32_t thread,
+                               uint32_t wait_object);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+ */
+bool nl_sync_signal_event(struct Sync *sync,
+                          NlConsole *console,
+                          uint32_t address,
+                          bool all,
+                          void *context,
+                          WakeCallback wake,
+                          struct NlSyncResult *out);
+
+/**
+ * # Safety
+ * `sync` and `console` must be valid.
+ */
+bool nl_sync_init_message_queue(struct Sync *sync,
+                                NlConsole *console,
+                                uint32_t queue,
+                                uint32_t messages,
+                                uint32_t size);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+ */
+bool nl_sync_send_message(struct Sync *sync,
+                          NlConsole *console,
+                          uint32_t queue,
+                          uint32_t message,
+                          uint32_t flags,
+                          uint32_t current,
+                          int32_t priority,
+                          void *context,
+                          WakeCallback wake,
+                          struct NlSyncResult *out);
+
+/**
+ * # Safety
+ * `sync`, `console`, and `out` must be valid, and `wake` safe for `context`.
+ */
+bool nl_sync_receive_message(struct Sync *sync,
+                             NlConsole *console,
+                             uint32_t queue,
+                             uint32_t message,
+                             uint32_t flags,
+                             uint32_t current,
+                             int32_t priority,
+                             void *context,
+                             WakeCallback wake,
+                             struct NlSyncResult *out);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_memmove(NlConsole *console, uint32_t destination, uint32_t source, uint32_t count);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_memset(NlConsole *console, uint32_t destination, uint8_t value, uint32_t count);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_yaz0_decompress(NlConsole *console, uint32_t destination, uint32_t source);
 
 #ifdef __cplusplus
 }  // extern "C"
