@@ -8,8 +8,11 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <vector>
+
+struct Heaps;
 
 namespace nwii::runtime {
 class CafeRuntime;
@@ -72,37 +75,6 @@ public:
     friend struct CafeCoreinitTestAccess;
 
 private:
-    struct FrameHeap {
-        uint32_t handle;
-        uint32_t start;
-        uint32_t end;
-        uint32_t head;
-        uint32_t tail;
-        uint32_t flags;
-    };
-
-    struct FreeBlock {
-        uint32_t address;
-        uint32_t size;
-    };
-
-    struct ExpandedAllocation {
-        uint32_t raw_address;
-        uint32_t raw_size;
-        uint32_t size;
-        bool from_end;
-    };
-
-    struct ExpandedHeap {
-        uint32_t handle;
-        uint32_t start;
-        uint32_t end;
-        std::vector<FreeBlock> free;
-        std::map<uint32_t, ExpandedAllocation> allocated;
-        uint32_t flags;
-        bool mirror_blocks;
-    };
-
     struct MutexWaiter {
         uint32_t thread;
         int32_t priority;
@@ -131,21 +103,10 @@ private:
     [[noreturn]] void fault(const char* reason, uint32_t address,
                             uint32_t width, uint32_t pc,
                             MemoryAccess access = MemoryAccess::read) const;
-    static uint32_t alignment_magnitude(int32_t alignment, uint32_t pc,
-                                        uint32_t address);
-    static uint32_t align_up(uint32_t value, uint32_t alignment,
-                             uint32_t pc, uint32_t address);
-    static uint32_t align_down(uint32_t value, uint32_t alignment);
     void validate_range(uint32_t address, uint32_t size, uint32_t pc,
                         MemoryAccess access) const;
     bool& interrupt_state(uint32_t pc);
-    FrameHeap& frame_heap(uint32_t handle, uint32_t pc);
-    const FrameHeap& frame_heap(uint32_t handle, uint32_t pc) const;
-    ExpandedHeap& expanded_heap(uint32_t handle, uint32_t pc);
-    const ExpandedHeap& expanded_heap(uint32_t handle, uint32_t pc) const;
     MutexState& mutex(uint32_t address, uint32_t pc);
-    void mirror_frame(const FrameHeap& heap);
-    void mirror_expanded(const ExpandedHeap& heap, uint32_t pc);
     void mirror_mutex(uint32_t address, const MutexState& state, uint32_t pc);
     HleAction lock_mutex(uint32_t address, CPUContext& cpu);
     HleAction unlock_mutex(uint32_t address, CPUContext& cpu);
@@ -164,11 +125,14 @@ private:
     static bool waiter_before(const MutexWaiter& left,
                               const MutexWaiter& right);
 
+    struct HeapsDeleter {
+        void operator()(Heaps* heaps) const;
+    };
+
     ExecutionImage& image_;
     GuestMemory& memory_;
     Machine* machine_{};
-    std::map<uint32_t, FrameHeap> frame_heaps_;
-    std::map<uint32_t, ExpandedHeap> expanded_heaps_;
+    std::unique_ptr<Heaps, HeapsDeleter> heaps_;
     std::map<uint32_t, MutexState> mutexes_;
     std::map<uint32_t, MessageQueueState> message_queues_;
     std::vector<uint8_t> shared_font_;

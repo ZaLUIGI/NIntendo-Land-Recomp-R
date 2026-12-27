@@ -11,6 +11,7 @@ name = "nl_core"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+nl-coreinit = { path = "../nl-coreinit" }
 nl-input = { path = "../nl-input" }
 nl-draw = { path = "../nl-draw" }
 nl-files = { path = "../nl-files" }

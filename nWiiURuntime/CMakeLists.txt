@@ -34,6 +34,7 @@ add_custom_target(nl_core_build
     COMMENT "Building the Nintendo Land core")
 add_dependencies(nwiiu_runtime nl_core_build)
 target_include_directories(nwiiu_runtime PRIVATE
+    "${nl_workspace}/nl-coreinit/include"
     "${nl_workspace}/nl-files/include"
     "${nl_workspace}/nl-gx2/include"
     "${nl_workspace}/nl-kernel/include"

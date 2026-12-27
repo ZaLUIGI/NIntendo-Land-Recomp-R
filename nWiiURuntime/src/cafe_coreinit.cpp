@@ -1,7 +1,9 @@
 #include "runtime/cafe_coreinit.h"
 
+#include "nl_coreinit.h"
 #include "runtime/cafe_runtime.h"
 #include "runtime/machine.h"
+#include "runtime/rust_library.h"
 
 #include <algorithm>
 #include <array>
@@ -30,109 +32,29 @@ bool guest_string_equals(GuestMemory& memory, uint32_t address,
     return true;
 }
 
-constexpr uint64_t kTimerClockSpeed = abi::kBusClockSpeed / 4;
 constexpr uint32_t kCalendarTimeSize = 0x28;
 constexpr uint32_t kMainCoreId = 1;
 
-// Rounds down, and stays far below the range of a tick count.
-uint64_t nanoseconds_to_ticks(uint64_t nanoseconds) {
-    constexpr uint64_t kNanosecondsPerSecond = 1000000000;
-    constexpr uint64_t kLongestWait = uint64_t{1} << 62;
-    const uint64_t seconds = nanoseconds / kNanosecondsPerSecond;
-    if (seconds >= kLongestWait / kTimerClockSpeed) {
-        return kLongestWait;
-    }
-    return seconds * kTimerClockSpeed +
-           nanoseconds % kNanosecondsPerSecond * kTimerClockSpeed /
-               kNanosecondsPerSecond;
-}
-
-struct CalendarTime {
-    int32_t second, minute, hour, day_of_month, month, year, day_of_week,
-        day_of_year, millisecond, microsecond;
-};
-
-int64_t floor_div(int64_t value, int64_t divisor) {
-    const int64_t quotient = value / divisor;
-    return value % divisor < 0 ? quotient - 1 : quotient;
-}
-
-bool is_leap_year(int64_t year) {
-    return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-}
-
-// Ticks count from 2000-01-01 00:00:00, which was a Saturday.
-CalendarTime ticks_to_calendar(int64_t ticks) {
-    constexpr int64_t kSecondsPerDay = 86400;
-    constexpr int64_t kTicksPerSecond = kTimerClockSpeed;
-    constexpr int32_t kMonthLengths[12] = {31, 28, 31, 30, 31, 30,
-                                           31, 31, 30, 31, 30, 31};
-    const int64_t seconds = floor_div(ticks, kTicksPerSecond);
-    const int64_t sub_second_ticks = ticks - seconds * kTicksPerSecond;
-    const int64_t total_days = floor_div(seconds, kSecondsPerDay);
-    const int64_t second_of_day = seconds - total_days * kSecondsPerDay;
-
-    CalendarTime time{};
-    time.microsecond =
-        static_cast<int32_t>(sub_second_ticks * 1000000 / kTicksPerSecond %
-                             1000);
-    time.millisecond =
-        static_cast<int32_t>(sub_second_ticks * 1000 / kTicksPerSecond);
-    time.second = static_cast<int32_t>(second_of_day % 60);
-    time.minute = static_cast<int32_t>(second_of_day / 60 % 60);
-    time.hour = static_cast<int32_t>(second_of_day / 3600);
-    time.day_of_week = static_cast<int32_t>((total_days % 7 + 13) % 7);
-
-    int64_t year = 2000;
-    int64_t days = total_days;
-    while (days < 0) {
-        --year;
-        days += is_leap_year(year) ? 366 : 365;
-    }
-    for (;;) {
-        const int64_t length = is_leap_year(year) ? 366 : 365;
-        if (days < length) {
-            break;
-        }
-        days -= length;
-        ++year;
-    }
-    time.year = static_cast<int32_t>(year);
-    time.day_of_year = static_cast<int32_t>(days);
-    int32_t month = 0;
-    for (; month < 11; ++month) {
-        const int32_t length =
-            kMonthLengths[month] + (month == 1 && is_leap_year(year) ? 1 : 0);
-        if (days < length) {
-            break;
-        }
-        days -= length;
-    }
-    time.month = month;
-    time.day_of_month = static_cast<int32_t>(days) + 1;
-    return time;
+template <typename Function>
+void with_coreinit(GuestMemory& memory, uint32_t pc, Function function) {
+    call_with_console(
+        memory, nullptr,
+        [&](const NlConsole& console) {
+            NlConsole mutable_console = console;
+            return function(&mutable_console);
+        },
+        pc);
 }
 } // namespace
+
+void CafeCoreinit::HeapsDeleter::operator()(Heaps* heaps) const {
+    nl_heaps_free(heaps);
+}
 
 CafeCoreinit::CafeCoreinit(
     ExecutionImage& image,
     std::optional<std::filesystem::path> shared_font)
-    : image_(image), memory_(image.memory),
-      frame_heaps_{{abi::kMem1Heap,
-                    {abi::kMem1Heap, abi::kMem1Start, abi::kMem1End,
-                     abi::kMem1Start, abi::kMem1End, 0}},
-                   {abi::kFgHeap,
-                    {abi::kFgHeap, abi::kFgStart, abi::kFgEnd,
-                     abi::kFgStart, abi::kFgEnd, 0}}},
-      expanded_heaps_{{abi::kMem2Heap,
-                       {abi::kMem2Heap,
-                        abi::kMem2Start,
-                        abi::kMem2End,
-                        {{abi::kMem2Start,
-                          abi::kMem2End - abi::kMem2Start}},
-                        {},
-                        0,
-                        false}}} {
+    : image_(image), memory_(image.memory), heaps_(nl_heaps_new()) {
     constexpr std::array ranges{
         std::pair{abi::kCafeSystemStart, abi::kCafeSystemEnd},
         std::pair{abi::kMem2Heap, abi::kMem2End},
@@ -148,23 +70,9 @@ CafeCoreinit::CafeCoreinit(
                                  error.what());
     }
 
-    for (const auto& [handle, heap] : frame_heaps_) {
-        abi::write_u32(memory_, handle, abi::kHeapTagOffset,
-                       abi::kFrameHeapTag, 0);
-        abi::write_u32(memory_, handle, abi::kHeapDataStartOffset, heap.start,
-                       0);
-        abi::write_u32(memory_, handle, abi::kHeapDataEndOffset, heap.end, 0);
-        abi::write_u32(memory_, handle, abi::kHeapFlagsOffset, heap.flags, 0);
-        mirror_frame(heap);
-    }
-    for (const auto& [handle, heap] : expanded_heaps_) {
-        abi::write_u32(memory_, handle, abi::kHeapTagOffset,
-                       abi::kExpandedHeapTag, 0);
-        abi::write_u32(memory_, handle, abi::kHeapDataStartOffset, heap.start,
-                       0);
-        abi::write_u32(memory_, handle, abi::kHeapDataEndOffset, heap.end, 0);
-        abi::write_u32(memory_, handle, abi::kHeapFlagsOffset, heap.flags, 0);
-    }
+    with_coreinit(memory_, 0, [&](NlConsole* console) {
+        return nl_heaps_write_base_headers(heaps_.get(), console);
+    });
     init_mutex(abi::kGhsMutex, 0);
     abi::write_u32(memory_, abi::kOsSystemInfo, 0, abi::kBusClockSpeed, 0);
     abi::write_u32(memory_, abi::kOsSystemInfo, 4, abi::kCoreClockSpeed, 0);
@@ -214,451 +122,111 @@ bool& CafeCoreinit::interrupt_state(uint32_t pc) {
     return interrupts_enabled_[machine_->current_core_id()];
 }
 
-uint32_t CafeCoreinit::alignment_magnitude(int32_t alignment, uint32_t pc,
-                                           uint32_t address) {
-    if (alignment == 0 || alignment == std::numeric_limits<int32_t>::min()) {
-        throw GuestFault("invalid heap alignment", address, 4, pc,
-                         MemoryAccess::read);
-    }
-    const uint32_t magnitude = static_cast<uint32_t>(
-        alignment < 0 ? -alignment : alignment);
-    if ((magnitude & (magnitude - 1)) != 0) {
-        throw GuestFault("invalid heap alignment", address, 4, pc,
-                         MemoryAccess::read);
-    }
-    return magnitude;
-}
-
-uint32_t CafeCoreinit::align_up(uint32_t value, uint32_t alignment,
-                                uint32_t pc, uint32_t address) {
-    const uint32_t mask = alignment - 1;
-    if (value > std::numeric_limits<uint32_t>::max() - mask) {
-        throw GuestFault("heap alignment overflow", address, 4, pc,
-                         MemoryAccess::read);
-    }
-    return (value + mask) & ~mask;
-}
-
-uint32_t CafeCoreinit::align_down(uint32_t value, uint32_t alignment) {
-    return value & ~(alignment - 1);
-}
-
 void CafeCoreinit::validate_range(uint32_t address, uint32_t size, uint32_t pc,
                                   MemoryAccess access) const {
     memory_.validate(address, size, pc, access);
 }
 
 uint32_t CafeCoreinit::base_heap(uint32_t type, uint32_t pc) const {
-    switch (type) {
-    case 0:
-        return abi::kMem1Heap;
-    case 1:
-        return abi::kMem2Heap;
-    case 8:
-        return abi::kFgHeap;
-    default:
-        fault("invalid base heap", type, 4, pc);
-    }
-}
-
-CafeCoreinit::FrameHeap& CafeCoreinit::frame_heap(uint32_t handle,
-                                                  uint32_t pc) {
-    return const_cast<FrameHeap&>(
-        static_cast<const CafeCoreinit&>(*this).frame_heap(handle, pc));
-}
-
-const CafeCoreinit::FrameHeap& CafeCoreinit::frame_heap(uint32_t handle,
-                                                        uint32_t pc) const {
-    const auto found = frame_heaps_.find(handle);
-    if (found == frame_heaps_.end() ||
-        abi::read_u32(memory_, handle, abi::kHeapTagOffset, pc) !=
-            abi::kFrameHeapTag) {
-        fault("invalid frame heap", handle, abi::kFrameHeapSize, pc);
-    }
-    return found->second;
-}
-
-CafeCoreinit::ExpandedHeap& CafeCoreinit::expanded_heap(uint32_t handle,
-                                                        uint32_t pc) {
-    return const_cast<ExpandedHeap&>(
-        static_cast<const CafeCoreinit&>(*this).expanded_heap(handle, pc));
-}
-
-const CafeCoreinit::ExpandedHeap& CafeCoreinit::expanded_heap(
-    uint32_t handle, uint32_t pc) const {
-    const auto found = expanded_heaps_.find(handle);
-    if (found == expanded_heaps_.end() ||
-        abi::read_u32(memory_, handle, abi::kHeapTagOffset, pc) !=
-            abi::kExpandedHeapTag) {
-        fault("invalid expanded heap", handle, abi::kExpandedHeapSize, pc);
-    }
-    return found->second;
-}
-
-void CafeCoreinit::mirror_frame(const FrameHeap& heap) {
-    abi::write_u32(memory_, heap.handle, abi::kFrameHeapHeadOffset, heap.head,
-                   0);
-    abi::write_u32(memory_, heap.handle, abi::kFrameHeapTailOffset, heap.tail,
-                   0);
-}
-
-void CafeCoreinit::mirror_expanded(const ExpandedHeap& heap, uint32_t pc) {
-    if (!heap.mirror_blocks) {
-        return;
-    }
-    const uint32_t free_head =
-        heap.free.empty() ? 0 : heap.free.front().address;
-    const uint32_t free_tail =
-        heap.free.empty() ? 0 : heap.free.back().address;
-    abi::write_u32(memory_, heap.handle, abi::kExpandedHeapFreeListOffset,
-                   free_head, pc);
-    abi::write_u32(memory_, heap.handle,
-                   abi::kExpandedHeapFreeListOffset + 4, free_tail, pc);
-
-    for (size_t index = 0; index < heap.free.size(); ++index) {
-        const auto& block = heap.free[index];
-        abi::write_u32(memory_, block.address,
-                       abi::kExpandedBlockAttribsOffset, 0, pc);
-        abi::write_u32(memory_, block.address,
-                       abi::kExpandedBlockDataSizeOffset,
-                       block.size - abi::kExpandedBlockSize, pc);
-        abi::write_u32(memory_, block.address,
-                       abi::kExpandedBlockPrevOffset,
-                       index == 0 ? 0 : heap.free[index - 1].address, pc);
-        abi::write_u32(
-            memory_, block.address, abi::kExpandedBlockNextOffset,
-            index + 1 == heap.free.size() ? 0 : heap.free[index + 1].address,
-            pc);
-        abi::write_u16(memory_, block.address, abi::kExpandedBlockTagOffset,
-                       abi::kExpandedFreeTag, pc);
-    }
-
-    const uint32_t used_head =
-        heap.allocated.empty()
-            ? 0
-            : heap.allocated.begin()->first - abi::kExpandedBlockSize;
-    const uint32_t used_tail =
-        heap.allocated.empty()
-            ? 0
-            : heap.allocated.rbegin()->first - abi::kExpandedBlockSize;
-    abi::write_u32(memory_, heap.handle, abi::kExpandedHeapUsedListOffset,
-                   used_head, pc);
-    abi::write_u32(memory_, heap.handle,
-                   abi::kExpandedHeapUsedListOffset + 4, used_tail, pc);
-
-    uint32_t previous = 0;
-    for (auto allocation = heap.allocated.begin();
-         allocation != heap.allocated.end(); ++allocation) {
-        auto next = allocation;
-        ++next;
-        const uint32_t block =
-            allocation->first - abi::kExpandedBlockSize;
-        abi::write_u32(
-            memory_, block, abi::kExpandedBlockAttribsOffset,
-            allocation->second.from_end ? uint32_t{1} << 31 : 0, pc);
-        abi::write_u32(memory_, block, abi::kExpandedBlockDataSizeOffset,
-                       allocation->second.size, pc);
-        abi::write_u32(memory_, block, abi::kExpandedBlockPrevOffset,
-                       previous, pc);
-        abi::write_u32(
-            memory_, block, abi::kExpandedBlockNextOffset,
-            next == heap.allocated.end()
-                ? 0
-                : next->first - abi::kExpandedBlockSize,
-            pc);
-        abi::write_u16(memory_, block, abi::kExpandedBlockTagOffset,
-                       abi::kExpandedUsedTag, pc);
-        previous = block;
-    }
+    uint32_t handle = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_base_heap(console, type, &handle);
+    });
+    return handle;
 }
 
 uint32_t CafeCoreinit::create_expanded_heap(uint32_t base, uint32_t size,
                                             uint32_t flags, uint32_t pc) {
-    constexpr uint32_t alignment = 4;
-    if (base == 0 ||
-        base > std::numeric_limits<uint32_t>::max() - (alignment - 1) ||
-        size > std::numeric_limits<uint32_t>::max() - base) {
-        return 0;
-    }
-    const uint32_t handle = (base + alignment - 1) & ~(alignment - 1);
-    const uint32_t end = (base + size) & ~(alignment - 1);
-    if (end <= handle ||
-        end - handle <
-            abi::kExpandedHeapSize + abi::kExpandedBlockSize + 4 ||
-        expanded_heaps_.contains(handle)) {
-        return 0;
-    }
-    validate_range(handle, end - handle, pc, MemoryAccess::write);
-
-    const uint32_t start = handle + abi::kExpandedHeapSize;
-    const auto [found, inserted] = expanded_heaps_.try_emplace(
-        handle, ExpandedHeap{handle,
-                             start,
-                             end,
-                             {{start, end - start}},
-                             {},
-                             flags,
-                             true});
-    if (!inserted) {
-        return 0;
-    }
-    for (uint32_t offset = 0; offset < abi::kExpandedHeapSize; offset += 4) {
-        abi::write_u32(memory_, handle, offset, 0, pc);
-    }
-    abi::write_u32(memory_, handle, abi::kHeapTagOffset,
-                   abi::kExpandedHeapTag, pc);
-    abi::write_u32(memory_, handle, abi::kHeapDataStartOffset, start, pc);
-    abi::write_u32(memory_, handle, abi::kHeapDataEndOffset, end, pc);
-    abi::write_u32(memory_, handle, abi::kHeapFlagsOffset, flags, pc);
-    mirror_expanded(found->second, pc);
+    uint32_t handle = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_create_expanded(heaps_.get(), console, base, size,
+                                        flags, &handle);
+    });
     return handle;
 }
 
 uint32_t CafeCoreinit::destroy_expanded_heap(uint32_t handle, uint32_t pc) {
-    const auto& heap = expanded_heap(handle, pc);
-    if (!heap.allocated.empty()) {
-        fault("expanded heap has live allocations", handle,
-              abi::kExpandedHeapSize, pc);
-    }
-    abi::write_u32(memory_, handle, abi::kHeapTagOffset, 0, pc);
-    expanded_heaps_.erase(handle);
-    return handle;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_destroy_expanded(heaps_.get(), console, handle, &out);
+    });
+    return out;
 }
 
 uint32_t CafeCoreinit::create_frame_heap(uint32_t base, uint32_t size,
                                          uint32_t flags, uint32_t pc) {
-    constexpr uint32_t alignment = 4;
-    if (base == 0 ||
-        base > std::numeric_limits<uint32_t>::max() - (alignment - 1) ||
-        size > std::numeric_limits<uint32_t>::max() - base) {
-        return 0;
-    }
-    const uint32_t handle = (base + alignment - 1) & ~(alignment - 1);
-    const uint32_t end = (base + size) & ~(alignment - 1);
-    if (end <= handle || end - handle < abi::kFrameHeapSize ||
-        frame_heaps_.contains(handle)) {
-        return 0;
-    }
-    validate_range(handle, end - handle, pc, MemoryAccess::write);
-
-    const auto [found, inserted] = frame_heaps_.try_emplace(
-        handle, FrameHeap{handle, handle + abi::kFrameHeapSize, end,
-                          handle + abi::kFrameHeapSize, end, flags});
-    if (!inserted) {
-        return 0;
-    }
-    for (uint32_t offset = 0; offset < abi::kFrameHeapSize; offset += 4) {
-        abi::write_u32(memory_, handle, offset, 0, pc);
-    }
-    abi::write_u32(memory_, handle, abi::kHeapTagOffset, abi::kFrameHeapTag,
-                   pc);
-    abi::write_u32(memory_, handle, abi::kHeapDataStartOffset,
-                   found->second.start, pc);
-    abi::write_u32(memory_, handle, abi::kHeapDataEndOffset,
-                   found->second.end, pc);
-    abi::write_u32(memory_, handle, abi::kHeapFlagsOffset,
-                   found->second.flags, pc);
-    mirror_frame(found->second);
+    uint32_t handle = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_create_frame(heaps_.get(), console, base, size, flags,
+                                     &handle);
+    });
     return handle;
 }
 
 uint32_t CafeCoreinit::destroy_frame_heap(uint32_t handle, uint32_t pc) {
-    static_cast<void>(frame_heap(handle, pc));
-    abi::write_u32(memory_, handle, abi::kHeapTagOffset, 0, pc);
-    frame_heaps_.erase(handle);
-    return handle;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_destroy_frame(heaps_.get(), console, handle, &out);
+    });
+    return out;
 }
 
 uint32_t CafeCoreinit::allocate_frame(uint32_t handle, uint32_t size,
                                       int32_t alignment, uint32_t pc) {
-    auto& heap = frame_heap(handle, pc);
-    const uint32_t magnitude = alignment_magnitude(alignment, pc, handle);
-    if (size == 0) {
-        return 0;
-    }
-
-    uint32_t result;
-    if (alignment > 0) {
-        result = align_up(heap.head, magnitude, pc, handle);
-        if (result > heap.tail || size > heap.tail - result) {
-            return 0;
-        }
-        heap.head = result + size;
-    } else {
-        if (size > heap.tail - heap.head) {
-            return 0;
-        }
-        result = align_down(heap.tail - size, magnitude);
-        if (result < heap.head) {
-            return 0;
-        }
-        heap.tail = result;
-    }
-    mirror_frame(heap);
-    return result;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_alloc_frame(heaps_.get(), console, handle, size,
+                                    alignment, &out);
+    });
+    return out;
 }
 
 uint32_t CafeCoreinit::frame_allocatable(uint32_t handle, int32_t alignment,
                                          uint32_t pc) const {
-    const auto& heap = frame_heap(handle, pc);
-    const uint32_t magnitude = alignment_magnitude(alignment, pc, handle);
-    const uint32_t begin =
-        align_up(heap.head, magnitude, pc, handle);
-    const uint32_t end = heap.tail;
-    return end > begin ? end - begin : 0;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_frame_allocatable(heaps_.get(), console, handle,
+                                          alignment, &out);
+    });
+    return out;
 }
 
 uint32_t CafeCoreinit::allocate_expanded(uint32_t handle, uint32_t size,
                                          int32_t alignment, uint32_t pc) {
-    auto& heap = expanded_heap(handle, pc);
-    uint32_t magnitude = alignment_magnitude(alignment, pc, handle);
-    const uint32_t header =
-        heap.mirror_blocks ? abi::kExpandedBlockSize : 0;
-    const uint32_t minimum_split =
-        heap.mirror_blocks ? abi::kExpandedBlockSize + 4 : 1;
-    if (heap.mirror_blocks) {
-        magnitude = std::max(magnitude, uint32_t{4});
-        if (size == 0) {
-            size = 1;
-        }
-        if (size > std::numeric_limits<uint32_t>::max() - 3) {
-            return 0;
-        }
-        size = (size + 3) & ~uint32_t{3};
-    } else if (size == 0) {
-        return 0;
-    }
-
-    for (size_t step = 0; step < heap.free.size(); ++step) {
-        const size_t index = alignment > 0 ? step : heap.free.size() - 1 - step;
-        const FreeBlock block = heap.free[index];
-        const uint32_t block_end = block.address + block.size;
-        if (block.size <= header) {
-            continue;
-        }
-
-        uint32_t result;
-        if (alignment > 0) {
-            result = align_up(block.address + header, magnitude, pc, handle);
-            if (result > block_end || size > block_end - result) {
-                continue;
-            }
-        } else {
-            if (size > block.size - header) {
-                continue;
-            }
-            result = align_down(block_end - size, magnitude);
-            if (result < block.address + header) {
-                continue;
-            }
-        }
-
-        uint32_t allocation_start = result - header;
-        uint32_t allocation_end = result + size;
-        const uint32_t prefix = allocation_start - block.address;
-        const uint32_t suffix = block_end - allocation_end;
-        if (prefix != 0 && prefix < minimum_split) {
-            allocation_start = block.address;
-        }
-        if (suffix != 0 && suffix < minimum_split) {
-            allocation_end = block_end;
-        }
-
-        heap.free.erase(heap.free.begin() + static_cast<ptrdiff_t>(index));
-        size_t insert = index;
-        if (allocation_start > block.address) {
-            heap.free.insert(
-                heap.free.begin() + static_cast<ptrdiff_t>(insert),
-                {block.address, allocation_start - block.address});
-            ++insert;
-        }
-        if (allocation_end < block_end) {
-            heap.free.insert(
-                heap.free.begin() + static_cast<ptrdiff_t>(insert),
-                {allocation_end, block_end - allocation_end});
-        }
-        heap.allocated.emplace(
-            result,
-            ExpandedAllocation{allocation_start,
-                               allocation_end - allocation_start,
-                               allocation_end - result, alignment < 0});
-        mirror_expanded(heap, pc);
-        return result;
-    }
-    return 0;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_alloc_expanded(heaps_.get(), console, handle, size,
+                                       alignment, &out);
+    });
+    return out;
 }
 
 void CafeCoreinit::free_expanded(uint32_t handle, uint32_t address,
                                  uint32_t pc) {
-    auto& heap = expanded_heap(handle, pc);
-    const auto allocation = heap.allocated.find(address);
-    if (allocation == heap.allocated.end()) {
-        fault("invalid expanded allocation", address, 4, pc);
-    }
-    const FreeBlock released{allocation->second.raw_address,
-                             allocation->second.raw_size};
-    heap.allocated.erase(allocation);
-    const auto position = std::lower_bound(
-        heap.free.begin(), heap.free.end(), released.address,
-        [](const FreeBlock& block, uint32_t value) {
-            return block.address < value;
-        });
-    size_t index = static_cast<size_t>(position - heap.free.begin());
-    heap.free.insert(position, released);
-    if (index > 0 &&
-        heap.free[index - 1].address + heap.free[index - 1].size ==
-            heap.free[index].address) {
-        heap.free[index - 1].size += heap.free[index].size;
-        heap.free.erase(heap.free.begin() + static_cast<ptrdiff_t>(index));
-        --index;
-    }
-    if (index + 1 < heap.free.size() &&
-        heap.free[index].address + heap.free[index].size ==
-            heap.free[index + 1].address) {
-        heap.free[index].size += heap.free[index + 1].size;
-        heap.free.erase(heap.free.begin() +
-                        static_cast<ptrdiff_t>(index + 1));
-    }
-    mirror_expanded(heap, pc);
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_free_expanded(heaps_.get(), console, handle, address);
+    });
 }
 
 uint32_t CafeCoreinit::expanded_allocatable(uint32_t handle,
                                             int32_t alignment,
                                             uint32_t pc) const {
-    const auto& heap = expanded_heap(handle, pc);
-    uint32_t magnitude = alignment_magnitude(alignment, pc, handle);
-    const uint32_t header =
-        heap.mirror_blocks ? abi::kExpandedBlockSize : 0;
-    if (heap.mirror_blocks) {
-        magnitude = std::max(magnitude, uint32_t{4});
-    }
-    uint32_t largest = 0;
-    for (const auto& block : heap.free) {
-        if (block.size <= header) {
-            continue;
-        }
-        const uint32_t begin =
-            align_up(block.address + header, magnitude, pc, handle);
-        const uint32_t end = block.address + block.size;
-        if (end > begin) {
-            largest = std::max(largest, end - begin);
-        }
-    }
-    return largest;
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_expanded_allocatable(heaps_.get(), console, handle,
+                                             alignment, &out);
+    });
+    return out;
 }
 
 uint32_t CafeCoreinit::expanded_total_free(uint32_t handle,
                                            uint32_t pc) const {
-    const auto& heap = expanded_heap(handle, pc);
-    const uint32_t header =
-        heap.mirror_blocks ? abi::kExpandedBlockSize : 0;
-    uint64_t total = 0;
-    for (const auto& block : heap.free) {
-        if (block.size > header) {
-            total += block.size - header;
-        }
-    }
-    return static_cast<uint32_t>(total);
+    uint32_t out = 0;
+    with_coreinit(memory_, pc, [&](NlConsole* console) {
+        return nl_heaps_expanded_total_free(heaps_.get(), console, handle,
+                                            &out);
+    });
+    return out;
 }
 
 void CafeCoreinit::initialize_thread(uint32_t address, uint16_t id,
@@ -936,7 +504,7 @@ HleAction CafeCoreinit::wait_event(CPUContext& cpu, bool timed) {
     }
     if (timed) {
         machine_->block_current_until(
-            address, nanoseconds_to_ticks(timeout_nanoseconds));
+            address, nl_coreinit_nanoseconds_to_ticks(timeout_nanoseconds));
     } else {
         machine_->block_current(address);
     }
@@ -1902,8 +1470,9 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             const uint32_t out = cpu.gpr[5];
             validate_range(out, kCalendarTimeSize, cpu.pc,
                            MemoryAccess::write);
-            const CalendarTime time = ticks_to_calendar(static_cast<int64_t>(
-                static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]));
+            const NlCalendarTime time =
+                nl_coreinit_ticks_to_calendar(static_cast<int64_t>(
+                    static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]));
             const int32_t fields[] = {
                 time.second,      time.minute,      time.hour,
                 time.day_of_month, time.month,      time.year,
