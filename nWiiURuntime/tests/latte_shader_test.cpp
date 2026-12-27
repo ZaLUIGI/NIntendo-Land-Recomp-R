@@ -974,9 +974,8 @@ void test_third_coordinate_tells_volumes_and_arrays_from_flat_textures() {
 }
 
 void test_unsupported_texture_forms_have_stable_reasons() {
-    test::require(failure_reason_of(texture_program(0x04), true) ==
-                      "unsupported TEX opcode 0x4",
-                  "a texture size query is not translated");
+    test::require(has(pixel_glsl_of(texture_program(0x04)), "textureSize("),
+                  "a texture size query emits textureSize");
     test::require(failure_reason_of(texture_program(0x06), true) ==
                       "unsupported TEX opcode 0x6",
                   "a level of detail query is not translated");

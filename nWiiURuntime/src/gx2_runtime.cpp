@@ -207,6 +207,40 @@ void apply_default_state(Gx2State& state) {
     state.default_state_initialized = true;
 }
 
+void copy_context_fields(const Gx2State& from, Gx2State& to) {
+    to.depth_stencil = from.depth_stencil;
+    to.stencil_mask = from.stencil_mask;
+    to.polygon_control = from.polygon_control;
+    to.polygon_offset = from.polygon_offset;
+    to.shader_mode = from.shader_mode;
+    to.vertex_uniforms_valid = from.vertex_uniforms_valid;
+    to.pixel_uniforms_valid = from.pixel_uniforms_valid;
+    to.vertex_uniform_registers = from.vertex_uniform_registers;
+    to.pixel_uniform_registers = from.pixel_uniform_registers;
+    to.vertex_uniform_blocks = from.vertex_uniform_blocks;
+    to.pixel_uniform_blocks = from.pixel_uniform_blocks;
+    to.color_control = from.color_control;
+    to.blend_controls = from.blend_controls;
+    to.color_buffers = from.color_buffers;
+    to.depth_buffer_address = from.depth_buffer_address;
+    to.blend_constant = from.blend_constant;
+    to.alpha_test = from.alpha_test;
+    to.target_channel_masks = from.target_channel_masks;
+    to.alpha_to_mask = from.alpha_to_mask;
+    to.viewport = from.viewport;
+    to.scissor = from.scissor;
+    to.primitive_restart_index = from.primitive_restart_index;
+    to.conditional_render = from.conditional_render;
+    to.vertex_shader_address = from.vertex_shader_address;
+    to.pixel_shader_address = from.pixel_shader_address;
+    to.fetch_shader_address = from.fetch_shader_address;
+    to.pixel_texture_addresses = from.pixel_texture_addresses;
+    to.vertex_texture_addresses = from.vertex_texture_addresses;
+    to.attribute_buffers = from.attribute_buffers;
+    to.pixel_sampler_addresses = from.pixel_sampler_addresses;
+    to.vertex_sampler_addresses = from.vertex_sampler_addresses;
+}
+
 void init_fetch_shader(GuestMemory& memory, CPUContext& cpu) {
     with_gx2(memory, cpu.pc, [&](NlConsole* console) {
         return nl_gx2_init_fetch_shader(console, cpu.gpr[3], cpu.gpr[4],
@@ -604,17 +638,29 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetContextState",
         [this](CPUContext& cpu, GuestMemory& memory) {
-            if (cpu.gpr[3] != 0) {
-                memory.validate_range(cpu.gpr[3], 0xA100, cpu.pc,
+            const uint32_t next = cpu.gpr[3];
+            if (next != 0) {
+                memory.validate_range(next, 0xA100, cpu.pc,
                                       MemoryAccess::read);
             }
-            state_.context_state_address = cpu.gpr[3];
+            const uint32_t prev = state_.context_state_address;
+            if (next != prev) {
+                copy_context_fields(state_, context_snapshots_[prev]);
+                nl_gx2_bindings_save_context(bindings_.get(), prev);
+                if (auto it = context_snapshots_.find(next);
+                    it != context_snapshots_.end()) {
+                    copy_context_fields(it->second, state_);
+                    nl_gx2_bindings_load_context(bindings_.get(), next);
+                }
+                state_.context_state_address = next;
+            }
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2Init", [this](CPUContext& cpu, GuestMemory&) {
             auto pending = parse_init(memory_, cpu.gpr[3], cpu.pc);
             nl_gx2_bindings_clear(bindings_.get());
+            context_snapshots_.clear();
             state_ = pending;
             return HleAction::return_to_lr;
         });
@@ -1501,7 +1547,18 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
             with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
                 return nl_gx2_setup_context_state_ex(console, address, flags);
             });
+            const uint32_t prev = state_.context_state_address;
+            if (address != prev) {
+                copy_context_fields(state_, context_snapshots_[prev]);
+                nl_gx2_bindings_save_context(bindings_.get(), prev);
+            }
+            const Gx2State blank{};
+            copy_context_fields(blank, state_);
+            nl_gx2_bindings_reset_current(bindings_.get());
             apply_default_state(state_);
+            state_.context_state_address = address;
+            copy_context_fields(state_, context_snapshots_[address]);
+            nl_gx2_bindings_save_context(bindings_.get(), address);
             state_.context_setup = {true, {address, flags}};
             return HleAction::return_to_lr;
         });

@@ -3818,6 +3818,62 @@ void test_set_context_state_tracks_bound_shadow_state() {
         "GX2SetContextState null disables state shadowing");
 }
 
+void test_context_state_switches_preserve_bound_shaders() {
+    constexpr uint32_t kContextB = 0x25010000;
+    constexpr uint32_t kVsA = 0x2B001000;
+    constexpr uint32_t kVsB = 0x2B002000;
+    auto image = make_image();
+    image.memory.map(kContextState, 0xA100, {true, true, false});
+    image.memory.map(kContextB, 0xA100, {true, true, false});
+    image.memory.map(kVsA, 0x200, {true, true, false});
+    image.memory.map(kVsB, 0x200, {true, true, false});
+    image.imports.emplace(
+        kContextSetupImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetupContextStateEx"});
+    image.imports.emplace(
+        kSetContextStateImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetContextState"});
+    image.imports.emplace(
+        kSetVertexShaderImport,
+        nwii::runtime::ImportTarget{"gx2", "GX2SetVertexShader"});
+    CafeRuntime runtime(image);
+    Executor executor(image);
+    runtime.register_imports(executor);
+    CPUContext cpu;
+    cpu.lr = kReturn;
+
+    auto call = [&](uint32_t pc, uint32_t r3, uint32_t r4 = 0) {
+        cpu.pc = pc;
+        cpu.gpr[3] = r3;
+        cpu.gpr[4] = r4;
+        const auto stop = executor.run(cpu, cpu.instruction_count + 1);
+        test::require(stop.category == StopCategory::instruction_budget,
+                      "context state test call returns");
+    };
+
+    call(kContextSetupImport, kContextState, 0);
+    test::require(runtime.gx2().state().context_state_address == kContextState,
+                  "GX2SetupContextStateEx binds context A");
+    call(kSetVertexShaderImport, kVsA);
+    test::require(runtime.gx2().state().vertex_shader_address == kVsA,
+                  "GX2SetVertexShader sets context A vertex shader");
+    call(kContextSetupImport, kContextB, 0);
+    test::require(runtime.gx2().state().vertex_shader_address == 0 &&
+                      runtime.gx2().state().context_state_address == kContextB,
+                  "GX2SetupContextStateEx resets shader state for new context");
+    call(kSetVertexShaderImport, kVsB);
+    test::require(runtime.gx2().state().vertex_shader_address == kVsB,
+                  "GX2SetVertexShader sets context B vertex shader");
+
+    call(kSetContextStateImport, kContextState);
+    test::require(runtime.gx2().state().vertex_shader_address == kVsA,
+                  "switching back restores context A vertex shader");
+
+    call(kSetContextStateImport, kContextB);
+    test::require(runtime.gx2().state().vertex_shader_address == kVsB,
+                  "switching forward restores context B vertex shader");
+}
+
 void test_gpu_cycle_queries_return_retirable_values() {
     auto image = make_image();
     image.memory.map(kOutputs, 16, {true, true, false});
@@ -4553,6 +4609,7 @@ int main() {
     test_get_swap_status_reports_headless_initial_state();
     test_swap_scan_buffers_advances_status();
     test_set_context_state_tracks_bound_shadow_state();
+    test_context_state_switches_preserve_bound_shaders();
     test_flush_submits_pending_command_state();
     test_draw_done_flushes_and_reports_completion();
     test_get_last_frame_describes_tv_scan_buffer();

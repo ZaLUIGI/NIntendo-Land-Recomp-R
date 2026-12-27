@@ -2,6 +2,8 @@
 //! time, matching Latte register loads so later stack or heap reuse of the
 //! caller's struct does not corrupt draws.
 
+use std::collections::HashMap;
+
 use crate::memory::{SAMPLER_BYTES, TEXTURE_BYTES};
 use nl_guest::{Fault, Memory};
 
@@ -10,11 +12,35 @@ pub const SAMPLER_UNITS: usize = 18;
 pub const TEXTURE_SNAPSHOT_BYTES: usize = TEXTURE_BYTES as usize;
 pub const SAMPLER_SNAPSHOT_BYTES: usize = SAMPLER_BYTES as usize;
 
-pub struct StageBindings {
+#[derive(Clone)]
+struct BindingState {
     pixel_textures: [[u8; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
     vertex_textures: [[u8; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
     pixel_samplers: [[u8; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
     vertex_samplers: [[u8; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
+}
+
+impl BindingState {
+    fn new() -> Self {
+        Self {
+            pixel_textures: [[0; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
+            vertex_textures: [[0; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
+            pixel_samplers: [[0; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
+            vertex_samplers: [[0; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pixel_textures.fill([0; TEXTURE_SNAPSHOT_BYTES]);
+        self.vertex_textures.fill([0; TEXTURE_SNAPSHOT_BYTES]);
+        self.pixel_samplers.fill([0; SAMPLER_SNAPSHOT_BYTES]);
+        self.vertex_samplers.fill([0; SAMPLER_SNAPSHOT_BYTES]);
+    }
+}
+
+pub struct StageBindings {
+    current: BindingState,
+    saved: HashMap<u32, BindingState>,
 }
 
 impl Default for StageBindings {
@@ -26,18 +52,31 @@ impl Default for StageBindings {
 impl StageBindings {
     pub fn new() -> Self {
         Self {
-            pixel_textures: [[0; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
-            vertex_textures: [[0; TEXTURE_SNAPSHOT_BYTES]; TEXTURE_UNITS],
-            pixel_samplers: [[0; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
-            vertex_samplers: [[0; SAMPLER_SNAPSHOT_BYTES]; SAMPLER_UNITS],
+            current: BindingState::new(),
+            saved: HashMap::new(),
         }
     }
 
     pub fn clear(&mut self) {
-        self.pixel_textures.fill([0; TEXTURE_SNAPSHOT_BYTES]);
-        self.vertex_textures.fill([0; TEXTURE_SNAPSHOT_BYTES]);
-        self.pixel_samplers.fill([0; SAMPLER_SNAPSHOT_BYTES]);
-        self.vertex_samplers.fill([0; SAMPLER_SNAPSHOT_BYTES]);
+        self.current.clear();
+        self.saved.clear();
+    }
+
+    pub fn reset_current(&mut self) {
+        self.current.clear();
+    }
+
+    pub fn save_context(&mut self, context: u32) {
+        self.saved.insert(context, self.current.clone());
+    }
+
+    pub fn load_context(&mut self, context: u32) -> bool {
+        if let Some(snapshot) = self.saved.get(&context) {
+            self.current = snapshot.clone();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn set_texture(
@@ -48,9 +87,9 @@ impl StageBindings {
         descriptor: u32,
     ) -> Result<(), Fault> {
         let slots = if pixel {
-            &mut self.pixel_textures
+            &mut self.current.pixel_textures
         } else {
-            &mut self.vertex_textures
+            &mut self.current.vertex_textures
         };
         if descriptor == 0 {
             slots[unit] = [0; TEXTURE_SNAPSHOT_BYTES];
@@ -67,9 +106,9 @@ impl StageBindings {
         descriptor: u32,
     ) -> Result<(), Fault> {
         let slots = if pixel {
-            &mut self.pixel_samplers
+            &mut self.current.pixel_samplers
         } else {
-            &mut self.vertex_samplers
+            &mut self.current.vertex_samplers
         };
         if descriptor == 0 {
             slots[unit] = [0; SAMPLER_SNAPSHOT_BYTES];
@@ -80,17 +119,17 @@ impl StageBindings {
 
     pub fn texture_bytes(&self, pixel: bool) -> *const u8 {
         if pixel {
-            self.pixel_textures.as_ptr().cast()
+            self.current.pixel_textures.as_ptr().cast()
         } else {
-            self.vertex_textures.as_ptr().cast()
+            self.current.vertex_textures.as_ptr().cast()
         }
     }
 
     pub fn sampler_bytes(&self, pixel: bool) -> *const u8 {
         if pixel {
-            self.pixel_samplers.as_ptr().cast()
+            self.current.pixel_samplers.as_ptr().cast()
         } else {
-            self.vertex_samplers.as_ptr().cast()
+            self.current.vertex_samplers.as_ptr().cast()
         }
     }
 }
@@ -136,5 +175,38 @@ mod tests {
             &cleared[3 * TEXTURE_SNAPSHOT_BYTES..4 * TEXTURE_SNAPSHOT_BYTES],
             &[0u8; TEXTURE_SNAPSHOT_BYTES]
         );
+    }
+
+    #[test]
+    fn context_snapshots_save_reset_and_restore_bindings() {
+        let mut ram = Ram(vec![0; 0x1000]);
+        let mut tex_a = [0u8; TEXTURE_SNAPSHOT_BYTES];
+        tex_a[0] = 0xAA;
+        let mut tex_b = [0u8; TEXTURE_SNAPSHOT_BYTES];
+        tex_b[0] = 0xBB;
+        ram.write(BASE, &tex_a).unwrap();
+        ram.write(BASE + 0x100, &tex_b).unwrap();
+
+        let mut bindings = StageBindings::new();
+        bindings.set_texture(&ram, true, 0, BASE).unwrap();
+        bindings.save_context(1);
+
+        bindings.reset_current();
+        bindings.set_texture(&ram, true, 0, BASE + 0x100).unwrap();
+        bindings.save_context(2);
+
+        assert!(bindings.load_context(1));
+        let snap1 = unsafe {
+            std::slice::from_raw_parts(bindings.texture_bytes(true), TEXTURE_SNAPSHOT_BYTES)
+        };
+        assert_eq!(snap1[0], 0xAA);
+
+        assert!(bindings.load_context(2));
+        let snap2 = unsafe {
+            std::slice::from_raw_parts(bindings.texture_bytes(true), TEXTURE_SNAPSHOT_BYTES)
+        };
+        assert_eq!(snap2[0], 0xBB);
+
+        assert!(!bindings.load_context(99));
     }
 }

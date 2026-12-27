@@ -10,6 +10,7 @@ use nl_surface::{NlSurface, SURFACE_BYTES};
 const ALWAYS: u8 = 7;
 const FILL_FACES: u8 = 2;
 const ALL_CHANNELS: u32 = 0xF;
+const INTEGER_FORMAT_FLAG: u32 = 0x100;
 const LAST_BLEND_FACTOR: u32 = 20;
 const LAST_BLEND_OP: u32 = 4;
 const LARGEST_TARGET: u32 = 16384;
@@ -50,8 +51,16 @@ pub unsafe fn read(
         let stencil_reference = set_depth_stencil(state, &mut pipeline);
         set_polygons(state, &mut pipeline);
         set_colors(state, &mut pipeline)?;
+        let colors = color_targets(memory, state, &pipeline)?;
+        for (blend, target) in pipeline.color.iter_mut().zip(&colors) {
+            // Integer colour targets hold raw bits (for example compressed blocks)
+            // and hardware never blends them, even when mapped to a float target.
+            if target.format & INTEGER_FORMAT_FLAG != 0 {
+                blend.enabled = false;
+            }
+        }
         Ok(Fixed {
-            colors: color_targets(memory, state, &pipeline)?,
+            colors,
             depth: depth_target(memory, state, &pipeline)?,
             pipeline,
             viewport: viewport(state)?,
@@ -376,6 +385,26 @@ mod tests {
         let blend = [1, 4, 5, 0, 1, 1, 1, 9];
         game.state.blend_controls[1] = blend.as_ptr();
         assert_eq!(fixed(&game).err().unwrap(), "invalid blend control");
+    }
+
+    #[test]
+    fn integer_color_targets_never_blend() {
+        let mut game = game();
+        game.surface(COLOR, 0x11F);
+        game.write_words(COLOR + 0x7C, &[1]);
+        let control = [0xCC, 3, 0, 1];
+        let blend = [1, 4, 5, 0, 0, 1, 1, 3];
+        game.state.color_control = control.as_ptr();
+        game.state.blend_controls[0] = blend.as_ptr();
+        game.state.blend_controls[1] = blend.as_ptr();
+        let [first, second, ..] = fixed(&game).unwrap().pipeline.color;
+        assert!(!first.enabled && first.write_mask == ALL_CHANNELS as u8);
+        assert!(!second.enabled && second.write_mask == ALL_CHANNELS as u8);
+
+        game.surface(COLOR, 0x122);
+        game.write_words(COLOR + 0x7C, &[1]);
+        let [first, ..] = fixed(&game).unwrap().pipeline.color;
+        assert!(!first.enabled && first.write_mask == ALL_CHANNELS as u8);
     }
 
     #[test]

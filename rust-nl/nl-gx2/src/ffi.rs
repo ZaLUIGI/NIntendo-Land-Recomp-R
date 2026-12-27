@@ -449,6 +449,30 @@ pub unsafe extern "C" fn nl_gx2_bindings_clear(bindings: *mut StageBindings) {
 }
 
 /// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_reset_current(bindings: *mut StageBindings) {
+    unsafe { (*bindings).reset_current() };
+}
+
+/// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_save_context(bindings: *mut StageBindings, context: u32) {
+    unsafe { (*bindings).save_context(context) };
+}
+
+/// # Safety
+/// `bindings` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_bindings_load_context(
+    bindings: *mut StageBindings,
+    context: u32,
+) -> bool {
+    unsafe { (*bindings).load_context(context) }
+}
+
+/// # Safety
 /// `bindings` and `console` must be valid, `unit < 32`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_gx2_bindings_set_texture(

@@ -326,6 +326,24 @@ void nl_gx2_bindings_clear(struct StageBindings *bindings);
 
 /**
  * # Safety
+ * `bindings` must be valid.
+ */
+void nl_gx2_bindings_reset_current(struct StageBindings *bindings);
+
+/**
+ * # Safety
+ * `bindings` must be valid.
+ */
+void nl_gx2_bindings_save_context(struct StageBindings *bindings, uint32_t context);
+
+/**
+ * # Safety
+ * `bindings` must be valid.
+ */
+bool nl_gx2_bindings_load_context(struct StageBindings *bindings, uint32_t context);
+
+/**
+ * # Safety
  * `bindings` and `console` must be valid, `unit < 32`.
  */
 bool nl_gx2_bindings_set_texture(struct StageBindings *bindings,

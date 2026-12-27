@@ -3,6 +3,7 @@
 #include "runtime/executor.h"
 #include <cstddef>
 #include <memory>
+#include <unordered_map>
 
 #include <span>
 #include <vector>
@@ -256,6 +257,7 @@ private:
     std::vector<uint32_t> display_list_payload_bytes_;
     std::unique_ptr<DisplayLists, DisplayListsDeleter> display_lists_store_;
     std::unique_ptr<StageBindings, StageBindingsDeleter> bindings_;
+    std::unordered_map<uint32_t, Gx2State> context_snapshots_;
     std::vector<std::pair<uint32_t, uint32_t>> pending_texture_invalidates_;
 };
 } // namespace nwii::runtime
