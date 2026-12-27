@@ -47,6 +47,29 @@ const RENDEZVOUS_SIZE: u32 = 0x0C;
 const CALENDAR_TIME_SIZE: u32 = 0x28;
 const INVALID_DC_BEGIN: u32 = 0xE800_0000;
 const INVALID_DC_END: u32 = 0xEC00_0000;
+const GHS_IOB_ENTRY_SIZE: u32 = 16;
+const GHS_IOB_COUNT: u32 = 100;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NlThreadCreateParams {
+    pub thread: u32,
+    pub entry: u32,
+    pub stack: u32,
+    pub stack_size: u32,
+    pub priority: i32,
+    pub attributes: u8,
+    pub caller_thread: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NlThreadCreateLayout {
+    pub stack_end: u32,
+    pub aligned_stack: u32,
+    pub attributes: u8,
+    pub affinity: u8,
+}
 
 fn read_u8(memory: &dyn Memory, address: u32) -> Result<u8, Fault> {
     let mut byte = [0u8; 1];
@@ -424,6 +447,80 @@ pub fn write_calendar_time(
     Ok(())
 }
 
+/// Validates `OSCreateThread` arguments and resolves inherited core affinity.
+pub fn validate_create_thread(
+    memory: &mut dyn Memory,
+    params: &NlThreadCreateParams,
+) -> Result<NlThreadCreateLayout, Fault> {
+    if (params.thread & 7) != 0 {
+        return Err(memory.refuse("invalid OSThread alignment", params.thread, NlAccess::Write));
+    }
+    if params.entry == 0 || (params.entry & 3) != 0 {
+        return Err(memory.refuse("invalid thread entry", params.entry, NlAccess::Execute));
+    }
+    if (params.stack & 3) != 0
+        || params.stack_size < 8
+        || (params.stack_size & 3) != 0
+        || params.stack < params.stack_size
+    {
+        return Err(memory.refuse("invalid thread stack", params.stack, NlAccess::Write));
+    }
+    if !(0..=31).contains(&params.priority) {
+        return Err(memory.refuse(
+            "thread priority out of range",
+            params.priority as u32,
+            NlAccess::Read,
+        ));
+    }
+    let stack_end = params.stack - params.stack_size;
+    let aligned_stack = params.stack & !7;
+    memory.check(params.thread, OS_THREAD_SIZE, NlAccess::Write)?;
+    memory.check(stack_end, params.stack_size, NlAccess::Write)?;
+    memory.check(params.entry, 4, NlAccess::Execute)?;
+
+    let mut attributes = params.attributes;
+    if (attributes & 7) == 0 {
+        let caller_attr = read_u8(memory, params.caller_thread.wrapping_add(OS_THREAD_ATTR_OFFSET))?;
+        attributes |= caller_attr & 7;
+    }
+    let affinity = attributes & 7;
+    if affinity == 0 {
+        return Err(memory.refuse("thread has no affinity", params.thread, NlAccess::Write));
+    }
+    Ok(NlThreadCreateLayout {
+        stack_end,
+        aligned_stack,
+        attributes,
+        affinity,
+    })
+}
+
+/// Checks whether `pointer` refers to a valid GHS `FILE` entry starting at `base`.
+pub fn ghs_flock_ptr(base: u32, alias: u32, pointer: u32, flocks_base: u32) -> Option<u32> {
+    let span = GHS_IOB_ENTRY_SIZE * GHS_IOB_COUNT;
+    let index_in = |candidate: u32| -> Option<u32> {
+        let offset = pointer.checked_sub(candidate)?;
+        (offset < span && offset.is_multiple_of(GHS_IOB_ENTRY_SIZE))
+            .then_some(offset / GHS_IOB_ENTRY_SIZE)
+    };
+    let index = index_in(base).or_else(|| (alias != 0).then(|| index_in(alias)).flatten())?;
+    Some(flocks_base.wrapping_add(index * 4))
+}
+
+/// Writes the shared font pointer and byte length for `OSGetSharedData`.
+pub fn write_shared_font_ptrs(
+    memory: &mut dyn Memory,
+    out_address: u32,
+    out_size: u32,
+    address: u32,
+    size: u32,
+) -> Result<(), Fault> {
+    memory.check(out_address, 4, NlAccess::Write)?;
+    memory.check(out_size, 4, NlAccess::Write)?;
+    write_u32(memory, out_address, 0, address)?;
+    write_u32(memory, out_size, 0, size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -487,5 +584,57 @@ mod tests {
 
         assert!(is_address_range_dc_valid(0x1000_0000, 0x100));
         assert!(!is_address_range_dc_valid(0xE800_1000, 0x100));
+    }
+
+    #[test]
+    fn create_thread_validation_inherits_affinity_and_rejects_bad_inputs() {
+        let mut ram = Ram(vec![0; 0x1000]);
+        let caller = BASE;
+        let thread = BASE + 0x700;
+        let stack_top = BASE + 0xF04;
+        write_u8(&mut ram, caller, OS_THREAD_ATTR_OFFSET, 0b010).unwrap();
+
+        let params = NlThreadCreateParams {
+            thread,
+            entry: BASE + 0x100,
+            stack: stack_top,
+            stack_size: 0x100,
+            priority: 16,
+            attributes: 0,
+            caller_thread: caller,
+        };
+        let layout = validate_create_thread(&mut ram, &params).unwrap();
+        assert_eq!(layout.stack_end, stack_top - 0x100);
+        assert_eq!(layout.aligned_stack, stack_top & !7);
+        assert_eq!(layout.affinity, 0b010);
+
+        let mut bad = params;
+        bad.priority = 32;
+        assert!(validate_create_thread(&mut ram, &bad).is_err());
+
+        bad = params;
+        bad.entry = BASE + 0x101;
+        assert!(validate_create_thread(&mut ram, &bad).is_err());
+
+        bad = params;
+        bad.thread = thread + 4;
+        assert!(validate_create_thread(&mut ram, &bad).is_err());
+    }
+
+    #[test]
+    fn ghs_flock_ptr_and_shared_font_ptrs_work() {
+        let base = 0x0100_1000;
+        let alias = 0xC000_5AB0;
+        let flocks = 0x0100_2000;
+        assert_eq!(ghs_flock_ptr(base, alias, base, flocks), Some(flocks));
+        assert_eq!(ghs_flock_ptr(base, alias, base + 0x20, flocks), Some(flocks + 8));
+        assert_eq!(ghs_flock_ptr(base, alias, alias + 0x10, flocks), Some(flocks + 4));
+        assert_eq!(ghs_flock_ptr(base, alias, base + 0x04, flocks), None);
+        assert_eq!(ghs_flock_ptr(base, alias, base + GHS_IOB_COUNT * GHS_IOB_ENTRY_SIZE, flocks), None);
+
+        let mut ram = Ram(vec![0; 0x20]);
+        write_shared_font_ptrs(&mut ram, BASE, BASE + 4, 0x1234_0000, 0x5678).unwrap();
+        assert_eq!(read_u32(&ram, BASE).unwrap(), 0x1234_0000);
+        assert_eq!(read_u32(&ram, BASE + 4).unwrap(), 0x5678);
     }
 }

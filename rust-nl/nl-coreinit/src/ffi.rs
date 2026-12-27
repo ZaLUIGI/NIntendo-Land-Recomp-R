@@ -3,7 +3,7 @@
 use crate::heaps::{self, Heaps};
 use crate::memory_ops;
 use crate::sync::{NlSyncResult, Sync, WakeCallback};
-use crate::sys::{self, NlThreadInit};
+use crate::sys::{self, NlThreadCreateLayout, NlThreadCreateParams, NlThreadInit};
 use crate::time::{self, NlCalendarTime};
 use nl_guest::NlConsole;
 use std::ffi::c_void;
@@ -708,4 +708,52 @@ pub unsafe extern "C" fn nl_coreinit_write_calendar_time(
     ticks: i64,
 ) -> bool {
     sys::write_calendar_time(unsafe { &mut *console }, out, ticks).is_ok()
+}
+
+/// # Safety
+/// `console`, `params`, and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_validate_create_thread(
+    console: *mut NlConsole,
+    params: *const NlThreadCreateParams,
+    out: *mut NlThreadCreateLayout,
+) -> bool {
+    unsafe { write_out(sys::validate_create_thread(&mut *console, &*params), out) }
+}
+
+/// # Safety
+/// `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_ghs_flock_ptr(
+    base: u32,
+    alias: u32,
+    pointer: u32,
+    flocks_base: u32,
+    out: *mut u32,
+) -> bool {
+    let Some(result) = sys::ghs_flock_ptr(base, alias, pointer, flocks_base) else {
+        return false;
+    };
+    unsafe { out.write(result) };
+    true
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_write_shared_font_ptrs(
+    console: *mut NlConsole,
+    out_address: u32,
+    out_size: u32,
+    address: u32,
+    size: u32,
+) -> bool {
+    sys::write_shared_font_ptrs(
+        unsafe { &mut *console },
+        out_address,
+        out_size,
+        address,
+        size,
+    )
+    .is_ok()
 }

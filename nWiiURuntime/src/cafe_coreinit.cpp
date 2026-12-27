@@ -656,8 +656,6 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                 cpu.gpr[3] = 0;
                 return HleAction::return_to_lr;
             }
-            memory.validate(cpu.gpr[5], 4, cpu.pc, MemoryAccess::write);
-            memory.validate(cpu.gpr[6], 4, cpu.pc, MemoryAccess::write);
             if (shared_font_address_ == 0) {
                 shared_font_address_ = allocate_expanded(
                     abi::kMem2Heap, static_cast<uint32_t>(shared_font_.size()),
@@ -668,9 +666,11 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                         shared_font_[index], cpu.pc);
                 }
             }
-            memory.write32(cpu.gpr[5], shared_font_address_, cpu.pc);
-            memory.write32(cpu.gpr[6],
-                           static_cast<uint32_t>(shared_font_.size()), cpu.pc);
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_write_shared_font_ptrs(
+                    console, cpu.gpr[5], cpu.gpr[6], shared_font_address_,
+                    static_cast<uint32_t>(shared_font_.size()));
+            });
             cpu.gpr[3] = 1;
             return HleAction::return_to_lr;
         });
@@ -725,7 +725,7 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "coreinit", "OSCreateThread",
-        [this](CPUContext& cpu, GuestMemory& memory) {
+        [this](CPUContext& cpu, GuestMemory&) {
             if (machine_ == nullptr) {
                 fault("thread creation requires Cafe scheduler", cpu.pc, 4,
                       cpu.pc);
@@ -738,37 +738,25 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             const uint32_t stack = cpu.gpr[7];
             const uint32_t stack_size = cpu.gpr[8];
             const int32_t priority = static_cast<int32_t>(cpu.gpr[9]);
-            uint8_t attributes = static_cast<uint8_t>(cpu.gpr[10]);
-
-            if ((thread & 7) != 0) {
-                fault("invalid OSThread alignment", thread,
-                      abi::kOsThreadSize, cpu.pc, MemoryAccess::write);
-            }
-            if (entry == 0 || (entry & 3) != 0) {
-                fault("invalid thread entry", entry, 4, cpu.pc,
-                      MemoryAccess::execute);
-            }
-            if ((stack & 3) != 0 || stack_size < 8 ||
-                (stack_size & 3) != 0 || stack < stack_size) {
-                fault("invalid thread stack", stack, stack_size, cpu.pc,
-                      MemoryAccess::write);
-            }
-            if (priority < 0 || priority > 31) {
-                fault("thread priority out of range", cpu.gpr[9], 4, cpu.pc);
-            }
             if (machine_->has_thread(thread) &&
                 !machine_->thread_has_ended(thread)) {
                 fault("duplicate OSThread", thread, abi::kOsThreadSize,
                       cpu.pc, MemoryAccess::write);
             }
-
-            const uint32_t stack_end = stack - stack_size;
-            const uint32_t aligned_stack = stack & ~uint32_t{7};
-            validate_range(thread, abi::kOsThreadSize, cpu.pc,
-                           MemoryAccess::write);
-            validate_range(stack_end, stack_size, cpu.pc,
-                           MemoryAccess::write);
-            memory.validate(entry, 4, cpu.pc, MemoryAccess::execute);
+            const NlThreadCreateParams create_params{
+                .thread = thread,
+                .entry = entry,
+                .stack = stack,
+                .stack_size = stack_size,
+                .priority = priority,
+                .attributes = static_cast<uint8_t>(cpu.gpr[10]),
+                .caller_thread = machine_->current_thread_address(),
+            };
+            NlThreadCreateLayout layout{};
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_validate_create_thread(
+                    console, &create_params, &layout);
+            });
 
             const auto exit_import = std::find_if(
                 image_.imports.begin(), image_.imports.end(),
@@ -780,17 +768,10 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                 fault("missing OSExitThread import", entry, 4, cpu.pc,
                       MemoryAccess::execute);
             }
-
-            if ((attributes & 7) == 0) {
-                attributes |= abi::read_u8(
-                    memory_, machine_->current_thread_address(),
-                    abi::kOsThreadAttrOffset, cpu.pc) & 7;
-            }
-            const uint8_t affinity = attributes & 7;
-            if (affinity == 0) {
-                fault("thread has no affinity", thread, abi::kOsThreadSize,
-                      cpu.pc);
-            }
+            const uint32_t stack_end = layout.stack_end;
+            const uint32_t aligned_stack = layout.aligned_stack;
+            const uint8_t attributes = layout.attributes;
+            const uint8_t affinity = layout.affinity;
 
             CPUContext created;
             created.pc = entry;
@@ -1262,31 +1243,21 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
         "coreinit", "__ghs_flock_ptr",
         [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t pointer = cpu.gpr[3];
-            uint32_t base = abi::kGhsIob;
-            const auto in_iob = [pointer](uint32_t candidate) {
-                return pointer >= candidate &&
-                       pointer <
-                           candidate +
-                               abi::kGhsIobEntrySize * abi::kGhsIobCount &&
-                       (pointer - candidate) % abi::kGhsIobEntrySize == 0;
-            };
-            if (!in_iob(base)) {
-                const auto alias = std::find_if(
-                    image_.imports.begin(), image_.imports.end(),
-                    [&in_iob](const auto& entry) {
-                        return entry.second.module == "coreinit" &&
-                               entry.second.symbol == "_iob" &&
-                               in_iob(entry.first);
-                    });
-                if (alias == image_.imports.end()) {
-                    fault("invalid GHS file pointer", pointer,
-                          abi::kGhsIobEntrySize, cpu.pc);
+            uint32_t alias = 0;
+            for (const auto& entry : image_.imports) {
+                if (entry.second.module == "coreinit" &&
+                    entry.second.symbol == "_iob") {
+                    alias = entry.first;
+                    break;
                 }
-                base = alias->first;
             }
-            const uint32_t index =
-                (pointer - base) / abi::kGhsIobEntrySize;
-            cpu.gpr[3] = abi::kGhsFlocks + index * sizeof(uint32_t);
+            uint32_t flock = 0;
+            if (!nl_coreinit_ghs_flock_ptr(abi::kGhsIob, alias, pointer,
+                                           abi::kGhsFlocks, &flock)) {
+                fault("invalid GHS file pointer", pointer,
+                      abi::kGhsIobEntrySize, cpu.pc);
+            }
+            cpu.gpr[3] = flock;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(

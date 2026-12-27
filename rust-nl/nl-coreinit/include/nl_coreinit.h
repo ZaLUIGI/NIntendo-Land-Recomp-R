@@ -57,6 +57,23 @@ typedef struct NlThreadInit {
   uint8_t affinity;
 } NlThreadInit;
 
+typedef struct NlThreadCreateParams {
+  uint32_t thread;
+  uint32_t entry;
+  uint32_t stack;
+  uint32_t stack_size;
+  int32_t priority;
+  uint8_t attributes;
+  uint32_t caller_thread;
+} NlThreadCreateParams;
+
+typedef struct NlThreadCreateLayout {
+  uint32_t stack_end;
+  uint32_t aligned_stack;
+  uint8_t attributes;
+  uint8_t affinity;
+} NlThreadCreateLayout;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -494,6 +511,34 @@ bool nl_coreinit_is_address_range_dc_valid(uint32_t begin, uint32_t size);
  * `console` must be valid.
  */
 bool nl_coreinit_write_calendar_time(NlConsole *console, uint32_t out, int64_t ticks);
+
+/**
+ * # Safety
+ * `console`, `params`, and `out` must be valid.
+ */
+bool nl_coreinit_validate_create_thread(NlConsole *console,
+                                        const struct NlThreadCreateParams *params,
+                                        struct NlThreadCreateLayout *out);
+
+/**
+ * # Safety
+ * `out` must be writable.
+ */
+bool nl_coreinit_ghs_flock_ptr(uint32_t base,
+                               uint32_t alias,
+                               uint32_t pointer,
+                               uint32_t flocks_base,
+                               uint32_t *out);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_write_shared_font_ptrs(NlConsole *console,
+                                        uint32_t out_address,
+                                        uint32_t out_size,
+                                        uint32_t address,
+                                        uint32_t size);
 
 #ifdef __cplusplus
 }  // extern "C"
