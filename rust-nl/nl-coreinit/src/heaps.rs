@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use nl_guest::{Fault, Memory, NlAccess};
 
 const MEM1_HEAP: u32 = 0xF400_0000;
-const MEM2_HEAP: u32 = 0x1052_0000;
+pub(crate) const MEM2_HEAP: u32 = 0x1052_0000;
 const FG_HEAP: u32 = 0xE000_0000;
 const MEM1_START: u32 = 0xF400_004C;
 const MEM1_END: u32 = 0xF600_0000;
@@ -124,8 +124,18 @@ fn mirror_expanded(memory: &mut dyn Memory, heap: &ExpandedHeap) -> Result<(), F
     }
     let free_head = heap.free.first().map_or(0, |b| b.address);
     let free_tail = heap.free.last().map_or(0, |b| b.address);
-    write_u32(memory, heap.handle, EXPANDED_HEAP_FREE_LIST_OFFSET, free_head)?;
-    write_u32(memory, heap.handle, EXPANDED_HEAP_FREE_LIST_OFFSET + 4, free_tail)?;
+    write_u32(
+        memory,
+        heap.handle,
+        EXPANDED_HEAP_FREE_LIST_OFFSET,
+        free_head,
+    )?;
+    write_u32(
+        memory,
+        heap.handle,
+        EXPANDED_HEAP_FREE_LIST_OFFSET + 4,
+        free_tail,
+    )?;
 
     for (index, block) in heap.free.iter().enumerate() {
         let prev = if index == 0 {
@@ -143,7 +153,12 @@ fn mirror_expanded(memory: &mut dyn Memory, heap: &ExpandedHeap) -> Result<(), F
         )?;
         write_u32(memory, block.address, EXPANDED_BLOCK_PREV_OFFSET, prev)?;
         write_u32(memory, block.address, EXPANDED_BLOCK_NEXT_OFFSET, next)?;
-        write_u16(memory, block.address, EXPANDED_BLOCK_TAG_OFFSET, EXPANDED_FREE_TAG)?;
+        write_u16(
+            memory,
+            block.address,
+            EXPANDED_BLOCK_TAG_OFFSET,
+            EXPANDED_FREE_TAG,
+        )?;
     }
 
     let used_head = heap
@@ -154,8 +169,18 @@ fn mirror_expanded(memory: &mut dyn Memory, heap: &ExpandedHeap) -> Result<(), F
         .allocated
         .last_key_value()
         .map_or(0, |(&addr, _)| addr - EXPANDED_BLOCK_SIZE);
-    write_u32(memory, heap.handle, EXPANDED_HEAP_USED_LIST_OFFSET, used_head)?;
-    write_u32(memory, heap.handle, EXPANDED_HEAP_USED_LIST_OFFSET + 4, used_tail)?;
+    write_u32(
+        memory,
+        heap.handle,
+        EXPANDED_HEAP_USED_LIST_OFFSET,
+        used_head,
+    )?;
+    write_u32(
+        memory,
+        heap.handle,
+        EXPANDED_HEAP_USED_LIST_OFFSET + 4,
+        used_tail,
+    )?;
 
     let mut previous = 0u32;
     let mut iter = heap.allocated.iter().peekable();
@@ -166,7 +191,12 @@ fn mirror_expanded(memory: &mut dyn Memory, heap: &ExpandedHeap) -> Result<(), F
             .map_or(0, |&(&next_addr, _)| next_addr - EXPANDED_BLOCK_SIZE);
         let attribs = if allocation.from_end { 1u32 << 31 } else { 0 };
         write_u32(memory, block, EXPANDED_BLOCK_ATTRIBS_OFFSET, attribs)?;
-        write_u32(memory, block, EXPANDED_BLOCK_DATA_SIZE_OFFSET, allocation.size)?;
+        write_u32(
+            memory,
+            block,
+            EXPANDED_BLOCK_DATA_SIZE_OFFSET,
+            allocation.size,
+        )?;
         write_u32(memory, block, EXPANDED_BLOCK_PREV_OFFSET, previous)?;
         write_u32(memory, block, EXPANDED_BLOCK_NEXT_OFFSET, next)?;
         write_u16(memory, block, EXPANDED_BLOCK_TAG_OFFSET, EXPANDED_USED_TAG)?;
@@ -310,7 +340,11 @@ impl Heaps {
         Ok(handle)
     }
 
-    pub fn destroy_frame_heap(&mut self, memory: &mut dyn Memory, handle: u32) -> Result<u32, Fault> {
+    pub fn destroy_frame_heap(
+        &mut self,
+        memory: &mut dyn Memory,
+        handle: u32,
+    ) -> Result<u32, Fault> {
         self.check_frame(memory, handle)?;
         write_u32(memory, handle, HEAP_TAG_OFFSET, 0)?;
         self.frame_heaps.remove(&handle);
@@ -338,7 +372,10 @@ impl Heaps {
             if result > tail || size > tail - result {
                 return Ok(0);
             }
-            let heap = self.frame_heaps.get_mut(&handle).expect("frame heap exists");
+            let heap = self
+                .frame_heaps
+                .get_mut(&handle)
+                .expect("frame heap exists");
             heap.head = result + size;
             result
         } else {
@@ -349,7 +386,10 @@ impl Heaps {
             if result < head {
                 return Ok(0);
             }
-            let heap = self.frame_heaps.get_mut(&handle).expect("frame heap exists");
+            let heap = self
+                .frame_heaps
+                .get_mut(&handle)
+                .expect("frame heap exists");
             heap.tail = result;
             result
         };
@@ -423,7 +463,11 @@ impl Heaps {
     ) -> Result<u32, Fault> {
         self.check_expanded(memory, handle)?;
         if !self.expanded_heaps[&handle].allocated.is_empty() {
-            return Err(memory.refuse("expanded heap has live allocations", handle, NlAccess::Read));
+            return Err(memory.refuse(
+                "expanded heap has live allocations",
+                handle,
+                NlAccess::Read,
+            ));
         }
         write_u32(memory, handle, HEAP_TAG_OFFSET, 0)?;
         self.expanded_heaps.remove(&handle);
@@ -440,7 +484,11 @@ impl Heaps {
         self.check_expanded(memory, handle)?;
         let mut magnitude = alignment_magnitude(memory, alignment, handle)?;
         let mirror_blocks = self.expanded_heaps[&handle].mirror_blocks;
-        let header = if mirror_blocks { EXPANDED_BLOCK_SIZE } else { 0 };
+        let header = if mirror_blocks {
+            EXPANDED_BLOCK_SIZE
+        } else {
+            0
+        };
         let minimum_split = if mirror_blocks {
             EXPANDED_BLOCK_SIZE + 4
         } else {
@@ -563,7 +611,9 @@ impl Heaps {
             .free
             .partition_point(|block| block.address < released.address);
         heap.free.insert(index, released);
-        if index > 0 && heap.free[index - 1].address + heap.free[index - 1].size == heap.free[index].address {
+        if index > 0
+            && heap.free[index - 1].address + heap.free[index - 1].size == heap.free[index].address
+        {
             let size = heap.free[index].size;
             heap.free[index - 1].size += size;
             heap.free.remove(index);
@@ -653,7 +703,9 @@ mod tests {
     fn expanded_heap_coalesces_and_mirrors_tags() {
         let mut ram = Ram(vec![0; 0x1000]);
         let mut heaps = Heaps::new();
-        let handle = heaps.create_expanded_heap(&mut ram, BASE, 0x400, 0).unwrap();
+        let handle = heaps
+            .create_expanded_heap(&mut ram, BASE, 0x400, 0)
+            .unwrap();
         assert_ne!(handle, 0);
         let before = heaps.expanded_total_free(&mut ram, handle).unwrap();
         let a = heaps.allocate_expanded(&mut ram, handle, 0x20, 8).unwrap();
@@ -662,6 +714,9 @@ mod tests {
         heaps.free_expanded(&mut ram, handle, a).unwrap();
         heaps.free_expanded(&mut ram, handle, b).unwrap();
         assert_eq!(heaps.expanded_total_free(&mut ram, handle).unwrap(), before);
-        assert_eq!(heaps.destroy_expanded_heap(&mut ram, handle).unwrap(), handle);
+        assert_eq!(
+            heaps.destroy_expanded_heap(&mut ram, handle).unwrap(),
+            handle
+        );
     }
 }

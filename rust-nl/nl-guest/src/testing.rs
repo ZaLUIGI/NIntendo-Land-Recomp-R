@@ -2,7 +2,10 @@
 
 use std::ops::Range;
 
-use crate::{Console, Fault, Guest, Library, Memory, NlAccess, NlHook};
+use crate::{
+    Console, Fault, Guest, Library, Memory, NlAccess, NlHook, NlNewThread, NlRunning,
+    NlThreadStatus,
+};
 
 pub const BASE: u32 = 0x1000_0000;
 
@@ -64,6 +67,17 @@ pub struct Clock {
     pub slept: Vec<u64>,
     /// The values the runtime's hooks were run with.
     pub hooked: Vec<u32>,
+    pub priority: i32,
+    /// The threads the scheduler knows, and whether each still runs.
+    pub threads: Vec<(u32, NlThreadStatus)>,
+    pub added: Vec<NlNewThread>,
+    pub resumed: Vec<u32>,
+    pub woken_threads: Vec<u32>,
+    /// The object and the longest time of each timed block.
+    pub timed_blocks: Vec<(u32, u64)>,
+    /// Whether the next timed wait has run out.
+    pub timed_out: bool,
+    pub rescheduled: u32,
 }
 
 impl Console for Clock {
@@ -126,6 +140,46 @@ impl Console for Clock {
 
     fn take_task_result(&mut self) -> Option<u32> {
         self.task_result.take()
+    }
+
+    fn running(&mut self) -> Result<NlRunning, Fault> {
+        Ok(NlRunning {
+            thread: self.thread,
+            core: self.core,
+            priority: self.priority,
+        })
+    }
+
+    fn thread_state(&self, thread: u32) -> NlThreadStatus {
+        self.threads
+            .iter()
+            .find(|known| known.0 == thread)
+            .map_or(NlThreadStatus::Unknown, |known| known.1)
+    }
+
+    fn add_suspended_thread(&mut self, thread: &NlNewThread) -> Result<(), Fault> {
+        self.added.push(*thread);
+        Ok(())
+    }
+
+    fn resume_thread(&mut self, thread: u32) {
+        self.resumed.push(thread);
+    }
+
+    fn block_current_timed(&mut self, object: u32, ticks: u64) {
+        self.timed_blocks.push((object, ticks));
+    }
+
+    fn take_wait_timeout(&mut self, _thread: u32) -> bool {
+        std::mem::take(&mut self.timed_out)
+    }
+
+    fn wake_thread(&mut self, thread: u32) {
+        self.woken_threads.push(thread);
+    }
+
+    fn reschedule(&mut self) {
+        self.rescheduled += 1;
     }
 }
 

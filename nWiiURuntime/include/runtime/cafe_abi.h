@@ -16,7 +16,6 @@ constexpr uint32_t kMem2Heap = 0x10520000;
 constexpr uint32_t kFgHeap = 0xE0000000;
 constexpr uint32_t kMainThread = 0x01000000;
 constexpr uint32_t kSecondThread = 0x010006A0;
-constexpr uint32_t kGhsMutex = 0x01000D40;
 constexpr uint32_t kOsSystemInfo = 0x01000DA0;
 constexpr uint32_t kOsSystemInfoSize = 0x20;
 constexpr uint32_t kBusClockSpeed = 248625000;
@@ -59,7 +58,6 @@ constexpr uint32_t kOsThreadPriorityOffset = 0x32C;
 constexpr uint32_t kOsThreadBasePriorityOffset = 0x330;
 constexpr uint32_t kOsThreadQueueOffset = 0x35C;
 constexpr uint32_t kOsThreadJoinQueueOffset = 0x368;
-constexpr uint8_t kOsThreadAttrDetached = 0x8;
 constexpr uint32_t kOsThreadExitValueOffset = 0x334;
 constexpr uint32_t kOsThreadMutexOffset = 0x378;
 constexpr uint32_t kOsThreadStackStartOffset = 0x394;
@@ -149,19 +147,9 @@ constexpr uint32_t kLockedCacheDmaBlockSize = 32;
 constexpr uint32_t kLockedCacheMaxDmaBlocks = 128;
 
 
-inline uint8_t read_u8(const GuestMemory& memory, uint32_t base,
-                       uint32_t offset, uint32_t pc) {
-    return memory.read8(base + offset, pc);
-}
-
 inline uint16_t read_u16(const GuestMemory& memory, uint32_t base,
                          uint32_t offset, uint32_t pc) {
     return memory.read16(base + offset, pc);
-}
-
-inline uint32_t read_u32(const GuestMemory& memory, uint32_t base,
-                         uint32_t offset, uint32_t pc) {
-    return memory.read32(base + offset, pc);
 }
 
 inline uint64_t read_u64(const GuestMemory& memory, uint32_t base,

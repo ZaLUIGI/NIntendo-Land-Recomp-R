@@ -29,7 +29,6 @@ Machine::Machine(ExecutionImage& image, std::filesystem::path title_root,
                               core * abi::kLockedCacheCoreStride,
                           abi::kLockedCacheSize, {true, true, false});
     }
-    coreinit_.attach_machine(*this);
     cafe_runtime_.attach_machine(*this);
     coreinit_.register_handlers(cafe_runtime_);
     files_.register_handlers(cafe_runtime_);

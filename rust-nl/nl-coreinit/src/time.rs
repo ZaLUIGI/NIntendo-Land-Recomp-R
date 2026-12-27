@@ -7,9 +7,8 @@ const LONGEST_WAIT: u64 = 1 << 62;
 const SECONDS_PER_DAY: i64 = 86_400;
 const MONTH_LENGTHS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct NlCalendarTime {
+pub struct CalendarTime {
     pub second: i32,
     pub minute: i32,
     pub hour: i32,
@@ -37,14 +36,14 @@ const fn is_leap_year(year: i64) -> bool {
 }
 
 /// Ticks count from 2000-01-01 00:00:00, which was a Saturday.
-pub fn ticks_to_calendar(ticks: i64) -> NlCalendarTime {
+pub fn ticks_to_calendar(ticks: i64) -> CalendarTime {
     let clock = TIMER_CLOCK_SPEED as i64;
     let seconds = ticks.div_euclid(clock);
     let sub_second_ticks = ticks - seconds * clock;
     let total_days = seconds.div_euclid(SECONDS_PER_DAY);
     let second_of_day = seconds - total_days * SECONDS_PER_DAY;
 
-    let mut time = NlCalendarTime {
+    let mut time = CalendarTime {
         microsecond: (sub_second_ticks * 1_000_000 / clock % 1_000) as i32,
         millisecond: (sub_second_ticks * 1_000 / clock) as i32,
         second: (second_of_day % 60) as i32,
@@ -93,19 +92,38 @@ mod tests {
     fn epoch_and_leap_day_match_calendar() {
         let epoch = ticks_to_calendar(0);
         assert_eq!(
-            (epoch.year, epoch.month, epoch.day_of_month, epoch.day_of_week),
+            (
+                epoch.year,
+                epoch.month,
+                epoch.day_of_month,
+                epoch.day_of_week
+            ),
             (2000, 0, 1, 6)
         );
         let leap = ticks_to_calendar(59 * SECONDS_PER_DAY * TIMER_CLOCK_SPEED as i64);
         assert_eq!((leap.year, leap.month, leap.day_of_month), (2000, 1, 29));
         let before = ticks_to_calendar(-(SECONDS_PER_DAY * TIMER_CLOCK_SPEED as i64));
-        assert_eq!((before.year, before.month, before.day_of_month, before.day_of_week), (1999, 11, 31, 5));
+        assert_eq!(
+            (
+                before.year,
+                before.month,
+                before.day_of_month,
+                before.day_of_week
+            ),
+            (1999, 11, 31, 5)
+        );
     }
 
     #[test]
     fn nanoseconds_round_down_and_clamp() {
-        assert_eq!(nanoseconds_to_ticks(NANOSECONDS_PER_SECOND), TIMER_CLOCK_SPEED);
-        assert_eq!(nanoseconds_to_ticks(NANOSECONDS_PER_SECOND - 1), TIMER_CLOCK_SPEED - 1);
+        assert_eq!(
+            nanoseconds_to_ticks(NANOSECONDS_PER_SECOND),
+            TIMER_CLOCK_SPEED
+        );
+        assert_eq!(
+            nanoseconds_to_ticks(NANOSECONDS_PER_SECOND - 1),
+            TIMER_CLOCK_SPEED - 1
+        );
         assert!(nanoseconds_to_ticks(u64::MAX) < LONGEST_WAIT);
     }
 }

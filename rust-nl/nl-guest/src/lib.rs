@@ -5,11 +5,13 @@ mod guest;
 mod library;
 #[cfg(feature = "testing")]
 pub mod testing;
+mod thread;
 
 use std::ffi::{c_char, c_void};
 
 pub use guest::{Console, Fault, Guest, Memory};
 pub use library::{Call, Library, Module, Name};
+pub use thread::{NlNewThread, NlRunning, NlThreadStatus};
 
 /// Console libraries behind one list of calls.
 pub struct NlLibrary(Vec<Box<dyn Library>>);
@@ -126,6 +128,21 @@ pub struct NlConsole {
     pub pin_core: unsafe extern "C" fn(*mut c_void) -> bool,
     pub unpin_core: unsafe extern "C" fn(*mut c_void) -> bool,
     pub run_hook: unsafe extern "C" fn(*mut c_void, NlHook, u32) -> bool,
+    pub check_whole: unsafe extern "C" fn(*mut c_void, u32, u32, NlAccess) -> bool,
+    pub refuse_sized: unsafe extern "C" fn(*mut c_void, NlText, u32, u32, NlAccess),
+    pub pc: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub running: unsafe extern "C" fn(*mut c_void, *mut NlRunning) -> bool,
+    pub float_control: unsafe extern "C" fn(*mut c_void) -> u32,
+    pub thread_state: unsafe extern "C" fn(*mut c_void, u32) -> NlThreadStatus,
+    pub add_suspended_thread: unsafe extern "C" fn(*mut c_void, *const NlNewThread) -> bool,
+    pub resume_thread: unsafe extern "C" fn(*mut c_void, u32),
+    pub set_affinity: unsafe extern "C" fn(*mut c_void, u32, u8),
+    pub block_current_timed: unsafe extern "C" fn(*mut c_void, u32, u64),
+    pub take_wait_timeout: unsafe extern "C" fn(*mut c_void, u32) -> bool,
+    pub wake_thread: unsafe extern "C" fn(*mut c_void, u32),
+    pub leave_thread: unsafe extern "C" fn(*mut c_void, i32),
+    pub reschedule: unsafe extern "C" fn(*mut c_void),
+    pub stop_title: unsafe extern "C" fn(*mut c_void),
 }
 
 /// The thread that makes a call.
@@ -169,6 +186,17 @@ impl Memory for NlConsole {
     fn refuse(&mut self, reason: &str, address: u32, access: NlAccess) -> Fault {
         // SAFETY: as for `read`; the callback copies the text.
         unsafe { (self.refuse)(self.context, reason.into(), address, access) };
+        Fault
+    }
+
+    fn check_whole(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        // SAFETY: as for `read`; no pointer but `context` is passed.
+        allowed(unsafe { (self.check_whole)(self.context, address, length, access) })
+    }
+
+    fn refuse_sized(&mut self, reason: &str, address: u32, width: u32, access: NlAccess) -> Fault {
+        // SAFETY: as for `read`; the callback copies the text.
+        unsafe { (self.refuse_sized)(self.context, reason.into(), address, width, access) };
         Fault
     }
 }
@@ -235,6 +263,60 @@ impl Console for NlConsole {
 
     fn run_hook(&mut self, hook: NlHook, value: u32) -> Result<(), Fault> {
         allowed(unsafe { (self.run_hook)(self.context, hook, value) })
+    }
+
+    fn pc(&self) -> u32 {
+        unsafe { (self.pc)(self.context) }
+    }
+
+    fn running(&mut self) -> Result<NlRunning, Fault> {
+        let mut running = NlRunning::default();
+        allowed(unsafe { (self.running)(self.context, &mut running) })?;
+        Ok(running)
+    }
+
+    fn float_control(&self) -> u32 {
+        unsafe { (self.float_control)(self.context) }
+    }
+
+    fn thread_state(&self, thread: u32) -> NlThreadStatus {
+        unsafe { (self.thread_state)(self.context, thread) }
+    }
+
+    fn add_suspended_thread(&mut self, thread: &NlNewThread) -> Result<(), Fault> {
+        allowed(unsafe { (self.add_suspended_thread)(self.context, thread) })
+    }
+
+    fn resume_thread(&mut self, thread: u32) {
+        unsafe { (self.resume_thread)(self.context, thread) }
+    }
+
+    fn set_affinity(&mut self, thread: u32, affinity: u8) {
+        unsafe { (self.set_affinity)(self.context, thread, affinity) }
+    }
+
+    fn block_current_timed(&mut self, object: u32, ticks: u64) {
+        unsafe { (self.block_current_timed)(self.context, object, ticks) }
+    }
+
+    fn take_wait_timeout(&mut self, thread: u32) -> bool {
+        unsafe { (self.take_wait_timeout)(self.context, thread) }
+    }
+
+    fn wake_thread(&mut self, thread: u32) {
+        unsafe { (self.wake_thread)(self.context, thread) }
+    }
+
+    fn leave_thread(&mut self, value: i32) {
+        unsafe { (self.leave_thread)(self.context, value) }
+    }
+
+    fn reschedule(&mut self) {
+        unsafe { (self.reschedule)(self.context) }
+    }
+
+    fn stop_title(&mut self) {
+        unsafe { (self.stop_title)(self.context) }
     }
 
     fn take_task_result(&mut self) -> Option<u32> {

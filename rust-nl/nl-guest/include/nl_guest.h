@@ -13,6 +13,12 @@ typedef enum NlAccess {
   NL_ACCESS_EXECUTE,
 } NlAccess;
 
+typedef enum NlThreadStatus {
+  NL_THREAD_STATUS_UNKNOWN,
+  NL_THREAD_STATUS_LIVE,
+  NL_THREAD_STATUS_ENDED,
+} NlThreadStatus;
+
 /**
  * Console libraries behind one list of calls.
  */
@@ -34,6 +40,32 @@ typedef struct NlHook {
   void *context;
   void (*run)(void*, uint32_t);
 } NlHook;
+
+/**
+ * The thread the scheduler runs.
+ */
+typedef struct NlRunning {
+  uint32_t thread;
+  uint32_t core;
+  int32_t priority;
+} NlRunning;
+
+/**
+ * A thread for the scheduler, with the registers it starts from.
+ */
+typedef struct NlNewThread {
+  uint32_t thread;
+  uint32_t entry;
+  uint32_t lr;
+  uint32_t sp;
+  uint32_t r2;
+  uint32_t argc;
+  uint32_t argv;
+  uint32_t r13;
+  uint32_t fpscr;
+  int32_t priority;
+  uint8_t affinity;
+} NlNewThread;
 
 /**
  * The memory and the machine. `context` goes to every callback. Those that
@@ -60,6 +92,21 @@ typedef struct NlConsole {
   bool (*pin_core)(void*);
   bool (*unpin_core)(void*);
   bool (*run_hook)(void*, struct NlHook, uint32_t);
+  bool (*check_whole)(void*, uint32_t, uint32_t, enum NlAccess);
+  void (*refuse_sized)(void*, struct NlText, uint32_t, uint32_t, enum NlAccess);
+  uint32_t (*pc)(void*);
+  bool (*running)(void*, struct NlRunning*);
+  uint32_t (*float_control)(void*);
+  enum NlThreadStatus (*thread_state)(void*, uint32_t);
+  bool (*add_suspended_thread)(void*, const struct NlNewThread*);
+  void (*resume_thread)(void*, uint32_t);
+  void (*set_affinity)(void*, uint32_t, uint8_t);
+  void (*block_current_timed)(void*, uint32_t, uint64_t);
+  bool (*take_wait_timeout)(void*, uint32_t);
+  void (*wake_thread)(void*, uint32_t);
+  void (*leave_thread)(void*, int32_t);
+  void (*reschedule)(void*);
+  void (*stop_title)(void*);
 } NlConsole;
 
 /**

@@ -1,4 +1,4 @@
-use crate::{NlAccess, NlHook};
+use crate::{NlAccess, NlHook, NlNewThread, NlRunning, NlThreadStatus};
 
 const STRING_START_CAPACITY: usize = 64;
 
@@ -14,6 +14,14 @@ pub trait Memory {
     fn check(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault>;
     /// Stops the game for a reason other than a bad range.
     fn refuse(&mut self, reason: &str, address: u32, access: NlAccess) -> Fault;
+    /// Like `check`, but the range must also lie in a single mapping.
+    fn check_whole(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        self.check(address, length, access)
+    }
+    /// Like `refuse`, for an object that is not one word wide.
+    fn refuse_sized(&mut self, reason: &str, address: u32, _width: u32, access: NlAccess) -> Fault {
+        self.refuse(reason, address, access)
+    }
 }
 
 /// The clock, the alarms and the cores.
@@ -64,6 +72,43 @@ pub trait Console {
     fn run_hook(&mut self, _hook: NlHook, _value: u32) -> Result<(), Fault> {
         Ok(())
     }
+    /// Where the call was made from.
+    fn pc(&self) -> u32 {
+        0
+    }
+    /// The calling thread. Fails if the scheduler runs none.
+    fn running(&mut self) -> Result<NlRunning, Fault> {
+        Ok(NlRunning {
+            thread: self.current_thread(),
+            core: self.core(),
+            priority: 0,
+        })
+    }
+    /// The calling thread's floating-point status and control register.
+    fn float_control(&self) -> u32 {
+        0
+    }
+    fn thread_state(&self, _thread: u32) -> NlThreadStatus {
+        NlThreadStatus::Unknown
+    }
+    fn add_suspended_thread(&mut self, _thread: &NlNewThread) -> Result<(), Fault> {
+        Ok(())
+    }
+    fn resume_thread(&mut self, _thread: u32) {}
+    fn set_affinity(&mut self, _thread: u32, _affinity: u8) {}
+    /// Blocks like `block_current`, but for `ticks` at most.
+    fn block_current_timed(&mut self, _object: u32, _ticks: u64) {}
+    /// True once, after the thread's timed wait ran out.
+    fn take_wait_timeout(&mut self, _thread: u32) -> bool {
+        false
+    }
+    fn wake_thread(&mut self, _thread: u32) {}
+    /// Returns from the callback the calling thread runs, or else ends it with
+    /// `value`. Another thread may run next.
+    fn leave_thread(&mut self, _value: i32) {}
+    /// Lets another thread run; the calling one resumes after this call.
+    fn reschedule(&mut self) {}
+    fn stop_title(&mut self) {}
     /// Returns the result of the task started by this thread if it just returned.
     fn take_task_result(&mut self) -> Option<u32> {
         None

@@ -19,6 +19,8 @@ struct CallContext {
     uint32_t pc;
     HleAction action = HleAction::return_to_lr;
     std::exception_ptr fault;
+    // From a callback that cannot report it, so it is thrown after the call.
+    std::exception_ptr scheduler_fault{};
 
     template <typename Access> bool attempt(Access access) {
         try {
@@ -110,20 +112,6 @@ bool disarm_alarm(void* context, uint32_t alarm) {
     return machine && machine->disarm_alarm(alarm);
 }
 
-void block_current(void* context, uint32_t object) {
-    auto& call = *static_cast<CallContext*>(context);
-    if (call.machine != nullptr) {
-        call.machine->block_current(object);
-        call.action = HleAction::reschedule;
-    }
-}
-
-void wake_waiters(void* context, uint32_t object) {
-    if (auto* machine = static_cast<CallContext*>(context)->machine) {
-        machine->wake_waiters(object);
-    }
-}
-
 bool queue_callback(void* context, uint32_t function, uint32_t argument,
                     bool on_caller) {
     auto& call = *static_cast<CallContext*>(context);
@@ -156,15 +144,6 @@ bool scheduled(void* context) {
     return static_cast<CallContext*>(context)->machine != nullptr;
 }
 
-void sleep_current(void* context, uint64_t ticks) {
-    auto& call = *static_cast<CallContext*>(context);
-    if (call.machine != nullptr && call.cpu != nullptr) {
-        call.machine->sleep_current(ticks);
-        call.cpu->pc = call.cpu->lr;
-        call.action = HleAction::reschedule;
-    }
-}
-
 bool pin_core(void* context) {
     auto& call = *static_cast<CallContext*>(context);
     return call.attempt([&] {
@@ -188,6 +167,165 @@ bool run_hook(void* context, NlHook hook, uint32_t value) {
         [&] { hook.run(hook.context, value); });
 }
 
+bool check_whole(void* context, uint32_t address, uint32_t length,
+                 NlAccess access) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        call.memory.validate(address, length, call.pc, as_access(access));
+    });
+}
+
+void refuse_sized(void* context, NlText reason, uint32_t address,
+                  uint32_t width, NlAccess access) {
+    auto& call = *static_cast<CallContext*>(context);
+    call.attempt([&] {
+        throw GuestFault(as_string(reason), address, width, call.pc,
+                         as_access(access));
+    });
+}
+
+uint32_t call_pc(void* context) {
+    return static_cast<CallContext*>(context)->pc;
+}
+
+bool running_thread(void* context, NlRunning* out) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine != nullptr) {
+            *out = {call.machine->current_thread_address(),
+                    call.machine->current_core_id(),
+                    call.machine->current_thread_priority()};
+        }
+    });
+}
+
+uint32_t float_control(void* context) {
+    const auto* cpu = static_cast<CallContext*>(context)->cpu;
+    return cpu ? cpu->fpscr : 0;
+}
+
+NlThreadStatus thread_state(void* context, uint32_t thread) {
+    auto& call = *static_cast<CallContext*>(context);
+    NlThreadStatus status = NL_THREAD_STATUS_UNKNOWN;
+    call.attempt([&] {
+        if (call.machine != nullptr && call.machine->has_thread(thread)) {
+            status = call.machine->thread_has_ended(thread)
+                         ? NL_THREAD_STATUS_ENDED
+                         : NL_THREAD_STATUS_LIVE;
+        }
+    });
+    return status;
+}
+
+bool add_suspended_thread(void* context, const NlNewThread* thread) {
+    auto& call = *static_cast<CallContext*>(context);
+    return call.attempt([&] {
+        if (call.machine == nullptr) {
+            return;
+        }
+        CPUContext created;
+        created.pc = thread->entry;
+        created.lr = thread->lr;
+        created.gpr[1] = thread->sp;
+        created.gpr[2] = thread->r2;
+        created.gpr[3] = thread->argc;
+        created.gpr[4] = thread->argv;
+        created.gpr[13] = thread->r13;
+        created.fpscr = thread->fpscr;
+        call.machine->add_suspended_thread(thread->thread, std::move(created),
+                                           thread->priority, thread->affinity);
+    });
+}
+
+// Runs something on the scheduler, if there is one.
+template <typename Action> void schedule(void* context, Action action) {
+    auto& call = *static_cast<CallContext*>(context);
+    if (call.machine != nullptr) {
+        try {
+            action(call, *call.machine);
+        } catch (...) {
+            call.scheduler_fault = std::current_exception();
+        }
+    }
+}
+
+void block_current(void* context, uint32_t object) {
+    schedule(context, [&](CallContext& call, Machine& machine) {
+        machine.block_current(object);
+        call.action = HleAction::reschedule;
+    });
+}
+
+void sleep_current(void* context, uint64_t ticks) {
+    schedule(context, [&](CallContext& call, Machine& machine) {
+        if (call.cpu != nullptr) {
+            machine.sleep_current(ticks);
+            call.cpu->pc = call.cpu->lr;
+            call.action = HleAction::reschedule;
+        }
+    });
+}
+
+void resume_thread(void* context, uint32_t thread) {
+    schedule(context, [&](CallContext&, Machine& machine) {
+        machine.resume_thread(thread);
+    });
+}
+
+void set_affinity(void* context, uint32_t thread, uint8_t affinity) {
+    schedule(context, [&](CallContext&, Machine& machine) {
+        machine.set_thread_affinity(thread, affinity);
+    });
+}
+
+void wake_waiters(void* context, uint32_t object) {
+    schedule(context, [&](CallContext&, Machine& machine) {
+        machine.wake_waiters(object);
+    });
+}
+
+void block_current_timed(void* context, uint32_t object, uint64_t ticks) {
+    schedule(context, [&](CallContext& call, Machine& machine) {
+        machine.block_current_until(object, ticks);
+        call.action = HleAction::reschedule;
+    });
+}
+
+bool take_wait_timeout(void* context, uint32_t thread) {
+    bool timed_out = false;
+    schedule(context, [&](CallContext&, Machine& machine) {
+        timed_out = machine.take_wait_timeout(thread);
+    });
+    return timed_out;
+}
+
+void wake_thread(void* context, uint32_t thread) {
+    schedule(context, [&](CallContext&, Machine& machine) {
+        machine.wake_thread(thread);
+    });
+}
+
+void leave_thread(void* context, int32_t value) {
+    schedule(context, [&](CallContext& call, Machine& machine) {
+        if (!machine.return_from_callback()) {
+            machine.exit_current(value);
+        }
+        call.action = HleAction::reschedule;
+    });
+}
+
+void reschedule(void* context) {
+    auto& call = *static_cast<CallContext*>(context);
+    if (call.cpu != nullptr) {
+        call.cpu->pc = call.cpu->lr;
+        call.action = HleAction::reschedule;
+    }
+}
+
+void stop_title(void* context) {
+    static_cast<CallContext*>(context)->action = HleAction::exit;
+}
+
 NlConsole console_for(CallContext& call) {
     return {.context = &call,
             .read = read_memory,
@@ -208,7 +346,22 @@ NlConsole console_for(CallContext& call) {
             .sleep = sleep_current,
             .pin_core = pin_core,
             .unpin_core = unpin_core,
-            .run_hook = run_hook};
+            .run_hook = run_hook,
+            .check_whole = check_whole,
+            .refuse_sized = refuse_sized,
+            .pc = call_pc,
+            .running = running_thread,
+            .float_control = float_control,
+            .thread_state = thread_state,
+            .add_suspended_thread = add_suspended_thread,
+            .resume_thread = resume_thread,
+            .set_affinity = set_affinity,
+            .block_current_timed = block_current_timed,
+            .take_wait_timeout = take_wait_timeout,
+            .wake_thread = wake_thread,
+            .leave_thread = leave_thread,
+            .reschedule = reschedule,
+            .stop_title = stop_title};
 }
 } // namespace
 
@@ -217,7 +370,11 @@ void call_with_console(GuestMemory& memory, Machine* machine,
                        uint32_t pc) {
     CallContext call{memory, machine, nullptr, pc, HleAction::return_to_lr,
                      nullptr};
-    if (!function(console_for(call))) {
+    const bool made = function(console_for(call));
+    if (call.scheduler_fault) {
+        std::rethrow_exception(call.scheduler_fault);
+    }
+    if (!made) {
         std::rethrow_exception(call.fault);
     }
 }
@@ -242,7 +399,11 @@ void RustLibrary::register_handlers(CafeRuntime& runtime) {
                     .fpr = cpu.fpr.front().data(),
                     .lr = cpu.lr,
                     .console = console_for(call)};
-                if (!nl_library_call(library, index, &caller)) {
+                const bool made = nl_library_call(library, index, &caller);
+                if (call.scheduler_fault) {
+                    std::rethrow_exception(call.scheduler_fault);
+                }
+                if (!made) {
                     std::rethrow_exception(call.fault);
                 }
                 return call.action;

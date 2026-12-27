@@ -23,12 +23,12 @@ const OS_CONTEXT_GQR_OFFSET: u32 = 0x1BC;
 const OS_CONTEXT_PIR_OFFSET: u32 = 0x1DC;
 const OS_CONTEXT_ATTR_OFFSET: u32 = 0x304;
 
-const OS_THREAD_SIZE: u32 = 0x6A0;
+pub(crate) const OS_THREAD_SIZE: u32 = 0x6A0;
 const OS_THREAD_TAG_OFFSET: u32 = 0x320;
 const OS_THREAD_STATE_OFFSET: u32 = 0x324;
-const OS_THREAD_ATTR_OFFSET: u32 = 0x325;
+pub(crate) const OS_THREAD_ATTR_OFFSET: u32 = 0x325;
 const OS_THREAD_ID_OFFSET: u32 = 0x326;
-const OS_THREAD_SUSPEND_OFFSET: u32 = 0x328;
+pub(crate) const OS_THREAD_SUSPEND_OFFSET: u32 = 0x328;
 const OS_THREAD_PRIORITY_OFFSET: u32 = 0x32C;
 const OS_THREAD_BASE_PRIORITY_OFFSET: u32 = 0x330;
 const OS_THREAD_STACK_START_OFFSET: u32 = 0x394;
@@ -38,21 +38,20 @@ const OS_THREAD_SPECIFIC_OFFSET: u32 = 0x57C;
 const OS_THREAD_NAME_OFFSET: u32 = 0x5C0;
 const OS_THREAD_TYPE_OFFSET: u32 = 0x5BC;
 const OS_THREAD_TAG: u32 = 0x7448_7244;
-const OS_SYSTEM_INFO: u32 = 0x0100_0DA0;
+pub(crate) const OS_SYSTEM_INFO: u32 = 0x0100_0DA0;
 const BUS_CLOCK_SPEED: u32 = 248_625_000;
 const CORE_CLOCK_SPEED: u32 = 1_243_125_000;
 const THREAD_READY: u8 = 1;
-const THREAD_QUEUE_SIZE: u32 = 0x0C;
-const RENDEZVOUS_SIZE: u32 = 0x0C;
-const CALENDAR_TIME_SIZE: u32 = 0x28;
+pub(crate) const THREAD_QUEUE_SIZE: u32 = 0x0C;
+pub(crate) const RENDEZVOUS_SIZE: u32 = 0x0C;
+pub(crate) const CALENDAR_TIME_SIZE: u32 = 0x28;
 const INVALID_DC_BEGIN: u32 = 0xE800_0000;
 const INVALID_DC_END: u32 = 0xEC00_0000;
-const GHS_IOB_ENTRY_SIZE: u32 = 16;
-const GHS_IOB_COUNT: u32 = 100;
+pub(crate) const GHS_IOB_ENTRY_SIZE: u32 = 16;
+pub(crate) const GHS_IOB_COUNT: u32 = 100;
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlThreadCreateParams {
+pub struct ThreadCreateParams {
     pub thread: u32,
     pub entry: u32,
     pub stack: u32,
@@ -62,9 +61,8 @@ pub struct NlThreadCreateParams {
     pub caller_thread: u32,
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NlThreadCreateLayout {
+pub struct ThreadCreateLayout {
     pub stack_end: u32,
     pub aligned_stack: u32,
     pub attributes: u8,
@@ -130,7 +128,11 @@ pub fn uc_read_sys_config(
         let output = read_u32(memory, setting.wrapping_add(0x50))?;
         let is_word = is_language || is_country;
         if (!is_word || kind != 3 || size < 4) && (!is_parental || kind != 1 || size < 1) {
-            return Err(memory.refuse("unsupported UCReadSysConfig setting", setting, NlAccess::Read));
+            return Err(memory.refuse(
+                "unsupported UCReadSysConfig setting",
+                setting,
+                NlAccess::Read,
+            ));
         }
         memory.check(output, if is_word { 4 } else { 1 }, NlAccess::Write)?;
     }
@@ -152,11 +154,7 @@ pub fn uc_read_sys_config(
     Ok(0)
 }
 
-pub fn dynload_acquire(
-    memory: &mut dyn Memory,
-    name: u32,
-    out_handle: u32,
-) -> Result<u32, Fault> {
+pub fn dynload_acquire(memory: &mut dyn Memory, name: u32, out_handle: u32) -> Result<u32, Fault> {
     const INVALID_NAME_POINTER: u32 = 0xBAD1_000F;
     const INVALID_NAME: u32 = 0xBAD1_0010;
     const INVALID_HANDLE_POINTER: u32 = 0xBAD1_0011;
@@ -208,9 +206,8 @@ pub fn dynload_find_export(
     Ok(0)
 }
 
-#[repr(C)]
 #[derive(Clone, Copy, Debug)]
-pub struct NlThreadInit {
+pub struct ThreadInit {
     pub thread: u32,
     pub entry: u32,
     pub lr: u32,
@@ -229,7 +226,7 @@ pub struct NlThreadInit {
 }
 
 /// Clears and writes the initial OSContext, OSThread, and stack guard words.
-pub fn write_thread_struct(memory: &mut dyn Memory, init: &NlThreadInit) -> Result<(), Fault> {
+pub fn write_thread_struct(memory: &mut dyn Memory, init: &ThreadInit) -> Result<(), Fault> {
     let thread = init.thread;
     let aligned_stack = init.stack & !7;
     memory.write(thread, &[0u8; OS_THREAD_SIZE as usize])?;
@@ -247,7 +244,12 @@ pub fn write_thread_struct(memory: &mut dyn Memory, init: &NlThreadInit) -> Resu
     write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 4 * 4, 0x0006_0006)?;
     write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 5 * 4, 0x0007_0007)?;
     write_u32(memory, thread, OS_CONTEXT_PIR_OFFSET, 1)?;
-    write_u32(memory, thread, OS_CONTEXT_ATTR_OFFSET, u32::from(init.affinity))?;
+    write_u32(
+        memory,
+        thread,
+        OS_CONTEXT_ATTR_OFFSET,
+        u32::from(init.affinity),
+    )?;
 
     write_u32(memory, thread, OS_THREAD_TAG_OFFSET, OS_THREAD_TAG)?;
     write_u8(memory, thread, OS_THREAD_STATE_OFFSET, THREAD_READY)?;
@@ -343,11 +345,7 @@ pub fn set_thread_affinity(
     write_u8(memory, attr_addr, 0, (current & !7) | (affinity & 7))
 }
 
-pub fn get_thread_specific(
-    memory: &mut dyn Memory,
-    thread: u32,
-    index: u32,
-) -> Result<u32, Fault> {
+pub fn get_thread_specific(memory: &mut dyn Memory, thread: u32, index: u32) -> Result<u32, Fault> {
     if index >= 16 {
         return Err(memory.refuse("invalid thread-specific id", index, NlAccess::Read));
     }
@@ -368,12 +366,7 @@ pub fn set_thread_specific(
     if index >= 16 {
         return Err(memory.refuse("invalid thread-specific id", index, NlAccess::Write));
     }
-    write_u32(
-        memory,
-        thread,
-        OS_THREAD_SPECIFIC_OFFSET + index * 4,
-        value,
-    )
+    write_u32(memory, thread, OS_THREAD_SPECIFIC_OFFSET + index * 4, value)
 }
 
 pub fn set_thread_name(memory: &mut dyn Memory, thread: u32, name: u32) -> Result<(), Fault> {
@@ -422,11 +415,7 @@ pub const fn is_address_range_dc_valid(begin: u32, size: u32) -> bool {
         || (begin > INVALID_DC_END && end > INVALID_DC_END)
 }
 
-pub fn write_calendar_time(
-    memory: &mut dyn Memory,
-    out: u32,
-    ticks: i64,
-) -> Result<(), Fault> {
+pub fn write_calendar_time(memory: &mut dyn Memory, out: u32, ticks: i64) -> Result<(), Fault> {
     memory.check(out, CALENDAR_TIME_SIZE, NlAccess::Write)?;
     let time = crate::time::ticks_to_calendar(ticks);
     let fields = [
@@ -450,8 +439,8 @@ pub fn write_calendar_time(
 /// Validates `OSCreateThread` arguments and resolves inherited core affinity.
 pub fn validate_create_thread(
     memory: &mut dyn Memory,
-    params: &NlThreadCreateParams,
-) -> Result<NlThreadCreateLayout, Fault> {
+    params: &ThreadCreateParams,
+) -> Result<ThreadCreateLayout, Fault> {
     if (params.thread & 7) != 0 {
         return Err(memory.refuse("invalid OSThread alignment", params.thread, NlAccess::Write));
     }
@@ -480,14 +469,17 @@ pub fn validate_create_thread(
 
     let mut attributes = params.attributes;
     if (attributes & 7) == 0 {
-        let caller_attr = read_u8(memory, params.caller_thread.wrapping_add(OS_THREAD_ATTR_OFFSET))?;
+        let caller_attr = read_u8(
+            memory,
+            params.caller_thread.wrapping_add(OS_THREAD_ATTR_OFFSET),
+        )?;
         attributes |= caller_attr & 7;
     }
     let affinity = attributes & 7;
     if affinity == 0 {
         return Err(memory.refuse("thread has no affinity", params.thread, NlAccess::Write));
     }
-    Ok(NlThreadCreateLayout {
+    Ok(ThreadCreateLayout {
         stack_end,
         aligned_stack,
         attributes,
@@ -555,7 +547,10 @@ mod tests {
         assert_eq!(dynload_acquire(&mut ram, name, out).unwrap(), 0);
         let handle = read_u32(&ram, out).unwrap();
         assert_eq!(handle, ERREULA_HANDLE);
-        assert_eq!(dynload_find_export(&mut ram, handle, 0, name, out).unwrap(), 0);
+        assert_eq!(
+            dynload_find_export(&mut ram, handle, 0, name, out).unwrap(),
+            0
+        );
         assert_eq!(read_u32(&ram, out).unwrap(), ERREULA_STUB);
     }
 
@@ -594,7 +589,7 @@ mod tests {
         let stack_top = BASE + 0xF04;
         write_u8(&mut ram, caller, OS_THREAD_ATTR_OFFSET, 0b010).unwrap();
 
-        let params = NlThreadCreateParams {
+        let params = ThreadCreateParams {
             thread,
             entry: BASE + 0x100,
             stack: stack_top,
@@ -627,10 +622,24 @@ mod tests {
         let alias = 0xC000_5AB0;
         let flocks = 0x0100_2000;
         assert_eq!(ghs_flock_ptr(base, alias, base, flocks), Some(flocks));
-        assert_eq!(ghs_flock_ptr(base, alias, base + 0x20, flocks), Some(flocks + 8));
-        assert_eq!(ghs_flock_ptr(base, alias, alias + 0x10, flocks), Some(flocks + 4));
+        assert_eq!(
+            ghs_flock_ptr(base, alias, base + 0x20, flocks),
+            Some(flocks + 8)
+        );
+        assert_eq!(
+            ghs_flock_ptr(base, alias, alias + 0x10, flocks),
+            Some(flocks + 4)
+        );
         assert_eq!(ghs_flock_ptr(base, alias, base + 0x04, flocks), None);
-        assert_eq!(ghs_flock_ptr(base, alias, base + GHS_IOB_COUNT * GHS_IOB_ENTRY_SIZE, flocks), None);
+        assert_eq!(
+            ghs_flock_ptr(
+                base,
+                alias,
+                base + GHS_IOB_COUNT * GHS_IOB_ENTRY_SIZE,
+                flocks
+            ),
+            None
+        );
 
         let mut ram = Ram(vec![0; 0x20]);
         write_shared_font_ptrs(&mut ram, BASE, BASE + 4, 0x1234_0000, 0x5678).unwrap();

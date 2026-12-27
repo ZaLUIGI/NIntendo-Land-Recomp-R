@@ -2,15 +2,10 @@
 
 #include "nl_coreinit.h"
 #include "runtime/cafe_runtime.h"
-#include "runtime/machine.h"
-#include "runtime/rust_library.h"
 
 #include <algorithm>
 #include <array>
-#include <limits>
-#include <fstream>
 #include <stdexcept>
-#include <iterator>
 #include <string>
 
 namespace nwii::runtime {
@@ -18,78 +13,45 @@ namespace {
 constexpr uint32_t kErreulaStub = 0xC1000000;
 constexpr uint32_t kYaz0Decompress = 0x0275F480;
 
-constexpr uint32_t kCalendarTimeSize = 0x28;
-constexpr uint32_t kMainCoreId = 1;
-
 template <typename Function>
-void with_coreinit(GuestMemory& memory, uint32_t pc, Function function) {
+void with_console(GuestMemory& memory, uint32_t pc, Function function) {
     call_with_console(
         memory, nullptr,
-        [&](const NlConsole& console) {
-            NlConsole mutable_console = console;
-            return function(&mutable_console);
-        },
-        pc);
-}
-void wake_thread_callback(void* context, uint32_t thread) {
-    static_cast<Machine*>(context)->wake_thread(thread);
+        [&](const NlConsole& console) { return function(&console); }, pc);
 }
 
-HleAction apply_sync(const NlSyncResult& result, CPUContext& cpu,
-                     Machine& machine) {
-    switch (result.outcome) {
-    case NL_SYNC_OUTCOME_RETURN:
-        if (result.write_r3) {
-            cpu.gpr[3] = result.return_value;
-        }
-        return HleAction::return_to_lr;
-    case NL_SYNC_OUTCOME_BLOCK:
-        machine.block_current(result.wait_object);
-        return HleAction::reschedule;
-    case NL_SYNC_OUTCOME_BLOCK_TIMED:
-        machine.block_current_until(result.wait_object, result.timeout_ticks);
-        return HleAction::reschedule;
-    case NL_SYNC_OUTCOME_RESCHEDULE:
-        if (result.write_r3) {
-            cpu.gpr[3] = result.return_value;
-        }
-        cpu.pc = cpu.lr;
-        return HleAction::reschedule;
-    }
-    return HleAction::return_to_lr;
+uint32_t heap(GuestMemory& memory, const NlCoreinit* state, NlHeapCall call,
+              std::array<uint32_t, 3> arguments, uint32_t pc) {
+    uint32_t result = 0;
+    with_console(memory, pc, [&](const NlConsole* console) {
+        return nl_coreinit_heap(state, console, call, arguments.data(),
+                                &result);
+    });
+    return result;
+}
+
+// The lowest address the title imported `symbol` of coreinit at, or zero.
+uint32_t import_address(const ExecutionImage& image, const char* symbol) {
+    const auto found = std::find_if(
+        image.imports.begin(), image.imports.end(), [&](const auto& item) {
+            return item.second.module == "coreinit" &&
+                   item.second.symbol == symbol;
+        });
+    return found == image.imports.end() ? 0 : found->first;
 }
 } // namespace
 
-void CafeCoreinit::HeapsDeleter::operator()(Heaps* heaps) const {
-    nl_heaps_free(heaps);
-}
-
-void CafeCoreinit::SyncDeleter::operator()(Sync* sync) const {
-    nl_sync_free(sync);
-}
-
-void CafeCoreinit::seed_mutex_for_test(uint32_t address, uint32_t owner,
-                                       uint32_t recursion) {
-    nl_sync_seed_mutex(sync_.get(), address, owner, recursion);
-}
-
-uint32_t CafeCoreinit::mutex_owner_for_test(uint32_t address) const {
-    return nl_sync_mutex_owner(sync_.get(), address);
-}
-
-uint32_t CafeCoreinit::mutex_recursion_for_test(uint32_t address) const {
-    return nl_sync_mutex_recursion(sync_.get(), address);
-}
-
-void CafeCoreinit::seed_message_queue_for_test(uint32_t address) {
-    nl_sync_seed_message_queue(sync_.get(), address);
+void CafeCoreinit::Free::operator()(NlCoreinit* state) const {
+    nl_coreinit_free(state);
 }
 
 CafeCoreinit::CafeCoreinit(
     ExecutionImage& image,
     std::optional<std::filesystem::path> shared_font)
-    : image_(image), memory_(image.memory), heaps_(nl_heaps_new()),
-      sync_(nl_sync_new()) {
+    : image_(image), memory_(image.memory), state_(nl_coreinit_new()),
+      library_(nl_coreinit_library(state_.get())),
+      dynload_alloc_(nl_coreinit_dynload(state_.get())->alloc),
+      dynload_free_(nl_coreinit_dynload(state_.get())->free) {
     constexpr std::array ranges{
         std::pair{abi::kCafeSystemStart, abi::kCafeSystemEnd},
         std::pair{abi::kMem2Heap, abi::kMem2End},
@@ -105,166 +67,121 @@ CafeCoreinit::CafeCoreinit(
                                  error.what());
     }
 
-    with_coreinit(memory_, 0, [&](NlConsole* console) {
-        return nl_heaps_write_base_headers(heaps_.get(), console);
-    });
-    init_mutex(abi::kGhsMutex, 0);
-    with_coreinit(memory_, 0, [&](NlConsole* console) {
-        return nl_coreinit_write_system_info(console);
+    with_console(memory_, 0, [&](const NlConsole* console) {
+        return nl_coreinit_start(state_.get(), console);
     });
     for (const auto& [address, import] : image_.imports) {
         if (import.module == "coreinit" && import.symbol == "_iob") {
             constexpr uint32_t imported_iob_prefix = 0x20;
-            // ponytail: startup uses three FILE entries; fully relocate data
-            // imports before supporting the complete GHS stream table.
+            // Startup uses three FILE entries; the whole GHS stream table
+            // needs the data imports relocated.
             memory_.map(address + imported_iob_prefix, 0x30,
                         {true, true, false});
             memory_.patch32(address, abi::kGhsIob);
         }
     }
     if (shared_font) {
-        std::ifstream input(*shared_font, std::ios::binary);
-        if (!input) {
+        const auto path = shared_font->u8string();
+        switch (nl_coreinit_load_font(
+            state_.get(),
+            {reinterpret_cast<const uint8_t*>(path.data()), path.size()})) {
+        case NL_FONT_STATUS_LOADED:
+            break;
+        case NL_FONT_STATUS_UNOPENABLE:
             throw std::invalid_argument("cannot open shared font: " +
                                         shared_font->string());
-        }
-        shared_font_.assign(std::istreambuf_iterator<char>{input},
-                            std::istreambuf_iterator<char>{});
-        if (shared_font_.empty() ||
-            shared_font_.size() > std::numeric_limits<uint32_t>::max()) {
+        case NL_FONT_STATUS_INVALID:
             throw std::invalid_argument("invalid shared font: " +
                                         shared_font->string());
         }
     }
 }
 
-void CafeCoreinit::attach_machine(Machine& machine) { machine_ = &machine; }
-
-[[noreturn]] void CafeCoreinit::fault(const char* reason, uint32_t address,
-                                      uint32_t width, uint32_t pc,
-                                      MemoryAccess access) const {
-    throw GuestFault(reason, address, width, pc, access);
-}
-
-bool& CafeCoreinit::interrupt_state(uint32_t pc) {
-    if (machine_ == nullptr || machine_->current_core_id() >= 3) {
-        fault("interrupt state requires Cafe core", pc, 4, pc);
-    }
-    return interrupts_enabled_[machine_->current_core_id()];
-}
-
-void CafeCoreinit::validate_range(uint32_t address, uint32_t size, uint32_t pc,
-                                  MemoryAccess access) const {
-    memory_.validate(address, size, pc, access);
+void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
+    image_.imports.try_emplace(
+        kErreulaStub, ImportTarget{"erreula", "unrendered_stub"});
+    image_.imports.try_emplace(
+        kYaz0Decompress, ImportTarget{"runtime", "Yaz0Decompress"});
+    nl_coreinit_set_imports(state_.get(),
+                            import_address(image_, "OSExitThread"),
+                            import_address(image_, "_iob"));
+    library_.register_handlers(runtime);
 }
 
 uint32_t CafeCoreinit::base_heap(uint32_t type, uint32_t pc) const {
-    uint32_t handle = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_base_heap(console, type, &handle);
-    });
-    return handle;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_BASE_HEAP, {type}, pc);
 }
 
 uint32_t CafeCoreinit::create_expanded_heap(uint32_t base, uint32_t size,
                                             uint32_t flags, uint32_t pc) {
-    uint32_t handle = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_create_expanded(heaps_.get(), console, base, size,
-                                        flags, &handle);
-    });
-    return handle;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_CREATE_EXPANDED,
+                {base, size, flags}, pc);
 }
 
 uint32_t CafeCoreinit::destroy_expanded_heap(uint32_t handle, uint32_t pc) {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_destroy_expanded(heaps_.get(), console, handle, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_DESTROY_EXPANDED,
+                {handle}, pc);
 }
 
 uint32_t CafeCoreinit::create_frame_heap(uint32_t base, uint32_t size,
                                          uint32_t flags, uint32_t pc) {
-    uint32_t handle = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_create_frame(heaps_.get(), console, base, size, flags,
-                                     &handle);
-    });
-    return handle;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_CREATE_FRAME,
+                {base, size, flags}, pc);
 }
 
 uint32_t CafeCoreinit::destroy_frame_heap(uint32_t handle, uint32_t pc) {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_destroy_frame(heaps_.get(), console, handle, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_DESTROY_FRAME, {handle},
+                pc);
 }
 
 uint32_t CafeCoreinit::allocate_frame(uint32_t handle, uint32_t size,
                                       int32_t alignment, uint32_t pc) {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_alloc_frame(heaps_.get(), console, handle, size,
-                                    alignment, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_ALLOC_FRAME,
+                {handle, size, static_cast<uint32_t>(alignment)}, pc);
 }
 
 uint32_t CafeCoreinit::frame_allocatable(uint32_t handle, int32_t alignment,
                                          uint32_t pc) const {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_frame_allocatable(heaps_.get(), console, handle,
-                                          alignment, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_FRAME_ALLOCATABLE,
+                {handle, static_cast<uint32_t>(alignment)}, pc);
 }
 
 uint32_t CafeCoreinit::allocate_expanded(uint32_t handle, uint32_t size,
                                          int32_t alignment, uint32_t pc) {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_alloc_expanded(heaps_.get(), console, handle, size,
-                                       alignment, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_ALLOC_EXPANDED,
+                {handle, size, static_cast<uint32_t>(alignment)}, pc);
 }
 
 void CafeCoreinit::free_expanded(uint32_t handle, uint32_t address,
                                  uint32_t pc) {
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_free_expanded(heaps_.get(), console, handle, address);
-    });
+    heap(memory_, state_.get(), NL_HEAP_CALL_FREE_EXPANDED, {handle, address},
+         pc);
 }
 
 uint32_t CafeCoreinit::expanded_allocatable(uint32_t handle,
                                             int32_t alignment,
                                             uint32_t pc) const {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_expanded_allocatable(heaps_.get(), console, handle,
-                                             alignment, &out);
-    });
-    return out;
+    return heap(memory_, state_.get(), NL_HEAP_CALL_EXPANDED_ALLOCATABLE,
+                {handle, static_cast<uint32_t>(alignment)}, pc);
 }
 
 uint32_t CafeCoreinit::expanded_total_free(uint32_t handle,
                                            uint32_t pc) const {
-    uint32_t out = 0;
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_heaps_expanded_total_free(heaps_.get(), console, handle,
-                                            &out);
+    return heap(memory_, state_.get(), NL_HEAP_CALL_EXPANDED_TOTAL_FREE,
+                {handle}, pc);
+}
+
+void CafeCoreinit::init_mutex(uint32_t address, uint32_t pc) {
+    with_console(memory_, pc, [&](const NlConsole* console) {
+        return nl_coreinit_init_mutex(state_.get(), console, address);
     });
-    return out;
 }
 
 void CafeCoreinit::initialize_thread(uint32_t address, uint16_t id,
                                      int32_t priority, uint32_t stack_start,
                                      uint32_t stack_end) {
-    validate_range(address, abi::kOsThreadSize, 0, MemoryAccess::write);
-    with_coreinit(memory_, 0, [&](NlConsole* console) {
+    memory_.validate(address, abi::kOsThreadSize, 0, MemoryAccess::write);
+    with_console(memory_, 0, [&](const NlConsole* console) {
         return nl_coreinit_init_boot_thread(console, address, id, priority,
                                             stack_start, stack_end);
     });
@@ -274,1083 +191,43 @@ void CafeCoreinit::set_thread_state(uint32_t address, uint8_t state) {
     abi::write_u8(memory_, address, abi::kOsThreadStateOffset, state, 0);
 }
 
-void CafeCoreinit::init_mutex(uint32_t address, uint32_t pc) {
-    if ((address & 3) != 0) {
-        fault("invalid mutex alignment", address, abi::kOsMutexSize, pc);
-    }
-    validate_range(address, abi::kOsMutexSize, pc, MemoryAccess::write);
-    with_coreinit(memory_, pc, [&](NlConsole* console) {
-        return nl_sync_init_mutex(sync_.get(), console, address);
-    });
-}
-
-HleAction CafeCoreinit::lock_mutex(uint32_t address, CPUContext& cpu) {
-    if ((address & 3) != 0) {
-        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
-    }
-    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("mutex requires Cafe scheduler", address, abi::kOsMutexSize,
-              cpu.pc);
-    }
-    NlSyncResult result{};
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_lock_mutex(sync_.get(), console, address,
-                                  machine_->current_thread_address(),
-                                  machine_->current_thread_priority(),
-                                  &result);
-    });
-    return apply_sync(result, cpu, *machine_);
-}
-
-HleAction CafeCoreinit::try_lock_mutex(uint32_t address, CPUContext& cpu) {
-    if ((address & 3) != 0) {
-        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
-    }
-    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("mutex requires Cafe scheduler", address, abi::kOsMutexSize,
-              cpu.pc);
-    }
-    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::write);
-    uint32_t locked = 0;
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_try_lock_mutex(sync_.get(), console, address,
-                                      machine_->current_thread_address(),
-                                      &locked);
-    });
-    cpu.gpr[3] = locked;
-    return HleAction::return_to_lr;
-}
-
-HleAction CafeCoreinit::unlock_mutex(uint32_t address, CPUContext& cpu) {
-    if ((address & 3) != 0) {
-        fault("invalid mutex alignment", address, abi::kOsMutexSize, cpu.pc);
-    }
-    validate_range(address, abi::kOsMutexSize, cpu.pc, MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("mutex unlock by non-owner", address, abi::kOsMutexSize,
-              cpu.pc);
-    }
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_unlock_mutex(sync_.get(), console, address,
-                                    machine_->current_thread_address(),
-                                    machine_, wake_thread_callback);
-    });
-    return HleAction::return_to_lr;
-}
-
-uint32_t CafeCoreinit::pointer_to_mutex(CPUContext& cpu,
-                                        GuestMemory& memory) const {
-    const uint32_t pointer = cpu.gpr[3];
-    if ((pointer & 3) != 0) {
-        fault("invalid GHS mutex pointer alignment", pointer, 4, cpu.pc);
-    }
-    validate_range(pointer, 4, cpu.pc, MemoryAccess::read);
-    return memory.read32(pointer, cpu.pc);
-}
-
-HleAction CafeCoreinit::wait_event(CPUContext& cpu, bool timed) {
-    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("event requires Cafe scheduler", cpu.gpr[3], abi::kOsEventSize,
-              cpu.pc);
-    }
-    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::write);
-    const uint32_t current = machine_->current_thread_address();
-    const uint64_t timeout_nanoseconds =
-        uint64_t{cpu.gpr[5]} << 32 | cpu.gpr[6];
-    const bool timed_out = timed && machine_->take_wait_timeout(current);
-    NlSyncResult result{};
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_wait_event(sync_.get(), console, cpu.gpr[3], current,
-                                  machine_->current_thread_priority(), timed,
-                                  timeout_nanoseconds, timed_out, &result);
-    });
-    return apply_sync(result, cpu, *machine_);
-}
-
 void CafeCoreinit::cancel_timed_wait(uint32_t thread, uint32_t wait_object) {
-    with_coreinit(memory_, 0, [&](NlConsole* console) {
-        return nl_sync_cancel_timed_wait(sync_.get(), console, thread,
-                                         wait_object);
+    with_console(memory_, 0, [&](const NlConsole* console) {
+        return nl_coreinit_cancel_timed_wait(state_.get(), console, thread,
+                                             wait_object);
     });
 }
 
-HleAction CafeCoreinit::join_thread(CPUContext& cpu) {
-    const uint32_t thread = cpu.gpr[3];
-    const uint32_t exit_value_out = cpu.gpr[4];
-    if (machine_ == nullptr || !machine_->has_thread(thread)) {
-        fault("unknown Cafe thread", thread, abi::kOsThreadSize, cpu.pc);
-    }
-    if (!machine_->thread_has_ended(thread)) {
-        if ((abi::read_u8(memory_, thread, abi::kOsThreadAttrOffset,
-                          cpu.pc) &
-             abi::kOsThreadAttrDetached) != 0) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        }
-        machine_->block_current(thread + abi::kOsThreadJoinQueueOffset);
-        return HleAction::reschedule;
-    }
-    if (exit_value_out != 0) {
-        memory_.write32(exit_value_out,
-                        abi::read_u32(memory_, thread,
-                                      abi::kOsThreadExitValueOffset, cpu.pc),
-                        cpu.pc);
-    }
-    cpu.gpr[3] = 1;
-    return HleAction::return_to_lr;
+uint64_t CafeCoreinit::ticks() const {
+    return nl_coreinit_ticks(state_.get());
 }
 
-HleAction CafeCoreinit::signal_event(CPUContext& cpu, bool all) {
-    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("event requires Cafe scheduler", cpu.gpr[3], abi::kOsEventSize,
-              cpu.pc);
-    }
-    validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc, MemoryAccess::write);
-    NlSyncResult result{};
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_signal_event(sync_.get(), console, cpu.gpr[3], all,
-                                    machine_, wake_thread_callback, &result);
-    });
-    return apply_sync(result, cpu, *machine_);
+void CafeCoreinit::advance_ticks(uint64_t delta) {
+    nl_coreinit_advance_ticks(state_.get(), delta);
 }
 
-HleAction CafeCoreinit::send_message(CPUContext& cpu) {
-    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
-                   MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("message queue requires Cafe scheduler", cpu.gpr[3],
-              abi::kOsMessageQueueSize, cpu.pc);
-    }
-    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
-                   MemoryAccess::write);
-    NlSyncResult result{};
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_send_message(sync_.get(), console, cpu.gpr[3],
-                                    cpu.gpr[4], cpu.gpr[5],
-                                    machine_->current_thread_address(),
-                                    machine_->current_thread_priority(),
-                                    machine_, wake_thread_callback, &result);
-    });
-    return apply_sync(result, cpu, *machine_);
+bool CafeCoreinit::home_button_menu_enabled() const {
+    return nl_coreinit_home_button_menu_enabled(state_.get());
 }
 
-HleAction CafeCoreinit::receive_message(CPUContext& cpu) {
-    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
-                   MemoryAccess::read);
-    if (machine_ == nullptr) {
-        fault("message queue requires Cafe scheduler", cpu.gpr[3],
-              abi::kOsMessageQueueSize, cpu.pc);
-    }
-    validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
-                   MemoryAccess::write);
-    NlSyncResult result{};
-    with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-        return nl_sync_receive_message(
-            sync_.get(), console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5],
-            machine_->current_thread_address(),
-            machine_->current_thread_priority(), machine_,
-            wake_thread_callback, &result);
-    });
-    return apply_sync(result, cpu, *machine_);
+uint8_t CafeCoreinit::disabled_interrupts_mask() const {
+    return nl_coreinit_disabled_interrupts_mask(state_.get());
 }
 
-void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
-    image_.imports.try_emplace(
-        kErreulaStub, ImportTarget{"erreula", "unrendered_stub"});
-    runtime.register_handler(
-        "erreula", "unrendered_stub",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    image_.imports.try_emplace(
-        kYaz0Decompress, ImportTarget{"runtime", "Yaz0Decompress"});
-    runtime.register_handler(
-        "runtime", "Yaz0Decompress",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_yaz0_decompress(console, cpu.gpr[3],
-                                                   cpu.gpr[4]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMAllocFromDefaultHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = allocate_expanded(abi::kMem2Heap, cpu.gpr[3], 8,
-                                           cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMAllocFromDefaultHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = allocate_expanded(
-                abi::kMem2Heap, cpu.gpr[3], static_cast<int32_t>(cpu.gpr[4]),
-                cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMFreeToDefaultHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            free_expanded(abi::kMem2Heap, cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMCreateExpHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = create_expanded_heap(cpu.gpr[3], cpu.gpr[4],
-                                              cpu.gpr[5], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMDestroyExpHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = destroy_expanded_heap(cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMAllocFromExpHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = allocate_expanded(
-                cpu.gpr[3], cpu.gpr[4], static_cast<int32_t>(cpu.gpr[5]),
-                cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMFreeToExpHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (cpu.gpr[4] != 0) {
-                free_expanded(cpu.gpr[3], cpu.gpr[4], cpu.pc);
-            }
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMCreateFrmHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] =
-                create_frame_heap(cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMDestroyFrmHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = destroy_frame_heap(cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMAllocFromFrmHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = allocate_frame(cpu.gpr[3], cpu.gpr[4],
-                                        static_cast<int32_t>(cpu.gpr[5]),
-                                        cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMGetAllocatableSizeForExpHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = expanded_allocatable(
-                cpu.gpr[3], static_cast<int32_t>(cpu.gpr[4]), cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMGetAllocatableSizeForFrmHeapEx",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = frame_allocatable(
-                cpu.gpr[3], static_cast<int32_t>(cpu.gpr[4]), cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMGetBaseHeapHandle",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = base_heap(cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "MEMGetTotalFreeSizeForExpHeap",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = expanded_total_free(cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSBlockMove",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
-                                           cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSBlockSet",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memset(console, cpu.gpr[3],
-                                          static_cast<uint8_t>(cpu.gpr[4]),
-                                          cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSMemoryBarrier",
-        [](CPUContext&, GuestMemory&) { return HleAction::return_to_lr; });
-    runtime.register_handler(
-        "coreinit", "DCZeroRange",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memset(console, cpu.gpr[3], 0, cpu.gpr[4]);
-            });
-            return HleAction::return_to_lr;
-        });
-    const auto flush_range = [](CPUContext& cpu, GuestMemory& memory) {
-        // The host runtime has unified CPU/GPU memory and no emulated data
-        // cache, so Cafe cache range operations only preflight their source.
-        memory.validate_range(cpu.gpr[3], cpu.gpr[4], cpu.pc,
-                              MemoryAccess::read);
-        return HleAction::return_to_lr;
-    };
-    runtime.register_handler("coreinit", "DCFlushRange", flush_range);
-    runtime.register_handler("coreinit", "DCFlushRangeNoSync", flush_range);
-    runtime.register_handler("coreinit", "DCStoreRange", flush_range);
-    runtime.register_handler("coreinit", "DCStoreRangeNoSync", flush_range);
-    runtime.register_handler("coreinit", "DCInvalidateRange", flush_range);
-    runtime.register_handler(
-        "coreinit", "OSIsAddressRangeDCValid",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = nl_coreinit_is_address_range_dc_valid(
-                cpu.gpr[3], cpu.gpr[4]);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "UCOpen",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "UCClose",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "UCReadSysConfig",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            uint32_t status = 0;
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_uc_read_sys_config(
-                    console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], &status);
-            });
-            cpu.gpr[3] = status;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetSharedData",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            constexpr uint32_t standard_font = 2;
-            if (cpu.gpr[3] != standard_font || shared_font_.empty() ||
-                cpu.gpr[5] == 0 || cpu.gpr[6] == 0) {
-                cpu.gpr[3] = 0;
-                return HleAction::return_to_lr;
-            }
-            if (shared_font_address_ == 0) {
-                shared_font_address_ = allocate_expanded(
-                    abi::kMem2Heap, static_cast<uint32_t>(shared_font_.size()),
-                    64, cpu.pc);
-                for (size_t index = 0; index < shared_font_.size(); ++index) {
-                    memory.write8(
-                        shared_font_address_ + static_cast<uint32_t>(index),
-                        shared_font_[index], cpu.pc);
-                }
-            }
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_write_shared_font_ptrs(
-                    console, cpu.gpr[5], cpu.gpr[6], shared_font_address_,
-                    static_cast<uint32_t>(shared_font_.size()));
-            });
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "IMDisableDim",
-        [this](CPUContext& cpu, GuestMemory&) {
-            dim_enabled_ = false;
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSDynLoad_Acquire",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            if (cpu.gpr[3] != 0 && cpu.gpr[4] != 0) {
-                memory.validate(cpu.gpr[4], 4, cpu.pc, MemoryAccess::write);
-            }
-            uint32_t status = 0;
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_dynload_acquire(console, cpu.gpr[3],
-                                                   cpu.gpr[4], &status);
-            });
-            cpu.gpr[3] = status;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSDynLoad_FindExport",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            if (cpu.gpr[6] != 0) {
-                memory.validate(cpu.gpr[6], 4, cpu.pc, MemoryAccess::write);
-            }
-            uint32_t status = 0;
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_dynload_find_export(
-                    console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6],
-                    &status);
-            });
-            cpu.gpr[3] = status;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSDynLoad_SetAllocator",
-        [this](CPUContext& cpu, GuestMemory&) {
-            constexpr uint32_t invalid_allocator = 0xBAD10017;
-            if (cpu.gpr[3] == 0 || cpu.gpr[4] == 0) {
-                cpu.gpr[3] = invalid_allocator;
-                return HleAction::return_to_lr;
-            }
-            dynload_alloc_ = cpu.gpr[3];
-            dynload_free_ = cpu.gpr[4];
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSCreateThread",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("thread creation requires Cafe scheduler", cpu.pc, 4,
-                      cpu.pc);
-            }
+void CafeCoreinit::seed_mutex_for_test(uint32_t address, uint32_t owner,
+                                       uint32_t recursion) {
+    nl_coreinit_seed_mutex(state_.get(), address, owner, recursion);
+}
 
-            const uint32_t thread = cpu.gpr[3];
-            const uint32_t entry = cpu.gpr[4];
-            const uint32_t argc = cpu.gpr[5];
-            const uint32_t argv = cpu.gpr[6];
-            const uint32_t stack = cpu.gpr[7];
-            const uint32_t stack_size = cpu.gpr[8];
-            const int32_t priority = static_cast<int32_t>(cpu.gpr[9]);
-            if (machine_->has_thread(thread) &&
-                !machine_->thread_has_ended(thread)) {
-                fault("duplicate OSThread", thread, abi::kOsThreadSize,
-                      cpu.pc, MemoryAccess::write);
-            }
-            const NlThreadCreateParams create_params{
-                .thread = thread,
-                .entry = entry,
-                .stack = stack,
-                .stack_size = stack_size,
-                .priority = priority,
-                .attributes = static_cast<uint8_t>(cpu.gpr[10]),
-                .caller_thread = machine_->current_thread_address(),
-            };
-            NlThreadCreateLayout layout{};
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_validate_create_thread(
-                    console, &create_params, &layout);
-            });
+uint32_t CafeCoreinit::mutex_owner_for_test(uint32_t address) const {
+    return nl_coreinit_mutex_owner(state_.get(), address);
+}
 
-            const auto exit_import = std::find_if(
-                image_.imports.begin(), image_.imports.end(),
-                [](const auto& item) {
-                    return item.second.module == "coreinit" &&
-                           item.second.symbol == "OSExitThread";
-                });
-            if (exit_import == image_.imports.end()) {
-                fault("missing OSExitThread import", entry, 4, cpu.pc,
-                      MemoryAccess::execute);
-            }
-            const uint32_t stack_end = layout.stack_end;
-            const uint32_t aligned_stack = layout.aligned_stack;
-            const uint8_t attributes = layout.attributes;
-            const uint8_t affinity = layout.affinity;
+uint32_t CafeCoreinit::mutex_recursion_for_test(uint32_t address) const {
+    return nl_coreinit_mutex_recursion(state_.get(), address);
+}
 
-            CPUContext created;
-            created.pc = entry;
-            created.lr = exit_import->first;
-            created.gpr[1] = aligned_stack - 8;
-            created.gpr[2] = cpu.gpr[2];
-            created.gpr[3] = argc;
-            created.gpr[4] = argv;
-            created.gpr[13] = cpu.gpr[13];
-            created.fpscr = 4 | (cpu.fpscr & 0xF8);
-
-            const NlThreadInit init{
-                .thread = thread,
-                .entry = entry,
-                .lr = created.lr,
-                .argc = argc,
-                .argv = argv,
-                .stack = stack,
-                .stack_end = stack_end,
-                .sp = created.gpr[1],
-                .r2 = created.gpr[2],
-                .r13 = created.gpr[13],
-                .fpscr = created.fpscr,
-                .priority = priority,
-                .thread_id = next_thread_id_,
-                .attributes = attributes,
-                .affinity = affinity,
-            };
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_write_thread_struct(console, &init);
-            });
-            machine_->add_suspended_thread(thread, std::move(created),
-                                           priority, affinity);
-            ++next_thread_id_;
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSExitThread",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("thread exit requires Cafe scheduler", cpu.pc, 4,
-                      cpu.pc);
-            }
-            if (!machine_->return_from_callback()) {
-                machine_->exit_current(static_cast<int32_t>(cpu.gpr[3]));
-            }
-            return HleAction::reschedule;
-        });
-    runtime.register_handler("coreinit", "_Exit",
-                             [](CPUContext&, GuestMemory&) {
-                                 return HleAction::exit;
-                             });
-    runtime.register_handler(
-        "coreinit", "OSYieldThread",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("thread yield requires Cafe scheduler", cpu.pc, 4,
-                      cpu.pc);
-            }
-            cpu.pc = cpu.lr;
-            return HleAction::reschedule;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetCoreId",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("core id requires Cafe scheduler", cpu.pc, 4, cpu.pc);
-            }
-            cpu.gpr[3] = machine_->current_core_id();
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSDisableInterrupts",
-        [this](CPUContext& cpu, GuestMemory&) {
-            bool& enabled = interrupt_state(cpu.pc);
-            const bool previous = enabled;
-            enabled = false;
-            cpu.gpr[3] = previous;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSEnableInterrupts",
-        [this](CPUContext& cpu, GuestMemory&) {
-            bool& enabled = interrupt_state(cpu.pc);
-            const bool previous = enabled;
-            enabled = true;
-            cpu.gpr[3] = previous;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSRestoreInterrupts",
-        [this](CPUContext& cpu, GuestMemory&) {
-            bool& enabled = interrupt_state(cpu.pc);
-            const bool previous = enabled;
-            enabled = cpu.gpr[3] != 0;
-            cpu.gpr[3] = previous;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSIsInterruptEnabled",
-        [this](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = interrupt_state(cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetMainCoreId",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = kMainCoreId;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetCurrentThread",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("current thread requires Cafe scheduler", cpu.pc, 4,
-                      cpu.pc);
-            }
-            cpu.gpr[3] = machine_->current_thread_address();
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetSystemInfo",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = abi::kOsSystemInfo;
-            return HleAction::return_to_lr;
-        });
-    const char* const clock_symbols[] = {"OSGetSystemTime", "OSGetTime"};
-    for (const char* symbol : clock_symbols) {
-        runtime.register_handler(
-            "coreinit", symbol,
-            [this](CPUContext& cpu, GuestMemory&) {
-                const uint64_t time =
-                    machine_ == nullptr ? ticks_
-                                        : machine_->current_time_ticks();
-                cpu.gpr[3] = static_cast<uint32_t>(time >> 32);
-                cpu.gpr[4] = static_cast<uint32_t>(time);
-                return HleAction::return_to_lr;
-            });
-    }
-    runtime.register_handler(
-        "coreinit", "OSTicksToCalendarTime",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t out = cpu.gpr[5];
-            validate_range(out, kCalendarTimeSize, cpu.pc,
-                           MemoryAccess::write);
-            const int64_t ticks = static_cast<int64_t>(
-                static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_write_calendar_time(console, out, ticks);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetTick",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint64_t time =
-                machine_ == nullptr ? ticks_ : machine_->current_time_ticks();
-            cpu.gpr[3] = static_cast<uint32_t>(time);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetThreadSpecific",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("invalid thread-specific id", cpu.gpr[3], 4, cpu.pc);
-            }
-            uint32_t value = 0;
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_get_thread_specific(
-                    console, machine_->current_thread_address(), cpu.gpr[3],
-                    &value);
-            });
-            cpu.gpr[3] = value;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSGetThreadPriority",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t thread = cpu.gpr[3];
-            validate_range(thread, abi::kOsThreadSize, cpu.pc,
-                           MemoryAccess::read);
-            uint32_t priority = 0;
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_get_thread_priority(console, thread,
-                                                       &priority);
-            });
-            cpu.gpr[3] = priority;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSResumeThread",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t thread = cpu.gpr[3];
-            const uint32_t counter_address =
-                thread + abi::kOsThreadSuspendOffset;
-            memory_.validate(counter_address, 4, cpu.pc,
-                             MemoryAccess::read);
-            memory_.validate(counter_address, 4, cpu.pc,
-                             MemoryAccess::write);
-            if (machine_ == nullptr || !machine_->has_thread(thread)) {
-                fault("unknown Cafe thread", thread, abi::kOsThreadSize,
-                      cpu.pc);
-            }
-            uint32_t old = 0;
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_resume_thread_counter(console, thread,
-                                                         &old);
-            });
-            cpu.gpr[3] = old;
-            if (old == 1) {
-                machine_->resume_thread(thread);
-                cpu.pc = cpu.lr;
-                return HleAction::reschedule;
-            }
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetThreadAffinity",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t thread = cpu.gpr[3];
-            const uint8_t affinity = static_cast<uint8_t>(cpu.gpr[4]);
-            memory_.validate(thread + abi::kOsThreadAttrOffset, 1, cpu.pc,
-                             MemoryAccess::write);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_set_thread_affinity(console, thread,
-                                                       affinity);
-            });
-            if (machine_ != nullptr && machine_->has_thread(thread)) {
-                machine_->set_thread_affinity(thread, affinity);
-            }
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetThreadName",
-        [this](CPUContext& cpu, GuestMemory&) {
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_set_thread_name(console, cpu.gpr[3],
-                                                   cpu.gpr[4]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetThreadSpecific",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("invalid thread-specific id", cpu.gpr[3], 4, cpu.pc);
-            }
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_set_thread_specific(
-                    console, machine_->current_thread_address(), cpu.gpr[3],
-                    cpu.gpr[4]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSInitEvent",
-        [this](CPUContext& cpu, GuestMemory&) {
-            validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc,
-                           MemoryAccess::write);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_sync_init_event(sync_.get(), console, cpu.gpr[3],
-                                          cpu.gpr[4] != 0, cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSResetEvent",
-        [this](CPUContext& cpu, GuestMemory&) {
-            validate_range(cpu.gpr[3], abi::kOsEventSize, cpu.pc,
-                           MemoryAccess::read);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_sync_reset_event(sync_.get(), console, cpu.gpr[3]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSignalEvent",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return signal_event(cpu, false);
-        });
-    runtime.register_handler(
-        "coreinit", "OSSignalEventAll",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return signal_event(cpu, true);
-        });
-    runtime.register_handler(
-        "coreinit", "OSWaitEvent",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return wait_event(cpu, false);
-        });
-    runtime.register_handler(
-        "coreinit", "OSWaitEventWithTimeout",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return wait_event(cpu, true);
-        });
-    runtime.register_handler(
-        "coreinit", "OSJoinThread",
-        [this](CPUContext& cpu, GuestMemory&) { return join_thread(cpu); });
-    runtime.register_handler(
-        "coreinit", "OSInitMutex",
-        [this](CPUContext& cpu, GuestMemory&) {
-            init_mutex(cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSInitThreadQueue",
-        [this](CPUContext& cpu, GuestMemory&) {
-            validate_range(
-                cpu.gpr[3], abi::kThreadQueueParentOffset + 4, cpu.pc,
-                MemoryAccess::write);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_init_thread_queue(console, cpu.gpr[3]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSInitRendezvous",
-        [this](CPUContext& cpu, GuestMemory&) {
-            validate_range(cpu.gpr[3], 0x0C, cpu.pc, MemoryAccess::write);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_init_rendezvous(console, cpu.gpr[3]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSWaitRendezvous",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t rendezvous = cpu.gpr[3];
-            const uint32_t core_mask = cpu.gpr[4];
-            if (machine_ == nullptr) {
-                fault("rendezvous requires Cafe scheduler", rendezvous, 0x10,
-                      cpu.pc);
-            }
-            validate_range(rendezvous, 0x0C, cpu.pc, MemoryAccess::read);
-            validate_range(rendezvous, 0x0C, cpu.pc, MemoryAccess::write);
-            bool complete = false;
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_wait_rendezvous(
-                    console, rendezvous, machine_->current_core_id(),
-                    core_mask, &complete);
-            });
-            if (!complete) {
-                machine_->block_current(rendezvous);
-                return HleAction::reschedule;
-            }
-            machine_->wake_waiters(rendezvous);
-            cpu.gpr[3] = 1;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSInitMessageQueue",
-        [this](CPUContext& cpu, GuestMemory&) {
-            validate_range(cpu.gpr[3], abi::kOsMessageQueueSize, cpu.pc,
-                           MemoryAccess::write);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_sync_init_message_queue(sync_.get(), console,
-                                                  cpu.gpr[3], cpu.gpr[4],
-                                                  cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSSendMessage",
-        [this](CPUContext& cpu, GuestMemory&) { return send_message(cpu); });
-    runtime.register_handler(
-        "coreinit", "OSReceiveMessage",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return receive_message(cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "OSSleepTicks",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr) {
-                fault("sleep requires Cafe scheduler", cpu.pc, 4, cpu.pc);
-            }
-            const int64_t ticks = static_cast<int64_t>(
-                (uint64_t{cpu.gpr[3]} << 32) | cpu.gpr[4]);
-            if (ticks <= 0) {
-                return HleAction::return_to_lr;
-            }
-            machine_->sleep_current(static_cast<uint64_t>(ticks));
-            cpu.pc = cpu.lr;
-            return HleAction::reschedule;
-        });
-    runtime.register_handler(
-        "coreinit", "OSEnableHomeButtonMenu",
-        [this](CPUContext& cpu, GuestMemory&) {
-            home_button_menu_enabled_ = cpu.gpr[3] != 0;
-            cpu.gpr[3] = 1; // TRUE
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "IMEnableDim", [this](CPUContext& cpu, GuestMemory&) {
-            dim_enabled_ = true;
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "IMIsDimEnabled",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            memory.write32(cpu.gpr[3], dim_enabled_, cpu.pc);
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSIsDebuggerInitialized",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSIsDebuggerPresent",
-        [](CPUContext& cpu, GuestMemory&) {
-            cpu.gpr[3] = 0;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSLockMutex",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return lock_mutex(cpu.gpr[3], cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "OSTryLockMutex",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return try_lock_mutex(cpu.gpr[3], cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "OSSetExceptionCallback",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t type = cpu.gpr[3];
-            if (type >= exception_callbacks_.size()) {
-                fault("invalid exception type", type, 4, cpu.pc);
-            }
-            const uint32_t previous = exception_callbacks_[type];
-            exception_callbacks_[type] = cpu.gpr[4];
-            cpu.gpr[3] = previous;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "OSUnlockMutex",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return unlock_mutex(cpu.gpr[3], cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__gh_set_errno",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            memory.write32(abi::kGhsErrno, cpu.gpr[3], cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_flock_destroy",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (cpu.gpr[3] >= abi::kGhsIobCount) {
-                fault("invalid GHS file lock index", cpu.gpr[3], 4, cpu.pc);
-            }
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_flock_file",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (cpu.gpr[3] >= abi::kGhsIobCount) {
-                fault("invalid GHS file lock index", cpu.gpr[3], 4, cpu.pc);
-            }
-            return lock_mutex(abi::kGhsMutex, cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_flock_ptr",
-        [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t pointer = cpu.gpr[3];
-            uint32_t alias = 0;
-            for (const auto& entry : image_.imports) {
-                if (entry.second.module == "coreinit" &&
-                    entry.second.symbol == "_iob") {
-                    alias = entry.first;
-                    break;
-                }
-            }
-            uint32_t flock = 0;
-            if (!nl_coreinit_ghs_flock_ptr(abi::kGhsIob, alias, pointer,
-                                           abi::kGhsFlocks, &flock)) {
-                fault("invalid GHS file pointer", pointer,
-                      abi::kGhsIobEntrySize, cpu.pc);
-            }
-            cpu.gpr[3] = flock;
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_funlock_file",
-        [this](CPUContext& cpu, GuestMemory&) {
-            if (cpu.gpr[3] >= abi::kGhsIobCount) {
-                fault("invalid GHS file lock index", cpu.gpr[3], 4, cpu.pc);
-            }
-            return unlock_mutex(abi::kGhsMutex, cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__ghsLock",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return lock_mutex(abi::kGhsMutex, cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__ghsUnlock",
-        [this](CPUContext& cpu, GuestMemory&) {
-            return unlock_mutex(abi::kGhsMutex, cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_mtx_dst",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t pointer = cpu.gpr[3];
-            const uint32_t address = pointer_to_mutex(cpu, memory);
-            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_sync_erase_mutex(sync_.get(), console, address);
-            });
-            free_expanded(abi::kMem2Heap, address, cpu.pc);
-            validate_range(pointer, 4, cpu.pc, MemoryAccess::write);
-            memory.write32(pointer, 0, cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_mtx_init",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            const uint32_t pointer = cpu.gpr[3];
-            if ((pointer & 3) != 0) {
-                fault("invalid GHS mutex pointer alignment", pointer, 4,
-                      cpu.pc);
-            }
-            validate_range(pointer, 4, cpu.pc, MemoryAccess::write);
-            const uint32_t address = allocate_expanded(
-                abi::kMem2Heap, abi::kOsMutexSize, 8, cpu.pc);
-            if (address == 0) {
-                fault("GHS mutex heap exhausted", abi::kMem2Heap, 4,
-                      cpu.pc);
-            }
-            init_mutex(address, cpu.pc);
-            memory.write32(pointer, address, cpu.pc);
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_mtx_lock",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            return lock_mutex(pointer_to_mutex(cpu, memory), cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "__ghs_mtx_unlock",
-        [this](CPUContext& cpu, GuestMemory& memory) {
-            return unlock_mutex(pointer_to_mutex(cpu, memory), cpu);
-        });
-    runtime.register_handler(
-        "coreinit", "exit", [](CPUContext&, GuestMemory&) {
-            return HleAction::exit;
-        });
-    runtime.register_handler(
-        "coreinit", "memmove",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
-                                           cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "memcpy",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memmove(console, cpu.gpr[3], cpu.gpr[4],
-                                           cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
-    runtime.register_handler(
-        "coreinit", "memset",
-        [](CPUContext& cpu, GuestMemory& memory) {
-            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
-                return nl_coreinit_memset(console, cpu.gpr[3],
-                                          static_cast<uint8_t>(cpu.gpr[4]),
-                                          cpu.gpr[5]);
-            });
-            return HleAction::return_to_lr;
-        });
+void CafeCoreinit::seed_message_queue_for_test(uint32_t address) {
+    nl_coreinit_seed_message_queue(state_.get(), address);
 }
 } // namespace nwii::runtime

@@ -83,15 +83,13 @@ zlib, the serial and video registers and the GamePad readings are here too.
 `nl-sound` is the sound library. It mixes the voices a title starts into frames
 of 3 ms, lets the title change each one, and keeps them for the host to play.
 
-`nl-coreinit` holds the frame and expanded heaps, mutexes, events, message
-queues, bulk memory operations, Yaz0 decompression, `UCReadSysConfig`,
-`OSDynLoad` stubs, thread-struct initialization and the calendar and tick
-conversions used by `cafe_coreinit`.
+`nl-coreinit` holds the coreinit library's state and all its calls: threads,
+mutexes, events and message queues, the heaps, memory and time functions,
+`OSDynLoad` stubs and the system settings. The runtime asks it for heaps and
+thread structures through a few C functions.
 
-`nl-gx2` holds the GX2 command checks, register decoders, fetch-shader
-emission, sampler and texture register setup, colour and depth buffer setup,
-context-state setup, colour clears, scan-buffer copies, `GX2Init` parsing and
-display-list storage.
+`nl-gx2` holds the graphics library's state, all its calls, display lists and
+surface copies.
 
 `nl-surface` knows how the console lays out pictures in memory. It works out the
 size and place of every mip level, finds a pixel in its tiles, and decodes a

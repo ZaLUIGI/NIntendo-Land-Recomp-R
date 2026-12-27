@@ -2,23 +2,20 @@
 
 #include "runtime/cafe_abi.h"
 #include "runtime/execution_image.h"
-#include "runtime/executor.h"
+#include "runtime/rust_library.h"
 
-#include <array>
 #include <cstdint>
 #include <filesystem>
-#include <map>
 #include <memory>
 #include <optional>
-#include <vector>
 
-struct Heaps;
-struct Sync;
+struct NlCoreinit;
 
 namespace nwii::runtime {
 class CafeRuntime;
-class Machine;
 
+// The coreinit library, written in Rust (rust-nl/nl-coreinit), and what the
+// runtime itself asks of it.
 class CafeCoreinit {
 public:
     explicit CafeCoreinit(
@@ -29,7 +26,6 @@ public:
     CafeCoreinit(CafeCoreinit&&) = delete;
     CafeCoreinit& operator=(CafeCoreinit&&) = delete;
 
-    void attach_machine(Machine& machine);
     void register_handlers(CafeRuntime& runtime);
 
     uint32_t base_heap(uint32_t type, uint32_t pc = 0) const;
@@ -58,69 +54,29 @@ public:
     void cancel_timed_wait(uint32_t thread, uint32_t wait_object);
 
     uint32_t main_thread_address() const { return abi::kMainThread; }
-    uint64_t ticks() const { return ticks_; }
-    void advance_ticks(uint64_t delta) { ticks_ += delta; }
-    bool home_button_menu_enabled() const {
-        return home_button_menu_enabled_;
-    }
-    uint8_t disabled_interrupts_mask() const {
-        uint8_t mask = 0;
-        for (uint32_t core = 0; core < interrupts_enabled_.size(); ++core) {
-            if (!interrupts_enabled_[core]) {
-                mask |= static_cast<uint8_t>(1u << core);
-            }
-        }
-        return mask;
-    }
+    uint64_t ticks() const;
+    void advance_ticks(uint64_t delta);
+    bool home_button_menu_enabled() const;
+    uint8_t disabled_interrupts_mask() const;
 
     friend struct CafeCoreinitTestAccess;
 
 private:
+    struct Free {
+        void operator()(NlCoreinit* state) const;
+    };
+
     void seed_mutex_for_test(uint32_t address, uint32_t owner,
                              uint32_t recursion);
     uint32_t mutex_owner_for_test(uint32_t address) const;
     uint32_t mutex_recursion_for_test(uint32_t address) const;
     void seed_message_queue_for_test(uint32_t address);
 
-    [[noreturn]] void fault(const char* reason, uint32_t address,
-                            uint32_t width, uint32_t pc,
-                            MemoryAccess access = MemoryAccess::read) const;
-    void validate_range(uint32_t address, uint32_t size, uint32_t pc,
-                        MemoryAccess access) const;
-    bool& interrupt_state(uint32_t pc);
-    HleAction lock_mutex(uint32_t address, CPUContext& cpu);
-    HleAction unlock_mutex(uint32_t address, CPUContext& cpu);
-    HleAction try_lock_mutex(uint32_t address, CPUContext& cpu);
-    uint32_t pointer_to_mutex(CPUContext& cpu, GuestMemory& memory) const;
-    HleAction send_message(CPUContext& cpu);
-    HleAction receive_message(CPUContext& cpu);
-    HleAction wait_event(CPUContext& cpu, bool timed);
-    HleAction join_thread(CPUContext& cpu);
-    HleAction signal_event(CPUContext& cpu, bool all);
-
-    struct HeapsDeleter {
-        void operator()(Heaps* heaps) const;
-    };
-    struct SyncDeleter {
-        void operator()(Sync* sync) const;
-    };
-
     ExecutionImage& image_;
     GuestMemory& memory_;
-    Machine* machine_{};
-    std::unique_ptr<Heaps, HeapsDeleter> heaps_;
-    std::unique_ptr<Sync, SyncDeleter> sync_;
-    std::vector<uint8_t> shared_font_;
-    uint32_t dynload_alloc_{};
-    uint32_t dynload_free_{};
-    uint32_t shared_font_address_{};
-    std::array<uint32_t, 15> exception_callbacks_{};
-    uint16_t next_thread_id_{2};
-    uint64_t ticks_{};
-    bool home_button_menu_enabled_{true};
-    bool dim_enabled_{true};
-    // ponytail: models the mask only; dispatch pending IRQs when devices emit
-    // guest interrupts.
-    std::array<bool, 3> interrupts_enabled_{true, true, true};
+    std::unique_ptr<NlCoreinit, Free> state_;
+    RustLibrary library_;
+    const uint32_t& dynload_alloc_;
+    const uint32_t& dynload_free_;
 };
 } // namespace nwii::runtime
