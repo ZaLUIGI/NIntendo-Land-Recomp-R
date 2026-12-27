@@ -1,0 +1,18 @@
+# Mii Maker (Wii U, Europe), title version 50. The executable is
+# code/ffl_app.rpx; values match the extracted EU firmware title.
+project_name = "Mii Maker"
+target_prefix = "miimaker"
+rust_core = true
+
+[target]
+product_code = "WUP-N-HAAP"
+name = "Mii Maker (Europe)"
+title_id = "000500101004a200"
+title_version = 50
+sha256 = "b7f71cfb651bbcb9c1a1546546e547c52f154a3c8b9645a43ce0360858c7d72e"
+entry_point = 0x0218E8F0
+
+[port]
+fullscreen = false
+gamepad_window = true
+controllers = "gamepad-and-remotes"

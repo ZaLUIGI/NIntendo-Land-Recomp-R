@@ -1,0 +1,18 @@
+# Mii Maker (Wii U, Japan), title version 50. The executable is
+# code/ffl_app.rpx; values match the extracted JP firmware title.
+project_name = "Mii Maker"
+target_prefix = "miimaker"
+rust_core = true
+
+[target]
+product_code = "WUP-N-HAAJ"
+name = "Mii Maker (Japan)"
+title_id = "000500101004a000"
+title_version = 50
+sha256 = "e27a55f89d7bdc1407c8f8c42931e2f7a455580982a146a24497eeb3198eff95"
+entry_point = 0x0218E8F0
+
+[port]
+fullscreen = false
+gamepad_window = true
+controllers = "gamepad-and-remotes"
