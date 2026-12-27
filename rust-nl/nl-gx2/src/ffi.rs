@@ -7,6 +7,7 @@ use crate::display_list::{DisplayLists, NlPayloadKind, ReplayDispatch};
 use crate::fetch_shader;
 use crate::init::{self, NlGx2InitParams};
 use crate::sampler;
+use crate::state::{self, NlDefaultState, UNIFORM_REG_COUNT};
 use crate::texture;
 use nl_guest::{NlConsole, NlText};
 use std::ffi::c_void;
@@ -497,4 +498,203 @@ pub unsafe extern "C" fn nl_gx2_bindings_sampler_bytes(
     pixel: bool,
 ) -> *const u8 {
     unsafe { (*bindings).sampler_bytes(pixel) }
+}
+
+/// # Safety
+/// `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_default_state(out: *mut NlDefaultState) {
+    unsafe { out.write(state::default_state()) };
+}
+
+/// # Safety
+/// `console` must be valid and `registers` writable for 1024 words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_set_uniform_registers(
+    console: *mut NlConsole,
+    offset: u32,
+    count: u32,
+    data: u32,
+    registers: *mut u32,
+) -> bool {
+    let regs = unsafe { &mut *registers.cast::<[u32; UNIFORM_REG_COUNT]>() };
+    state::set_uniform_registers(unsafe { &mut *console }, offset, count, data, regs).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_uniform_block(
+    console: *mut NlConsole,
+    index: u32,
+    size: u32,
+    address: u32,
+) -> bool {
+    state::validate_uniform_block(unsafe { &mut *console }, index, size, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_attrib_buffer(
+    console: *mut NlConsole,
+    index: u32,
+    size: u32,
+    address: u32,
+) -> bool {
+    state::validate_attrib_buffer(unsafe { &mut *console }, index, size, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_indexed_draw(
+    console: *mut NlConsole,
+    count: u32,
+    index_type: u32,
+    indices: u32,
+) -> bool {
+    state::validate_indexed_draw(unsafe { &mut *console }, count, index_type, indices).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid; `active` and `aligned_size` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_invalidate(
+    console: *mut NlConsole,
+    mode: u32,
+    buffer: u32,
+    size: u32,
+    active: *mut bool,
+    aligned_size: *mut u32,
+) -> bool {
+    match state::validate_invalidate(unsafe { &mut *console }, mode, buffer, size) {
+        Ok(Some(aligned)) => {
+            unsafe {
+                active.write(true);
+                aligned_size.write(aligned);
+            }
+            true
+        }
+        Ok(None) => {
+            unsafe { active.write(false) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_calc_color_buffer_aux_info(
+    console: *mut NlConsole,
+    buffer: u32,
+    out_size: u32,
+    out_align: u32,
+) -> bool {
+    state::calc_color_buffer_aux_info(unsafe { &mut *console }, buffer, out_size, out_align).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_set_surface_swizzle(
+    console: *mut NlConsole,
+    surface: u32,
+    swizzle: u32,
+) -> bool {
+    state::set_surface_swizzle(unsafe { &mut *console }, surface, swizzle).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_init_depth_buffer_hiz_enable(
+    console: *mut NlConsole,
+    buffer: u32,
+    enable: bool,
+) -> bool {
+    state::init_depth_buffer_hiz_enable(unsafe { &mut *console }, buffer, enable).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_set_clear_depth_stencil(
+    console: *mut NlConsole,
+    buffer: u32,
+    depth_bits: u32,
+    stencil: u32,
+) -> bool {
+    state::set_clear_depth_stencil(unsafe { &mut *console }, buffer, depth_bits, stencil).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_mark_color_buffer_copied(
+    console: *mut NlConsole,
+    descriptor: u32,
+) -> bool {
+    state::mark_color_buffer_copied(unsafe { &mut *console }, descriptor).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid; `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_shader_gprs(
+    console: *const NlConsole,
+    shader: u32,
+    out: *mut u32,
+) -> bool {
+    match state::shader_gprs(unsafe { &*console }, shader) {
+        Ok(value) => {
+            unsafe { out.write(value) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// # Safety
+/// `console` must be valid; `out` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_shader_stack_entries(
+    console: *const NlConsole,
+    shader: u32,
+    out: *mut u32,
+) -> bool {
+    match state::shader_stack_entries(unsafe { &*console }, shader) {
+        Ok(value) => {
+            unsafe { out.write(value) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// # Safety
+/// `console` and `scan` must be valid; `output` must be writable for `len`
+/// bytes and `copied` must be writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_copy_scan_buffer(
+    console: *const NlConsole,
+    scan: *const NlScanTarget,
+    output: *mut u8,
+    len: usize,
+    copied: *mut bool,
+) -> bool {
+    let bytes = if len == 0 {
+        &mut []
+    } else {
+        unsafe { std::slice::from_raw_parts_mut(output, len) }
+    };
+    match state::copy_scan_buffer(unsafe { &*console }, unsafe { &*scan }, bytes) {
+        Ok(done) => {
+            unsafe { copied.write(done) };
+            true
+        }
+        Err(_) => false,
+    }
 }

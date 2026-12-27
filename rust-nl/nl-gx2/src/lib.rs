@@ -10,9 +10,11 @@ mod ffi;
 mod init;
 mod memory;
 mod sampler;
+mod state;
 mod texture;
 
 pub use bindings::{SAMPLER_UNITS, StageBindings, TEXTURE_UNITS};
+pub use state::NlDefaultState;
 
 pub use buffers::{
     NlScanTarget, calc_depth_buffer_hiz_info, calc_surface_size_and_alignment,

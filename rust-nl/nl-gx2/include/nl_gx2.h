@@ -47,6 +47,19 @@ typedef bool (*ReplayDispatch)(void *context,
                                uint32_t stack_pointer,
                                uint32_t data_address);
 
+typedef struct NlDefaultState {
+  uint32_t depth_stencil[13];
+  uint32_t stencil_mask[6];
+  uint32_t polygon_control[9];
+  uint32_t color_control[4];
+  uint32_t blend_controls[8][8];
+  uint32_t blend_constant[4];
+  uint32_t alpha_test[3];
+  uint32_t target_channel_masks[8];
+  uint32_t alpha_to_mask[2];
+  uint32_t primitive_restart_index;
+} NlDefaultState;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -342,6 +355,119 @@ const uint8_t *nl_gx2_bindings_texture_bytes(const struct StageBindings *binding
  * `bindings` must be valid.
  */
 const uint8_t *nl_gx2_bindings_sampler_bytes(const struct StageBindings *bindings, bool pixel);
+
+/**
+ * # Safety
+ * `out` must be writable.
+ */
+void nl_gx2_default_state(struct NlDefaultState *out);
+
+/**
+ * # Safety
+ * `console` must be valid and `registers` writable for 1024 words.
+ */
+bool nl_gx2_set_uniform_registers(NlConsole *console,
+                                  uint32_t offset,
+                                  uint32_t count,
+                                  uint32_t data,
+                                  uint32_t *registers);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_uniform_block(NlConsole *console,
+                                   uint32_t index,
+                                   uint32_t size,
+                                   uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_attrib_buffer(NlConsole *console,
+                                   uint32_t index,
+                                   uint32_t size,
+                                   uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_indexed_draw(NlConsole *console,
+                                  uint32_t count,
+                                  uint32_t index_type,
+                                  uint32_t indices);
+
+/**
+ * # Safety
+ * `console` must be valid; `active` and `aligned_size` must be writable.
+ */
+bool nl_gx2_validate_invalidate(NlConsole *console,
+                                uint32_t mode,
+                                uint32_t buffer,
+                                uint32_t size,
+                                bool *active,
+                                uint32_t *aligned_size);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_calc_color_buffer_aux_info(NlConsole *console,
+                                       uint32_t buffer,
+                                       uint32_t out_size,
+                                       uint32_t out_align);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_set_surface_swizzle(NlConsole *console, uint32_t surface, uint32_t swizzle);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_init_depth_buffer_hiz_enable(NlConsole *console, uint32_t buffer, bool enable);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_set_clear_depth_stencil(NlConsole *console,
+                                    uint32_t buffer,
+                                    uint32_t depth_bits,
+                                    uint32_t stencil);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_mark_color_buffer_copied(NlConsole *console, uint32_t descriptor);
+
+/**
+ * # Safety
+ * `console` must be valid; `out` must be writable.
+ */
+bool nl_gx2_shader_gprs(const NlConsole *console, uint32_t shader, uint32_t *out);
+
+/**
+ * # Safety
+ * `console` must be valid; `out` must be writable.
+ */
+bool nl_gx2_shader_stack_entries(const NlConsole *console, uint32_t shader, uint32_t *out);
+
+/**
+ * # Safety
+ * `console` and `scan` must be valid; `output` must be writable for `len`
+ * bytes and `copied` must be writable.
+ */
+bool nl_gx2_copy_scan_buffer(const NlConsole *console,
+                             const struct NlScanTarget *scan,
+                             uint8_t *output,
+                             size_t len,
+                             bool *copied);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -81,20 +81,11 @@ template <std::size_t Count>
 void set_uniform_registers(GuestMemory& memory, const CPUContext& cpu,
                            std::array<uint32_t, Count>& registers,
                            bool& valid) {
-    const uint32_t offset = cpu.gpr[3];
-    const uint32_t count = cpu.gpr[4];
-    const uint32_t data = cpu.gpr[5];
-    if ((offset >> 16) != 0 || offset > registers.size() ||
-        count > registers.size() - offset ||
-        count > std::numeric_limits<uint32_t>::max() / 4) {
-        throw GuestFault("invalid GX2 uniform register range", data,
-                         count * 4, cpu.pc, MemoryAccess::read);
-    }
-    memory.validate_range(data, count * 4, cpu.pc, MemoryAccess::read);
-    for (uint32_t index = 0; index < count; ++index) {
-        registers[offset + index] =
-            read_be32(memory, data + index * 4, cpu.pc);
-    }
+    static_assert(Count == 1024);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_set_uniform_registers(console, cpu.gpr[3], cpu.gpr[4],
+                                            cpu.gpr[5], registers.data());
+    });
     valid = true;
 }
 void bind_uniform_block(
@@ -103,11 +94,9 @@ void bind_uniform_block(
     const uint32_t index = cpu.gpr[3];
     const uint32_t size = cpu.gpr[4];
     const uint32_t address = cpu.gpr[5];
-    if (index >= blocks.size() || size == 0) {
-        throw GuestFault("invalid GX2 uniform block", address, size, cpu.pc,
-                         MemoryAccess::read);
-    }
-    memory.validate_range(address, size, cpu.pc, MemoryAccess::read);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_validate_uniform_block(console, index, size, address);
+    });
     blocks[index] = {true, address, size};
 }
 
@@ -137,16 +126,11 @@ void bind_attrib_buffer(GuestMemory& memory, const CPUContext& cpu,
     const uint32_t size = cpu.gpr[4];
     const uint32_t stride = cpu.gpr[5];
     const uint32_t address = cpu.gpr[6];
-    if (index >= buffers.size()) {
-        throw GuestFault("invalid GX2 attribute buffer", address, size, cpu.pc,
-                         MemoryAccess::read);
-    }
-    if (size == 0) {
-        buffers[index] = {};
-        return;
-    }
-    memory.validate_range(address, size, cpu.pc, MemoryAccess::read);
-    buffers[index] = {true, address, size, stride};
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_validate_attrib_buffer(console, index, size, address);
+    });
+    buffers[index] = size == 0 ? Gx2AttribBufferState{}
+                               : Gx2AttribBufferState{true, address, size, stride};
 }
 void write_be32(GuestMemory& memory, uint32_t address, uint32_t value,
                 uint32_t pc) {
@@ -195,21 +179,31 @@ std::array<uint32_t, Count> float_arguments(const CPUContext& cpu) {
     return args;
 }
 void apply_default_state(Gx2State& state) {
-    state.depth_stencil =
-        {true, {1, 1, 1, 0, 0, 7, 2, 2, 2, 7, 2, 2, 2}};
-    state.stencil_mask = {true, {0xFF, 0xFF, 1, 0xFF, 0xFF, 1}};
-    state.polygon_control = {true, {0, 0, 0, 0, 2, 2, 0, 0, 0}};
-    state.color_control = {true, {0xCC, 0, 0, 1}};
+    NlDefaultState defaults{};
+    nl_gx2_default_state(&defaults);
+    std::copy_n(defaults.depth_stencil, 13, state.depth_stencil.args.begin());
+    state.depth_stencil.valid = true;
+    std::copy_n(defaults.stencil_mask, 6, state.stencil_mask.args.begin());
+    state.stencil_mask.valid = true;
+    std::copy_n(defaults.polygon_control, 9, state.polygon_control.args.begin());
+    state.polygon_control.valid = true;
+    std::copy_n(defaults.color_control, 4, state.color_control.args.begin());
+    state.color_control.valid = true;
     for (uint32_t target = 0; target < state.blend_controls.size(); ++target) {
-        state.blend_controls[target] =
-            {true, {target, 4, 5, 0, 1, 4, 5, 0}};
+        std::copy_n(defaults.blend_controls[target], 8,
+                    state.blend_controls[target].args.begin());
+        state.blend_controls[target].valid = true;
     }
-    state.blend_constant = {true, {0, 0, 0, 0}};
-    state.alpha_test = {true, {0, 1, 0}};
-    state.target_channel_masks =
-        {true, {0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF, 0xF}};
-    state.alpha_to_mask = {true, {0, 0}};
-    state.primitive_restart_index = {true, {0xFFFFFFFFu}};
+    std::copy_n(defaults.blend_constant, 4, state.blend_constant.args.begin());
+    state.blend_constant.valid = true;
+    std::copy_n(defaults.alpha_test, 3, state.alpha_test.args.begin());
+    state.alpha_test.valid = true;
+    std::copy_n(defaults.target_channel_masks, 8,
+                state.target_channel_masks.args.begin());
+    state.target_channel_masks.valid = true;
+    std::copy_n(defaults.alpha_to_mask, 2, state.alpha_to_mask.args.begin());
+    state.alpha_to_mask.valid = true;
+    state.primitive_restart_index = {true, {defaults.primitive_restart_index}};
     state.default_state_initialized = true;
 }
 
@@ -370,19 +364,16 @@ bool Gx2Runtime::copy_scan_buffer(uint32_t target,
     const Gx2ScanBufferState* scan =
         target == 1 ? &state_.tv_scan_buffer
                     : target == 4 ? &state_.drc_scan_buffer : nullptr;
-    if (scan == nullptr || !scan->valid ||
-        output.size() !=
-            static_cast<std::size_t>(scan->width) * scan->height * 4) {
+    if (scan == nullptr) {
         return false;
     }
-    const std::size_t row_size = static_cast<std::size_t>(scan->width) * 4;
-    for (uint32_t y = 0; y < scan->height; ++y) {
-        memory_.read_bytes(
-            scan->address + y * scan->pitch * 4,
-            output.subspan(static_cast<std::size_t>(y) * row_size, row_size),
-            0);
-    }
-    return true;
+    const NlScanTarget flat = as_scan_target(*scan);
+    bool copied = false;
+    with_gx2(memory_, 0, [&](NlConsole* console) {
+        return nl_gx2_copy_scan_buffer(console, &flat, output.data(),
+                                       output.size(), &copied);
+    });
+    return copied;
 }
 
 void Gx2Runtime::copy_color_buffer_to_scan(
@@ -814,15 +805,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2CalcColorBufferAuxInfo",
         [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], kColorBufferSize, cpu.pc,
-                                   MemoryAccess::write);
-            write_be32(memory_, cpu.gpr[3] + 0x84, 0x800, cpu.pc);
-            if (cpu.gpr[4] != 0) {
-                write_be32(memory_, cpu.gpr[4], 0x800, cpu.pc);
-            }
-            if (cpu.gpr[5] != 0) {
-                write_be32(memory_, cpu.gpr[5], 0x800, cpu.pc);
-            }
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_calc_color_buffer_aux_info(
+                    console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -840,12 +826,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetSurfaceSwizzle",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t address = cpu.gpr[3] + 0x34;
-            memory_.validate_range(address, 4, cpu.pc, MemoryAccess::write);
-            const uint32_t value =
-                (read_be32(memory_, address, cpu.pc) & 0xFFFF00FF) |
-                (cpu.gpr[4] << 8);
-            write_be32(memory_, address, value, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_set_surface_swizzle(console, cpu.gpr[3],
+                                                  cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -870,16 +854,18 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2InitDepthBufferHiZEnable",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t info = cpu.gpr[3] + 0x98;
-            memory_.validate_range(info, 4, cpu.pc, MemoryAccess::write);
-            uint32_t value = read_be32(memory_, info, cpu.pc);
-            value = cpu.gpr[4] != 0 ? value | (1u << 25)
-                                    : value & ~(1u << 25);
-            write_be32(memory_, info, value, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_init_depth_buffer_hiz_enable(
+                    console, cpu.gpr[3], cpu.gpr[4] != 0);
+            });
             return HleAction::return_to_lr;
         });
     const auto shader_gprs = [this](CPUContext& cpu, GuestMemory&) {
-        cpu.gpr[3] = read_be32(memory_, cpu.gpr[3], cpu.pc) & 0xFFu;
+        uint32_t value = 0;
+        with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+            return nl_gx2_shader_gprs(console, cpu.gpr[3], &value);
+        });
+        cpu.gpr[3] = value;
         return HleAction::return_to_lr;
     };
     for (const char* symbol : std::array{
@@ -888,8 +874,11 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         runtime.register_handler("gx2", symbol, shader_gprs);
     }
     const auto shader_stack_entries = [this](CPUContext& cpu, GuestMemory&) {
-        cpu.gpr[3] =
-            (read_be32(memory_, cpu.gpr[3], cpu.pc) >> 8) & 0xFFu;
+        uint32_t value = 0;
+        with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+            return nl_gx2_shader_stack_entries(console, cpu.gpr[3], &value);
+        });
+        cpu.gpr[3] = value;
         return HleAction::return_to_lr;
     };
     for (const char* symbol : std::array{
@@ -983,13 +972,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 throw GuestFault("invalid GX2 scan target", target, 4, cpu.pc,
                                  MemoryAccess::read);
             }
-            memory_.validate_range(cpu.gpr[3], kColorBufferSize, cpu.pc,
-                                   MemoryAccess::read);
-            memory_.validate_range(cpu.gpr[3], kColorBufferSize, cpu.pc,
-                                   MemoryAccess::write);
-            if (read_be32(memory_, cpu.gpr[3] + 0x7C, cpu.pc) == 0) {
-                write_be32(memory_, cpu.gpr[3] + 0x7C, 1, cpu.pc);
-            }
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_mark_color_buffer_copied(console, cpu.gpr[3]);
+            });
             if (!gpu_surfaces_) {
                 copy_color_buffer_to_scan(cpu.gpr[3],
                                           target == 1 ? state_.tv_scan_buffer
@@ -1039,34 +1024,21 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "gx2", "GX2Invalidate", [this](CPUContext& cpu, GuestMemory&) {
-            // Decaf gx2_memory.cpp: mode 0 (NONE) returns immediately; other
-            // modes align the size up to 0x100 and issue CPU cache flush /
-            // GPU SurfaceSync. With a unified-memory HLE and no PM4 execution,
-            // this is a coherency hint: validate the buffer range and record
-            // the invalidation. No guest memory is written and no PM4 packet
-            // is emitted.
             const uint32_t mode = cpu.gpr[3];
             const uint32_t buffer = cpu.gpr[4];
             const uint32_t size = cpu.gpr[5];
-            if (mode == 0) {
+            bool active = false;
+            uint32_t aligned = 0;
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_invalidate(console, mode, buffer, size,
+                                                  &active, &aligned);
+            });
+            if (!active) {
                 return HleAction::return_to_lr;
             }
-            // Full-range sentinel (-1) flushes everything in Decaf; a bounded
-            // request validates only the exact range the guest asked to be
-            // made coherent (0x100 alignment is an internal cache detail).
-            if (size != 0xFFFFFFFFu && size != 0) {
-                memory_.validate_range(buffer, size, cpu.pc,
-                                       MemoryAccess::read);
-            }
-            const uint32_t aligned = (size == 0xFFFFFFFFu)
-                                         ? size
-                                         : ((size + 0xFFu) & ~0xFFu);
             state_.last_invalidate = {
                 true, state_.last_invalidate.count + 1, mode, buffer, size,
                 aligned};
-            // Let the renderer evict cached texture uploads covering this
-            // range; CPU-rendered layers (fonts, 2D UI) are re-uploaded on
-            // the next sample after the guest rewrites them.
             if (size != 0) {
                 pending_texture_invalidates_.emplace_back(buffer, size);
             }
@@ -1327,23 +1299,12 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2DrawIndexedEx",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t index_type = cpu.gpr[5];
-            uint32_t index_size = 0;
-            if (index_type == 0 || index_type == 4) {
-                index_size = 2;
-            } else if (index_type == 1 || index_type == 9) {
-                index_size = 4;
-            } else {
-                throw GuestFault("invalid GX2 index type", index_type, 4,
-                                 cpu.pc, MemoryAccess::read);
-            }
             const uint32_t count = cpu.gpr[4];
-            if (count > std::numeric_limits<uint32_t>::max() / index_size) {
-                throw GuestFault("invalid GX2 index range", cpu.gpr[6],
-                                 count, cpu.pc, MemoryAccess::read);
-            }
-            memory_.validate_range(cpu.gpr[6], count * index_size, cpu.pc,
-                                   MemoryAccess::read);
+            const uint32_t index_type = cpu.gpr[5];
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_indexed_draw(console, count, index_type,
+                                                    cpu.gpr[6]);
+            });
             state_.last_draw = {true, true, cpu.gpr[3], count, index_type,
                                 cpu.gpr[6], cpu.gpr[7], cpu.gpr[8]};
             ++state_.draw_count;
@@ -1439,12 +1400,11 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetClearDepthStencil",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t address = cpu.gpr[3];
-            memory_.validate_range(address, kDepthBufferSize, cpu.pc,
-                                   MemoryAccess::write);
-            write_be32(memory_, address + 0x88,
-                       float_arguments<1>(cpu)[0], cpu.pc);
-            write_be32(memory_, address + 0x8C, cpu.gpr[4] & 0xFFu, cpu.pc);
+            const uint32_t depth_bits = float_arguments<1>(cpu)[0];
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_set_clear_depth_stencil(
+                    console, cpu.gpr[3], depth_bits, cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
