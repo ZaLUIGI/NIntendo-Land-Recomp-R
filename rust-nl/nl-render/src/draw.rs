@@ -6,7 +6,8 @@ use crate::pipelines::PipelineKey;
 use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl::{self, Handle};
-use crate::state::clip_scissor;
+use crate::state::{clip_scissor, override_sampler};
+use nl_settings::TextureFiltering;
 use crate::targets::{ViewKey, color_attachment, depth_attachment};
 use crate::textures::{KIND_ARRAY, KIND_DEPTH_COMPARE, suits_kind};
 use std::borrow::Cow;
@@ -179,9 +180,15 @@ impl Renderer {
                 id = self.snapshot(id)?;
             }
             let texture = self.store.get(id).ok_or("no texture to bind")?;
+            let sampler_state = override_sampler(
+                binding.sampler,
+                self.settings.graphics.anisotropy,
+                self.settings.graphics.texture_filtering == TextureFiltering::Linear,
+                compare,
+            );
             let sampler = self
                 .pipelines
-                .sampler(self.gpu, &binding.sampler, compare)?;
+                .sampler(self.gpu, &sampler_state, compare)?;
             bound.push(sdl::TextureSamplerBinding {
                 texture: texture.raw,
                 sampler,

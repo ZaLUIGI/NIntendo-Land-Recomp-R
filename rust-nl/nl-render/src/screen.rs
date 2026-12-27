@@ -7,9 +7,10 @@ use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
 use crate::targets::ViewKey;
-use nl_settings::{DisplaySettings, VsyncMode, WindowMode};
+use nl_settings::{DisplaySettings, FpsCounter, VsyncMode, WindowMode};
 use std::ffi::CString;
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 const TV_SIZE: (i32, i32) = (1280, 720);
 const GAMEPAD_SIZE: (i32, i32) = (854, 480);
@@ -31,6 +32,10 @@ struct Screen {
 pub struct Screens {
     screens: [Screen; 2],
     hidden: bool,
+    base_title: String,
+    fps_started: Instant,
+    fps_frames: u32,
+    next_frame_at: Option<Instant>,
 }
 
 fn open_window(
@@ -63,7 +68,29 @@ impl Screens {
             screens[1].window =
                 open_window(gpu, &format!("{title} - GamePad"), GAMEPAD_SIZE, hidden)?;
         }
-        Ok(Self { screens, hidden })
+        Ok(Self {
+            screens,
+            hidden,
+            base_title: title.unwrap_or_default().to_owned(),
+            fps_started: Instant::now(),
+            fps_frames: 0,
+            next_frame_at: None,
+        })
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn set_title(&self, title: &str) {
+        if self.hidden || self.screens[0].window.is_null() {
+            return;
+        }
+        if let Ok(cstr) = CString::new(title.replace('\0', "")) {
+            unsafe {
+                sdl::SDL_SetWindowTitle(self.screens[0].window, cstr.as_ptr());
+            }
+        }
     }
 
     pub fn apply_display(&self, gpu: Gpu, display: &DisplaySettings) {
@@ -205,6 +232,40 @@ impl Renderer {
         }
         self.batch.submit(false);
         self.frame += 1;
+
+        let cap = self.settings.display.frame_cap;
+        if cap > 0 && !self.screens.is_hidden() {
+            let interval = Duration::from_secs_f64(1.0 / f64::from(cap));
+            let now = Instant::now();
+            let target = self
+                .screens
+                .next_frame_at
+                .map_or(now + interval, |next| next + interval);
+            if target > now {
+                std::thread::sleep(target - now);
+                self.screens.next_frame_at = Some(target);
+            } else {
+                self.screens.next_frame_at = Some(now);
+            }
+        }
+
+        if self.settings.display.fps_counter != FpsCounter::Off && !self.screens.is_hidden() {
+            self.screens.fps_frames += 1;
+            let elapsed = self.screens.fps_started.elapsed();
+            if elapsed >= Duration::from_millis(500) {
+                let fps = f64::from(self.screens.fps_frames) / elapsed.as_secs_f64();
+                let label = match self.settings.display.fps_counter {
+                    FpsCounter::Dev => format!(
+                        "{} — {:.1} FPS (frame {})",
+                        self.screens.base_title, fps, self.frame
+                    ),
+                    _ => format!("{} — {:.0} FPS", self.screens.base_title, fps),
+                };
+                self.screens.set_title(&label);
+                self.screens.fps_started = Instant::now();
+                self.screens.fps_frames = 0;
+            }
+        }
     }
 
     fn present(&mut self, index: usize, wait: bool) {

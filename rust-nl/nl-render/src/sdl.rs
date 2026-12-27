@@ -528,6 +528,7 @@ unsafe extern "C" {
     pub fn SDL_PollEvent(event: *mut [u64; 16]) -> bool;
     pub fn SDL_GetWindowID(window: Handle) -> u32;
     pub fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32) -> bool;
+    pub fn SDL_SetWindowTitle(window: Handle, title: *const c_char) -> bool;
     pub fn SDL_SetWindowFullscreen(window: Handle, fullscreen: bool) -> bool;
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
     pub fn SDL_GetGamepadID(gamepad: Handle) -> u32;

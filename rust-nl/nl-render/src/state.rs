@@ -204,6 +204,27 @@ fn address_mode(clamp: u8) -> i32 {
     }
 }
 
+/// Applies user texture-filtering and anisotropic-filtering overrides while
+/// leaving depth-comparison (shadow) samplers untouched.
+pub fn override_sampler(
+    mut sampler: NlSampler,
+    anisotropy: u32,
+    force_linear: bool,
+    compare: bool,
+) -> NlSampler {
+    if compare {
+        return sampler;
+    }
+    if anisotropy > sampler.max_anisotropy {
+        sampler.max_anisotropy = anisotropy.clamp(1, 16);
+    }
+    if force_linear {
+        sampler.min_linear = true;
+        sampler.mag_linear = true;
+    }
+    sampler
+}
+
 pub fn sampler_info(sampler: &NlSampler, compare: bool) -> sdl::SamplerCreateInfo {
     let filter = |linear| {
         if linear {
@@ -291,5 +312,27 @@ mod tests {
         assert_eq!(depth_format(0x011, true), Some(sdl::FORMAT_D24S8));
         assert_eq!(depth_format(0x011, false), Some(sdl::FORMAT_D32FS8));
         assert_eq!(depth_format(0x01A, true), None);
+    }
+
+    #[test]
+    fn sampler_overrides_skip_shadow_compare() {
+        let base = NlSampler {
+            clamp: [0; 3],
+            min_linear: false,
+            mag_linear: false,
+            mip_filter: 0,
+            compare: 0,
+            max_anisotropy: 1,
+            min_lod: 0.0,
+            max_lod: 0.0,
+            lod_bias: 0.0,
+        };
+        let overridden = override_sampler(base, 16, true, false);
+        assert_eq!(overridden.max_anisotropy, 16);
+        assert!(overridden.min_linear && overridden.mag_linear);
+
+        let shadow = override_sampler(base, 16, true, true);
+        assert_eq!(shadow.max_anisotropy, 1);
+        assert!(!shadow.min_linear && !shadow.mag_linear);
     }
 }
