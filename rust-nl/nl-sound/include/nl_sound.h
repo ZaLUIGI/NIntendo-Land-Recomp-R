@@ -68,6 +68,14 @@ bool nl_sound_before_callback(const struct NlSound *sound, const NlConsole *cons
 bool nl_sound_after_callback(const struct NlSound *sound, const NlConsole *console, uint32_t data);
 
 /**
+ * True while the title is inside `AXUserBegin` .. `AXUserEnd`.
+ *
+ * # Safety
+ * `sound` must come from `nl_sound_new`.
+ */
+bool nl_sound_is_protected(const struct NlSound *sound);
+
+/**
  * Takes the oldest finished frame. Returns false if there is none.
  *
  * # Safety

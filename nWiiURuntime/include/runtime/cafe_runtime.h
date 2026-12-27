@@ -38,6 +38,7 @@ public:
     void prepare_audio_frame(uint32_t data);
     bool pop_audio_frame(
         std::array<int16_t, kAudioFrameSamples>& samples);
+    bool sound_protected() const;
     void set_vpad_buttons(uint32_t buttons) {
         vpad_connected_ = true;
         vpad_buttons_ = buttons;

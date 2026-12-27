@@ -99,6 +99,16 @@ pub unsafe extern "C" fn nl_sound_after_callback(
     }
 }
 
+/// True while the title is inside `AXUserBegin` .. `AXUserEnd`.
+///
+/// # Safety
+/// `sound` must come from `nl_sound_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_sound_is_protected(sound: *const NlSound) -> bool {
+    // SAFETY: the caller vouches for the pointer.
+    (unsafe { &(*sound).0 }).borrow().protection > 0
+}
+
 /// Takes the oldest finished frame. Returns false if there is none.
 ///
 /// # Safety

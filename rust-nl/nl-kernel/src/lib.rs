@@ -412,6 +412,21 @@ pub unsafe extern "C" fn nl_machine_clear_callbacks(machine: *mut NlMachine) {
     machine.clear_callbacks();
 }
 
+/// Tells the scheduler when sound callbacks must wait.
+///
+/// # Safety
+/// `machine` must come from `nl_machine_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_machine_set_sound_gates(
+    machine: *mut NlMachine,
+    sound_protected: bool,
+    disabled_interrupts: u8,
+) {
+    // SAFETY: the caller passes a machine that nothing else uses.
+    let machine = unsafe { &mut (*machine).0 };
+    machine.set_sound_gates(sound_protected, disabled_interrupts);
+}
+
 /// Picks the thread that runs next, moving `now` on while every thread waits.
 /// Fails if they would wait for ever.
 ///

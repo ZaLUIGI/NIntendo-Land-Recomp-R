@@ -72,6 +72,10 @@ bool CafeRuntime::pop_audio_frame(
     return nl_sound_take_frame(sound_.get(), samples.data());
 }
 
+bool CafeRuntime::sound_protected() const {
+    return nl_sound_is_protected(sound_.get());
+}
+
 void CafeRuntime::queue_audio_frame() {
     if (machine_ == nullptr) {
         return;

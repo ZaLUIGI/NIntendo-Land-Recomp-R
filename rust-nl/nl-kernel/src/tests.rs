@@ -258,3 +258,37 @@ fn a_turn_may_not_end_in_whole_code_or_in_its_calls() {
         assert_eq!(machine.may_end_turn(pc, lr), may_end, "{pc:#x} {lr:#x}");
     }
 }
+
+#[test]
+fn sound_callbacks_wait_for_protection_and_interrupts() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.queue_callback(HANDLER, 7, false);
+
+    machine.set_sound_gates(true, 0);
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    machine.end_turn(true);
+
+    machine.set_sound_gates(false, 0b111);
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    machine.end_turn(true);
+
+    machine.arm_alarm(OBJECT, 0, 0, HANDLER + 4);
+    machine.set_sound_gates(true, 0b111);
+    assert_eq!(
+        machine.start_turn(&mut now),
+        Some(Turn {
+            thread: 1,
+            callback: Some(NlCallback {
+                function: HANDLER + 4,
+                argument: OBJECT,
+                owner: 0,
+                alarm: true,
+            }),
+        })
+    );
+    machine.end_callback();
+    machine.end_turn(true);
+
+    machine.set_sound_gates(false, 0);
+    assert_eq!(machine.start_turn(&mut now), turn_with(1, 7, 0, false));
+}

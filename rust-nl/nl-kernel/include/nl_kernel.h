@@ -333,6 +333,16 @@ bool nl_machine_end_callback(struct NlMachine *machine);
 void nl_machine_clear_callbacks(struct NlMachine *machine);
 
 /**
+ * Tells the scheduler when sound callbacks must wait.
+ *
+ * # Safety
+ * `machine` must come from `nl_machine_new`.
+ */
+void nl_machine_set_sound_gates(struct NlMachine *machine,
+                                bool sound_protected,
+                                uint8_t disabled_interrupts);
+
+/**
  * Picks the thread that runs next, moving `now` on while every thread waits.
  * Fails if they would wait for ever.
  *

@@ -66,6 +66,10 @@ pub struct Machine {
     changes: VecDeque<NlChange>,
     /// Code in which a turn may not end.
     whole: Vec<Range<u32>>,
+    /// True while the title holds AXUserBegin protection.
+    sound_protected: bool,
+    /// Bit `core` is set while interrupts are disabled on that core.
+    disabled_interrupts: u8,
 }
 
 impl Machine {
@@ -344,6 +348,16 @@ impl Machine {
         true
     }
 
+    pub fn set_sound_gates(&mut self, sound_protected: bool, disabled_interrupts: u8) {
+        self.sound_protected = sound_protected;
+        self.disabled_interrupts = disabled_interrupts;
+    }
+
+    fn sound_allowed_on(&self, index: usize) -> bool {
+        !self.sound_protected
+            && (self.disabled_interrupts & self.threads[index].affinity) == 0
+    }
+
     /// Picks the thread that runs next, moving `now` on while every thread
     /// waits. Returns nothing if they would wait for ever.
     pub fn start_turn(&mut self, now: &mut u64) -> Option<Turn> {
@@ -354,10 +368,17 @@ impl Machine {
                 Some(place) if self.queued[place].alarm => {
                     (next.or_else(|| self.lend_waiting_thread()), Some(place))
                 }
-                Some(place) if self.owner_is_blocked(self.queued[place].owner) => {
+                Some(place)
+                    if !self.sound_protected
+                        && self.owner_is_blocked(self.queued[place].owner) =>
+                {
+                    let saved_core = self.round.core;
                     match self.round.next(&self.threads, self.queued[place].owner) {
-                        Some(index) => (Some(index), Some(place)),
-                        None => (next, None),
+                        Some(index) if self.sound_allowed_on(index) => (Some(index), Some(place)),
+                        _ => {
+                            self.round.core = saved_core;
+                            (next, None)
+                        }
                     }
                 }
                 _ => (next, None),
@@ -379,7 +400,7 @@ impl Machine {
         }
         self.queued
             .iter()
-            .position(|callback| thread_is_ready || callback.alarm)
+            .position(|callback| callback.alarm || (thread_is_ready && !self.sound_protected))
     }
 
     /// `callback` is the place in the queue of the one to start with.

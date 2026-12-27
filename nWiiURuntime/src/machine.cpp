@@ -302,6 +302,9 @@ ExecutionStop Machine::run(uint64_t global_instruction_budget,
     while (executed < global_instruction_budget) {
         const uint64_t ticks = coreinit_.ticks();
         uint64_t now = ticks;
+        nl_machine_set_sound_gates(machine_.get(),
+                                   cafe_runtime_.sound_protected(),
+                                   coreinit_.disabled_interrupts_mask());
         NlTurn turn;
         const bool found = nl_machine_start_turn(machine_.get(), &now, &turn);
         coreinit_.advance_ticks(now - ticks);

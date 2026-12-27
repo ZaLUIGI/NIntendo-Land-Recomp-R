@@ -59,6 +59,15 @@ public:
     bool home_button_menu_enabled() const {
         return home_button_menu_enabled_;
     }
+    uint8_t disabled_interrupts_mask() const {
+        uint8_t mask = 0;
+        for (uint32_t core = 0; core < interrupts_enabled_.size(); ++core) {
+            if (!interrupts_enabled_[core]) {
+                mask |= static_cast<uint8_t>(1u << core);
+            }
+        }
+        return mask;
+    }
 
     friend struct CafeCoreinitTestAccess;
 
