@@ -15,22 +15,8 @@
 
 namespace nwii::runtime {
 namespace {
-constexpr uint32_t kErreulaHandle = 0x45525245;
-constexpr uint32_t kSwkbdHandle = 0x53574B42;
 constexpr uint32_t kErreulaStub = 0xC1000000;
 constexpr uint32_t kYaz0Decompress = 0x0275F480;
-
-template <size_t Size>
-bool guest_string_equals(GuestMemory& memory, uint32_t address,
-                         const char (&expected)[Size], uint32_t pc) {
-    for (size_t index = 0; index < Size; ++index) {
-        if (memory.read8(address + static_cast<uint32_t>(index), pc) !=
-            static_cast<uint8_t>(expected[index])) {
-            return false;
-        }
-    }
-    return true;
-}
 
 constexpr uint32_t kCalendarTimeSize = 0x28;
 constexpr uint32_t kMainCoreId = 1;
@@ -674,75 +660,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "UCReadSysConfig",
         [](CPUContext& cpu, GuestMemory& memory) {
-            constexpr uint32_t setting_size = 0x54;
-            constexpr char language_key[] = "cafe.language";
-            constexpr char country_key[] = "cafe.cntry_reg";
-            constexpr uint32_t language_english = 1;
-            constexpr uint32_t country_united_states = 49;
-            constexpr char parental_prefix[] = "p_acct1.";
-            const uint32_t count = cpu.gpr[4];
-            const uint32_t settings = cpu.gpr[5];
-            if (cpu.gpr[3] != 1) {
-                cpu.gpr[3] = 0xFFFFFFFFu;
-                return HleAction::return_to_lr;
-            }
-            if (count > std::numeric_limits<uint32_t>::max() / setting_size) {
-                throw GuestFault("invalid UCReadSysConfig count", settings,
-                                 count, cpu.pc, MemoryAccess::read);
-            }
-            memory.validate_range(settings, count * setting_size, cpu.pc,
-                                  MemoryAccess::read);
-            memory.validate_range(settings, count * setting_size, cpu.pc,
-                                  MemoryAccess::write);
-            const auto matches = [&](uint32_t setting, const char* key,
-                                     size_t size) {
-                for (size_t ch = 0; ch < size; ++ch) {
-                    if (memory.read8(setting + static_cast<uint32_t>(ch),
-                                     cpu.pc) !=
-                        static_cast<uint8_t>(key[ch])) {
-                        return false;
-                    }
-                }
-                return true;
-            };
-            for (uint32_t index = 0; index < count; ++index) {
-                const uint32_t setting = settings + index * setting_size;
-                const bool is_language =
-                    matches(setting, language_key, sizeof(language_key));
-                const bool is_parental = matches(
-                    setting, parental_prefix, sizeof(parental_prefix) - 1);
-                const uint32_t type = memory.read32(setting + 0x44, cpu.pc);
-                const uint32_t size = memory.read32(setting + 0x4C, cpu.pc);
-                const uint32_t output = memory.read32(setting + 0x50, cpu.pc);
-                const bool is_word =
-                    is_language ||
-                    matches(setting, country_key, sizeof(country_key));
-                if ((!is_word || type != 3 || size < 4) &&
-                    (!is_parental || type != 1 || size < 1)) {
-                    throw GuestFault("unsupported UCReadSysConfig setting",
-                                     setting, setting_size, cpu.pc,
-                                     MemoryAccess::read);
-                }
-                memory.validate_range(output, is_word ? 4 : 1, cpu.pc,
-                                      MemoryAccess::write);
-            }
-            for (uint32_t index = 0; index < count; ++index) {
-                const uint32_t setting = settings + index * setting_size;
-                const bool is_language =
-                    matches(setting, language_key, sizeof(language_key));
-                const uint32_t output =
-                    memory.read32(setting + 0x50, cpu.pc);
-                memory.write32(setting + 0x48, 0, cpu.pc);
-                if (is_language) {
-                    memory.write32(output, language_english, cpu.pc);
-                } else if (matches(setting, country_key,
-                                   sizeof(country_key))) {
-                    memory.write32(output, country_united_states, cpu.pc);
-                } else {
-                    memory.write8(output, 0, cpu.pc);
-                }
-            }
-            cpu.gpr[3] = 0;
+            uint32_t status = 0;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_uc_read_sys_config(
+                    console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], &status);
+            });
+            cpu.gpr[3] = status;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -782,59 +705,30 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSDynLoad_Acquire",
         [](CPUContext& cpu, GuestMemory& memory) {
-            constexpr uint32_t invalid_name_pointer = 0xBAD1000F;
-            constexpr uint32_t invalid_name = 0xBAD10010;
-            constexpr uint32_t invalid_handle_pointer = 0xBAD10011;
-            constexpr uint32_t module_not_found = 0xBAD10023;
-            if (cpu.gpr[4] == 0) {
-                cpu.gpr[3] = invalid_handle_pointer;
-                return HleAction::return_to_lr;
+            if (cpu.gpr[3] != 0 && cpu.gpr[4] != 0) {
+                memory.validate(cpu.gpr[4], 4, cpu.pc, MemoryAccess::write);
             }
-            if (cpu.gpr[3] == 0) {
-                cpu.gpr[3] = invalid_name_pointer;
-                return HleAction::return_to_lr;
-            }
-            memory.validate(cpu.gpr[4], 4, cpu.pc, MemoryAccess::write);
-            if (memory.read8(cpu.gpr[3], cpu.pc) == 0) {
-                cpu.gpr[3] = invalid_name;
-                return HleAction::return_to_lr;
-            }
-            if (guest_string_equals(memory, cpu.gpr[3], "erreula.rpl",
-                                    cpu.pc)) {
-                memory.write32(cpu.gpr[4], kErreulaHandle, cpu.pc);
-                cpu.gpr[3] = 0;
-                return HleAction::return_to_lr;
-            }
-            if (guest_string_equals(memory, cpu.gpr[3], "swkbd.rpl",
-                                    cpu.pc)) {
-                memory.write32(cpu.gpr[4], kSwkbdHandle, cpu.pc);
-                cpu.gpr[3] = 0;
-                return HleAction::return_to_lr;
-            }
-            memory.write32(cpu.gpr[4], 0, cpu.pc);
-            cpu.gpr[3] = module_not_found;
+            uint32_t status = 0;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_dynload_acquire(console, cpu.gpr[3],
+                                                   cpu.gpr[4], &status);
+            });
+            cpu.gpr[3] = status;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSDynLoad_FindExport",
         [](CPUContext& cpu, GuestMemory& memory) {
-            constexpr uint32_t invalid_argument = 0xBAD1000F;
-            constexpr uint32_t export_not_found = 0xBAD10028;
-            if (cpu.gpr[6] == 0) {
-                cpu.gpr[3] = invalid_argument;
-                return HleAction::return_to_lr;
+            if (cpu.gpr[6] != 0) {
+                memory.validate(cpu.gpr[6], 4, cpu.pc, MemoryAccess::write);
             }
-            memory.validate(cpu.gpr[6], 4, cpu.pc, MemoryAccess::write);
-            if ((cpu.gpr[3] != kErreulaHandle &&
-                 cpu.gpr[3] != kSwkbdHandle) ||
-                cpu.gpr[4] != 0 || cpu.gpr[5] == 0 ||
-                memory.read8(cpu.gpr[5], cpu.pc) == 0) {
-                memory.write32(cpu.gpr[6], 0, cpu.pc);
-                cpu.gpr[3] = export_not_found;
-                return HleAction::return_to_lr;
-            }
-            memory.write32(cpu.gpr[6], kErreulaStub, cpu.pc);
-            cpu.gpr[3] = 0;
+            uint32_t status = 0;
+            with_coreinit(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_dynload_find_export(
+                    console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5], cpu.gpr[6],
+                    &status);
+            });
+            cpu.gpr[3] = status;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -929,82 +823,26 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             created.gpr[13] = cpu.gpr[13];
             created.fpscr = 4 | (cpu.fpscr & 0xF8);
 
-            for (uint32_t offset = 0; offset < abi::kOsThreadSize; ++offset) {
-                memory.write8(thread + offset, 0, cpu.pc);
-            }
-            abi::write_u64(memory_, thread, abi::kOsContextTagOffset,
-                           abi::kOsContextTag, cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGprOffset + 1 * 4,
-                           created.gpr[1], cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGprOffset + 2 * 4,
-                           created.gpr[2], cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGprOffset + 3 * 4, argc, cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGprOffset + 4 * 4, argv, cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGprOffset + 13 * 4,
-                           created.gpr[13], cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsContextLrOffset,
-                           created.lr, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsContextSrr0Offset,
-                           created.pc, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsContextFpscrOffset,
-                           created.fpscr, cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGqrOffset + 2 * 4, 0x40004,
-                           cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGqrOffset + 3 * 4, 0x50005,
-                           cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGqrOffset + 4 * 4, 0x60006,
-                           cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsContextGqrOffset + 5 * 4, 0x70007,
-                           cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsContextPirOffset, 1,
-                           cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsContextAttrOffset,
-                           affinity, cpu.pc);
-
-            abi::write_u32(memory_, thread, abi::kOsThreadTagOffset,
-                           abi::kOsThreadTag, cpu.pc);
-            abi::write_u8(memory_, thread, abi::kOsThreadStateOffset,
-                          abi::kThreadReady, cpu.pc);
-            abi::write_u8(memory_, thread, abi::kOsThreadAttrOffset,
-                          attributes, cpu.pc);
-            abi::write_u16(memory_, thread, abi::kOsThreadIdOffset,
-                           next_thread_id_, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadSuspendOffset, 1,
-                           cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadPriorityOffset,
-                           static_cast<uint32_t>(priority + 64), cpu.pc);
-            abi::write_u32(memory_, thread,
-                           abi::kOsThreadBasePriorityOffset,
-                           static_cast<uint32_t>(priority + 64), cpu.pc);
-            abi::write_u32(memory_, thread, 0x334, 0xFFFFFFFF, cpu.pc);
-            abi::write_u32(memory_, thread, 0x370, thread, cpu.pc);
-            abi::write_u32(memory_, thread, 0x384, thread, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadStackStartOffset,
-                           stack, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadStackEndOffset,
-                           stack_end, cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadEntryOffset, entry,
-                           cpu.pc);
-            abi::write_u32(memory_, thread, abi::kOsThreadTypeOffset, 2,
-                           cpu.pc);
-            abi::write_u32(memory_, thread, 0x5D4, 1, cpu.pc);
-            abi::write_u32(memory_, thread, 0x5E0, 0xFFFFFFFF, cpu.pc);
-            abi::write_u32(memory_, thread, 0x5EC, thread, cpu.pc);
-            abi::write_u64(memory_, thread, 0x620,
-                           0x7FFFFFFFFFFFFFFFULL, cpu.pc);
-
-            memory.write32(aligned_stack - 4, 0, cpu.pc);
-            memory.write32(aligned_stack - 8, 0, cpu.pc);
-            memory.write32(stack_end, 0xDEADBABE, cpu.pc);
+            const NlThreadInit init{
+                .thread = thread,
+                .entry = entry,
+                .lr = created.lr,
+                .argc = argc,
+                .argv = argv,
+                .stack = stack,
+                .stack_end = stack_end,
+                .sp = created.gpr[1],
+                .r2 = created.gpr[2],
+                .r13 = created.gpr[13],
+                .fpscr = created.fpscr,
+                .priority = priority,
+                .thread_id = next_thread_id_,
+                .attributes = attributes,
+                .affinity = affinity,
+            };
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_write_thread_struct(console, &init);
+            });
             machine_->add_suspended_thread(thread, std::move(created),
                                            priority, affinity);
             ++next_thread_id_;

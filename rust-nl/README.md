@@ -86,7 +86,8 @@ zlib, the serial and video registers and the GamePad readings are here too.
 of 3 ms, lets the title change each one, and keeps them for the host to play.
 
 `nl-coreinit` holds the frame and expanded heaps, mutexes, events, message
-queues, bulk memory operations, Yaz0 decompression and the calendar and tick
+queues, bulk memory operations, Yaz0 decompression, `UCReadSysConfig`,
+`OSDynLoad` stubs, thread-struct initialization and the calendar and tick
 conversions used by `cafe_coreinit`.
 
 `nl-gx2` holds the GX2 command checks, register decoders, fetch-shader

@@ -3,6 +3,7 @@
 use crate::heaps::{self, Heaps};
 use crate::memory_ops;
 use crate::sync::{NlSyncResult, Sync, WakeCallback};
+use crate::sys::{self, NlThreadInit};
 use crate::time::{self, NlCalendarTime};
 use nl_guest::NlConsole;
 use std::ffi::c_void;
@@ -502,4 +503,58 @@ pub unsafe extern "C" fn nl_coreinit_yaz0_decompress(
     source: u32,
 ) -> bool {
     memory_ops::yaz0_decompress(unsafe { &mut *console }, destination, source).is_ok()
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_uc_read_sys_config(
+    console: *mut NlConsole,
+    handle: u32,
+    count: u32,
+    settings: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out(sys::uc_read_sys_config(&mut *console, handle, count, settings), out) }
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_dynload_acquire(
+    console: *mut NlConsole,
+    name: u32,
+    out_handle: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out(sys::dynload_acquire(&mut *console, name, out_handle), out) }
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_dynload_find_export(
+    console: *mut NlConsole,
+    handle: u32,
+    is_data: u32,
+    name: u32,
+    out_address: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe {
+        write_out(
+            sys::dynload_find_export(&mut *console, handle, is_data, name, out_address),
+            out,
+        )
+    }
+}
+
+/// # Safety
+/// `console` and `init` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_write_thread_struct(
+    console: *mut NlConsole,
+    init: *const NlThreadInit,
+) -> bool {
+    sys::write_thread_struct(unsafe { &mut *console }, unsafe { &*init }).is_ok()
 }

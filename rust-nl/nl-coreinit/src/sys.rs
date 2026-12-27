@@ -1,0 +1,281 @@
+//! Coreinit system configuration, dynamic loader stubs, and thread-struct
+//! initialization matching the console's big-endian memory layouts.
+
+use nl_guest::{Fault, Memory, NlAccess};
+
+const ERREULA_HANDLE: u32 = 0x4552_5245;
+const SWKBD_HANDLE: u32 = 0x5357_4B42;
+const ERREULA_STUB: u32 = 0xC100_0000;
+
+const SETTING_SIZE: u32 = 0x54;
+const LANGUAGE_KEY: &[u8] = b"cafe.language\0";
+const COUNTRY_KEY: &[u8] = b"cafe.cntry_reg\0";
+const PARENTAL_PREFIX: &[u8] = b"p_acct1.";
+const LANGUAGE_ENGLISH: u32 = 1;
+const COUNTRY_UNITED_STATES: u32 = 49;
+
+const OS_CONTEXT_TAG: u64 = 0x4F53_436F_6E74_7874;
+const OS_CONTEXT_GPR_OFFSET: u32 = 0x08;
+const OS_CONTEXT_LR_OFFSET: u32 = 0x8C;
+const OS_CONTEXT_SRR0_OFFSET: u32 = 0x98;
+const OS_CONTEXT_FPSCR_OFFSET: u32 = 0xB4;
+const OS_CONTEXT_GQR_OFFSET: u32 = 0x1BC;
+const OS_CONTEXT_PIR_OFFSET: u32 = 0x1DC;
+const OS_CONTEXT_ATTR_OFFSET: u32 = 0x304;
+
+const OS_THREAD_SIZE: u32 = 0x6A0;
+const OS_THREAD_TAG_OFFSET: u32 = 0x320;
+const OS_THREAD_STATE_OFFSET: u32 = 0x324;
+const OS_THREAD_ATTR_OFFSET: u32 = 0x325;
+const OS_THREAD_ID_OFFSET: u32 = 0x326;
+const OS_THREAD_SUSPEND_OFFSET: u32 = 0x328;
+const OS_THREAD_PRIORITY_OFFSET: u32 = 0x32C;
+const OS_THREAD_BASE_PRIORITY_OFFSET: u32 = 0x330;
+const OS_THREAD_STACK_START_OFFSET: u32 = 0x394;
+const OS_THREAD_STACK_END_OFFSET: u32 = 0x398;
+const OS_THREAD_ENTRY_OFFSET: u32 = 0x39C;
+const OS_THREAD_TYPE_OFFSET: u32 = 0x5BC;
+const OS_THREAD_TAG: u32 = 0x7448_7244;
+const THREAD_READY: u8 = 1;
+
+fn read_u8(memory: &dyn Memory, address: u32) -> Result<u8, Fault> {
+    let mut byte = [0u8; 1];
+    memory.read(address, &mut byte)?;
+    Ok(byte[0])
+}
+
+fn read_u32(memory: &dyn Memory, address: u32) -> Result<u32, Fault> {
+    let mut bytes = [0u8; 4];
+    memory.read(address, &mut bytes)?;
+    Ok(u32::from_be_bytes(bytes))
+}
+
+fn write_u8(memory: &mut dyn Memory, base: u32, offset: u32, value: u8) -> Result<(), Fault> {
+    memory.write(base.wrapping_add(offset), &[value])
+}
+
+fn write_u16(memory: &mut dyn Memory, base: u32, offset: u32, value: u16) -> Result<(), Fault> {
+    memory.write(base.wrapping_add(offset), &value.to_be_bytes())
+}
+
+fn write_u32(memory: &mut dyn Memory, base: u32, offset: u32, value: u32) -> Result<(), Fault> {
+    memory.write(base.wrapping_add(offset), &value.to_be_bytes())
+}
+
+fn write_u64(memory: &mut dyn Memory, base: u32, offset: u32, value: u64) -> Result<(), Fault> {
+    memory.write(base.wrapping_add(offset), &value.to_be_bytes())
+}
+
+fn guest_matches(memory: &dyn Memory, address: u32, expected: &[u8]) -> Result<bool, Fault> {
+    let mut bytes = vec![0u8; expected.len()];
+    memory.read(address, &mut bytes)?;
+    Ok(bytes == expected)
+}
+
+pub fn uc_read_sys_config(
+    memory: &mut dyn Memory,
+    handle: u32,
+    count: u32,
+    settings: u32,
+) -> Result<u32, Fault> {
+    if handle != 1 {
+        return Ok(u32::MAX);
+    }
+    let total_bytes = count
+        .checked_mul(SETTING_SIZE)
+        .ok_or_else(|| memory.refuse("invalid UCReadSysConfig count", settings, NlAccess::Read))?;
+    memory.check(settings, total_bytes, NlAccess::Read)?;
+    memory.check(settings, total_bytes, NlAccess::Write)?;
+
+    for index in 0..count {
+        let setting = settings.wrapping_add(index * SETTING_SIZE);
+        let is_language = guest_matches(memory, setting, LANGUAGE_KEY)?;
+        let is_country = guest_matches(memory, setting, COUNTRY_KEY)?;
+        let is_parental = guest_matches(memory, setting, PARENTAL_PREFIX)?;
+        let kind = read_u32(memory, setting.wrapping_add(0x44))?;
+        let size = read_u32(memory, setting.wrapping_add(0x4C))?;
+        let output = read_u32(memory, setting.wrapping_add(0x50))?;
+        let is_word = is_language || is_country;
+        if (!is_word || kind != 3 || size < 4) && (!is_parental || kind != 1 || size < 1) {
+            return Err(memory.refuse("unsupported UCReadSysConfig setting", setting, NlAccess::Read));
+        }
+        memory.check(output, if is_word { 4 } else { 1 }, NlAccess::Write)?;
+    }
+
+    for index in 0..count {
+        let setting = settings.wrapping_add(index * SETTING_SIZE);
+        let is_language = guest_matches(memory, setting, LANGUAGE_KEY)?;
+        let is_country = guest_matches(memory, setting, COUNTRY_KEY)?;
+        let output = read_u32(memory, setting.wrapping_add(0x50))?;
+        write_u32(memory, setting, 0x48, 0)?;
+        if is_language {
+            write_u32(memory, output, 0, LANGUAGE_ENGLISH)?;
+        } else if is_country {
+            write_u32(memory, output, 0, COUNTRY_UNITED_STATES)?;
+        } else {
+            write_u8(memory, output, 0, 0)?;
+        }
+    }
+    Ok(0)
+}
+
+pub fn dynload_acquire(
+    memory: &mut dyn Memory,
+    name: u32,
+    out_handle: u32,
+) -> Result<u32, Fault> {
+    const INVALID_NAME_POINTER: u32 = 0xBAD1_000F;
+    const INVALID_NAME: u32 = 0xBAD1_0010;
+    const INVALID_HANDLE_POINTER: u32 = 0xBAD1_0011;
+    const MODULE_NOT_FOUND: u32 = 0xBAD1_0023;
+    if out_handle == 0 {
+        return Ok(INVALID_HANDLE_POINTER);
+    }
+    if name == 0 {
+        return Ok(INVALID_NAME_POINTER);
+    }
+    memory.check(out_handle, 4, NlAccess::Write)?;
+    if read_u8(memory, name)? == 0 {
+        return Ok(INVALID_NAME);
+    }
+    if guest_matches(memory, name, b"erreula.rpl\0")? {
+        write_u32(memory, out_handle, 0, ERREULA_HANDLE)?;
+        return Ok(0);
+    }
+    if guest_matches(memory, name, b"swkbd.rpl\0")? {
+        write_u32(memory, out_handle, 0, SWKBD_HANDLE)?;
+        return Ok(0);
+    }
+    write_u32(memory, out_handle, 0, 0)?;
+    Ok(MODULE_NOT_FOUND)
+}
+
+pub fn dynload_find_export(
+    memory: &mut dyn Memory,
+    handle: u32,
+    is_data: u32,
+    name: u32,
+    out_address: u32,
+) -> Result<u32, Fault> {
+    const INVALID_ARGUMENT: u32 = 0xBAD1_000F;
+    const EXPORT_NOT_FOUND: u32 = 0xBAD1_0028;
+    if out_address == 0 {
+        return Ok(INVALID_ARGUMENT);
+    }
+    memory.check(out_address, 4, NlAccess::Write)?;
+    if (handle != ERREULA_HANDLE && handle != SWKBD_HANDLE)
+        || is_data != 0
+        || name == 0
+        || read_u8(memory, name)? == 0
+    {
+        write_u32(memory, out_address, 0, 0)?;
+        return Ok(EXPORT_NOT_FOUND);
+    }
+    write_u32(memory, out_address, 0, ERREULA_STUB)?;
+    Ok(0)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NlThreadInit {
+    pub thread: u32,
+    pub entry: u32,
+    pub lr: u32,
+    pub argc: u32,
+    pub argv: u32,
+    pub stack: u32,
+    pub stack_end: u32,
+    pub sp: u32,
+    pub r2: u32,
+    pub r13: u32,
+    pub fpscr: u32,
+    pub priority: i32,
+    pub thread_id: u16,
+    pub attributes: u8,
+    pub affinity: u8,
+}
+
+/// Clears and writes the initial OSContext, OSThread, and stack guard words.
+pub fn write_thread_struct(memory: &mut dyn Memory, init: &NlThreadInit) -> Result<(), Fault> {
+    let thread = init.thread;
+    let aligned_stack = init.stack & !7;
+    memory.write(thread, &[0u8; OS_THREAD_SIZE as usize])?;
+    write_u64(memory, thread, 0, OS_CONTEXT_TAG)?;
+    write_u32(memory, thread, OS_CONTEXT_GPR_OFFSET + 4, init.sp)?;
+    write_u32(memory, thread, OS_CONTEXT_GPR_OFFSET + 2 * 4, init.r2)?;
+    write_u32(memory, thread, OS_CONTEXT_GPR_OFFSET + 3 * 4, init.argc)?;
+    write_u32(memory, thread, OS_CONTEXT_GPR_OFFSET + 4 * 4, init.argv)?;
+    write_u32(memory, thread, OS_CONTEXT_GPR_OFFSET + 13 * 4, init.r13)?;
+    write_u32(memory, thread, OS_CONTEXT_LR_OFFSET, init.lr)?;
+    write_u32(memory, thread, OS_CONTEXT_SRR0_OFFSET, init.entry)?;
+    write_u32(memory, thread, OS_CONTEXT_FPSCR_OFFSET, init.fpscr)?;
+    write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 2 * 4, 0x0004_0004)?;
+    write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 3 * 4, 0x0005_0005)?;
+    write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 4 * 4, 0x0006_0006)?;
+    write_u32(memory, thread, OS_CONTEXT_GQR_OFFSET + 5 * 4, 0x0007_0007)?;
+    write_u32(memory, thread, OS_CONTEXT_PIR_OFFSET, 1)?;
+    write_u32(memory, thread, OS_CONTEXT_ATTR_OFFSET, u32::from(init.affinity))?;
+
+    write_u32(memory, thread, OS_THREAD_TAG_OFFSET, OS_THREAD_TAG)?;
+    write_u8(memory, thread, OS_THREAD_STATE_OFFSET, THREAD_READY)?;
+    write_u8(memory, thread, OS_THREAD_ATTR_OFFSET, init.attributes)?;
+    write_u16(memory, thread, OS_THREAD_ID_OFFSET, init.thread_id)?;
+    write_u32(memory, thread, OS_THREAD_SUSPEND_OFFSET, 1)?;
+    let priority = (init.priority + 64) as u32;
+    write_u32(memory, thread, OS_THREAD_PRIORITY_OFFSET, priority)?;
+    write_u32(memory, thread, OS_THREAD_BASE_PRIORITY_OFFSET, priority)?;
+    write_u32(memory, thread, 0x334, u32::MAX)?;
+    write_u32(memory, thread, 0x370, thread)?;
+    write_u32(memory, thread, 0x384, thread)?;
+    write_u32(memory, thread, OS_THREAD_STACK_START_OFFSET, init.stack)?;
+    write_u32(memory, thread, OS_THREAD_STACK_END_OFFSET, init.stack_end)?;
+    write_u32(memory, thread, OS_THREAD_ENTRY_OFFSET, init.entry)?;
+    write_u32(memory, thread, OS_THREAD_TYPE_OFFSET, 2)?;
+    write_u32(memory, thread, 0x5D4, 1)?;
+    write_u32(memory, thread, 0x5E0, u32::MAX)?;
+    write_u32(memory, thread, 0x5EC, thread)?;
+    write_u64(memory, thread, 0x620, 0x7FFF_FFFF_FFFF_FFFF)?;
+
+    write_u32(memory, aligned_stack.wrapping_sub(4), 0, 0)?;
+    write_u32(memory, aligned_stack.wrapping_sub(8), 0, 0)?;
+    write_u32(memory, init.stack_end, 0, 0xDEAD_BABE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nl_guest::testing::{BASE, Ram};
+
+    #[test]
+    fn sys_config_returns_english_us_and_zero_parental() {
+        let mut ram = Ram(vec![0; 0x200]);
+        let s0 = BASE;
+        let s1 = BASE + SETTING_SIZE;
+        let out0 = BASE + 0x100;
+        let out1 = BASE + 0x104;
+        ram.write(s0, LANGUAGE_KEY).unwrap();
+        write_u32(&mut ram, s0, 0x44, 3).unwrap();
+        write_u32(&mut ram, s0, 0x4C, 4).unwrap();
+        write_u32(&mut ram, s0, 0x50, out0).unwrap();
+        ram.write(s1, b"p_acct1.pin\0").unwrap();
+        write_u32(&mut ram, s1, 0x44, 1).unwrap();
+        write_u32(&mut ram, s1, 0x4C, 1).unwrap();
+        write_u32(&mut ram, s1, 0x50, out1).unwrap();
+        assert_eq!(uc_read_sys_config(&mut ram, 1, 2, BASE).unwrap(), 0);
+        assert_eq!(read_u32(&ram, out0).unwrap(), LANGUAGE_ENGLISH);
+        assert_eq!(read_u8(&ram, out1).unwrap(), 0);
+    }
+
+    #[test]
+    fn dynload_resolves_only_known_stub_modules() {
+        let mut ram = Ram(vec![0; 0x100]);
+        let name = BASE;
+        let out = BASE + 0x40;
+        ram.write(name, b"erreula.rpl\0").unwrap();
+        assert_eq!(dynload_acquire(&mut ram, name, out).unwrap(), 0);
+        let handle = read_u32(&ram, out).unwrap();
+        assert_eq!(handle, ERREULA_HANDLE);
+        assert_eq!(dynload_find_export(&mut ram, handle, 0, name, out).unwrap(), 0);
+        assert_eq!(read_u32(&ram, out).unwrap(), ERREULA_STUB);
+    }
+}

@@ -39,6 +39,24 @@ typedef struct NlSyncResult {
 
 typedef void (*WakeCallback)(void *context, uint32_t thread);
 
+typedef struct NlThreadInit {
+  uint32_t thread;
+  uint32_t entry;
+  uint32_t lr;
+  uint32_t argc;
+  uint32_t argv;
+  uint32_t stack;
+  uint32_t stack_end;
+  uint32_t sp;
+  uint32_t r2;
+  uint32_t r13;
+  uint32_t fpscr;
+  int32_t priority;
+  uint16_t thread_id;
+  uint8_t attributes;
+  uint8_t affinity;
+} NlThreadInit;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -351,6 +369,42 @@ bool nl_coreinit_memset(NlConsole *console, uint32_t destination, uint8_t value,
  * `console` must be valid.
  */
 bool nl_coreinit_yaz0_decompress(NlConsole *console, uint32_t destination, uint32_t source);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_uc_read_sys_config(NlConsole *console,
+                                    uint32_t handle,
+                                    uint32_t count,
+                                    uint32_t settings,
+                                    uint32_t *out);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_dynload_acquire(NlConsole *console,
+                                 uint32_t name,
+                                 uint32_t out_handle,
+                                 uint32_t *out);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_dynload_find_export(NlConsole *console,
+                                     uint32_t handle,
+                                     uint32_t is_data,
+                                     uint32_t name,
+                                     uint32_t out_address,
+                                     uint32_t *out);
+
+/**
+ * # Safety
+ * `console` and `init` must be valid.
+ */
+bool nl_coreinit_write_thread_struct(NlConsole *console, const struct NlThreadInit *init);
 
 #ifdef __cplusplus
 }  // extern "C"
