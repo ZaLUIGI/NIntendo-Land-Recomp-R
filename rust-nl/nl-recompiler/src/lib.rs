@@ -11,6 +11,7 @@ use std::slice;
 
 use nl_guest::NlText;
 
+pub use instruction::Instruction;
 use shard::Block;
 
 /// An address and the word or the address that belongs to it.

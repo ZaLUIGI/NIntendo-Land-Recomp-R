@@ -1,7 +1,5 @@
 #pragma once
 
-#include "runtime/flat_guest_space.h"
-
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -10,7 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <unordered_map>
+
+struct MemoryState;
 
 namespace nwii::runtime {
 enum class MemoryAccess { read, write, execute };
@@ -62,8 +61,11 @@ struct GuestMemoryCallbacks {
 
 class GuestMemory {
 public:
-    GuestMemory() = default;
+    GuestMemory();
     explicit GuestMemory(GuestMemoryCallbacks callbacks);
+    ~GuestMemory();
+    GuestMemory(GuestMemory&& other) noexcept;
+    GuestMemory& operator=(GuestMemory&& other) noexcept;
     void map(uint32_t address, uint32_t size, MemoryPermissions permissions,
              std::span<const uint8_t> initial = {});
     // Moves the memory into one flat host range that guest code accesses with
@@ -148,24 +150,6 @@ public:
     void patch32(uint32_t address, uint32_t value);
 
 private:
-    friend struct RustLayout;
-
-    static constexpr uint32_t kPageSize = 0x1000;
-
-    struct Mapping {
-        uint32_t address;
-        uint32_t size;
-        MemoryPermissions permissions;
-    };
-    using Page = std::array<uint8_t, kPageSize>;
-
-    void check(uint32_t address, uint32_t width, uint32_t pc,
-               MemoryAccess access, bool check_permissions = true) const;
-    const uint8_t* page(uint32_t address) const;
-    uint8_t* page(uint32_t address);
-
-    bool external() const { return callbacks_.read8 != nullptr; }
-
     // flat_base_ is only set from a host mapping the guest may write through.
     uint8_t* mutable_flat() { return const_cast<uint8_t*>(flat_base_); }
 
@@ -180,9 +164,6 @@ private:
 
     // Recompiled code expects this field first.
     const uint8_t* flat_base_{};
-    GuestMemoryCallbacks callbacks_{};
-    std::unique_ptr<FlatGuestSpace> flat_space_;
-    std::vector<Mapping> mappings_;
-    std::unordered_map<uint32_t, Page> pages_;
+    ::MemoryState* state_{};
 };
 }

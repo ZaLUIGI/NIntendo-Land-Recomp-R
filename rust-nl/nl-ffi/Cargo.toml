@@ -22,6 +22,7 @@ nl-files = { path = "../nl-files" }
 nl-guest = { path = "../nl-guest" }
 nl-gx2 = { path = "../nl-gx2" }
 nl-kernel = { path = "../nl-kernel" }
+nl-machine = { path = "../nl-machine" }
 nl-mii = { path = "../nl-mii" }
 nl-online = { path = "../../../nl-online/nl-online", optional = true }
 nl-ppc = { path = "../nl-ppc" }

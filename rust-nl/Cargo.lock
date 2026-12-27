@@ -196,6 +196,7 @@ dependencies = [
  "nl-gx2",
  "nl-input",
  "nl-kernel",
+ "nl-machine",
  "nl-mii",
  "nl-online",
  "nl-ppc",
@@ -240,6 +241,16 @@ name = "nl-kernel"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+]
+
+[[package]]
+name = "nl-machine"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "nl-guest",
+ "nl-ppc",
+ "nl-recompiler",
 ]
 
 [[package]]

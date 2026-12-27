@@ -1,8 +1,8 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
 
-add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/execution_image.cpp
-                                  src/ppc_semantics.cpp src/executor.cpp
+add_library(nwiiu_runtime STATIC src/memory.cpp src/execution_image.cpp
+                                  src/executor.cpp
                                   src/cafe_runtime.cpp
                                   src/gx2_runtime.cpp
                                   src/latte_shader.cpp
@@ -10,8 +10,7 @@ add_library(nwiiu_runtime STATIC src/memory.cpp src/flat_guest_space.cpp src/exe
                                   src/latte_program_id.cpp
                                   src/cafe_coreinit.cpp
                                   src/rust_library.cpp
-                                  src/machine.cpp src/native_hooks.cpp
-                                  src/rust_blocks.cpp)
+                                  src/machine.cpp src/native_hooks.cpp)
 set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_runtime PUBLIC include)
 target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer PkgConfig::SHADERC)
@@ -35,6 +34,7 @@ target_include_directories(nwiiu_runtime PRIVATE
     "${nl_workspace}/nl-files/include"
     "${nl_workspace}/nl-gx2/include"
     "${nl_workspace}/nl-kernel/include"
+    "${nl_workspace}/nl-machine/include"
     "${nl_workspace}/nl-shader/include"
     "${nl_workspace}/nl-sound/include"
     "${nl_workspace}/nl-system/include")

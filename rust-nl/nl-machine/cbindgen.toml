@@ -1,0 +1,21 @@
+language = "C"
+cpp_compat = true
+pragma_once = true
+usize_is_size_t = true
+includes = ["nl_guest.h"]
+header = "/* Written by cbindgen from nl-machine/src; change the Rust and rebuild. */"
+
+[enum]
+prefix_with_name = true
+rename_variants = "ScreamingSnakeCase"
+
+[export]
+item_types = ["enums", "structs", "typedefs", "functions", "opaque"]
+exclude = [
+    "nl_ppc_read8", "nl_ppc_read16", "nl_ppc_read32", "nl_ppc_read64",
+    "nl_ppc_write8", "nl_ppc_write16", "nl_ppc_write32", "nl_ppc_write64",
+    "nl_ppc_check", "ExceptionRecord", "ExceptionPointers", "SignalAction",
+    "fflush", "_exit", "mmap", "mprotect", "munmap", "getpagesize", "sigaction",
+    "signal", "VirtualAlloc", "VirtualFree", "AddVectoredExceptionHandler",
+     "nl_ppc_is_patched", "nl_ppc_register", "nl_ppc_fault",
+]
