@@ -34,9 +34,19 @@ const OS_THREAD_BASE_PRIORITY_OFFSET: u32 = 0x330;
 const OS_THREAD_STACK_START_OFFSET: u32 = 0x394;
 const OS_THREAD_STACK_END_OFFSET: u32 = 0x398;
 const OS_THREAD_ENTRY_OFFSET: u32 = 0x39C;
+const OS_THREAD_SPECIFIC_OFFSET: u32 = 0x57C;
+const OS_THREAD_NAME_OFFSET: u32 = 0x5C0;
 const OS_THREAD_TYPE_OFFSET: u32 = 0x5BC;
 const OS_THREAD_TAG: u32 = 0x7448_7244;
+const OS_SYSTEM_INFO: u32 = 0x0100_0DA0;
+const BUS_CLOCK_SPEED: u32 = 248_625_000;
+const CORE_CLOCK_SPEED: u32 = 1_243_125_000;
 const THREAD_READY: u8 = 1;
+const THREAD_QUEUE_SIZE: u32 = 0x0C;
+const RENDEZVOUS_SIZE: u32 = 0x0C;
+const CALENDAR_TIME_SIZE: u32 = 0x28;
+const INVALID_DC_BEGIN: u32 = 0xE800_0000;
+const INVALID_DC_END: u32 = 0xEC00_0000;
 
 fn read_u8(memory: &dyn Memory, address: u32) -> Result<u8, Fault> {
     let mut byte = [0u8; 1];
@@ -241,6 +251,179 @@ pub fn write_thread_struct(memory: &mut dyn Memory, init: &NlThreadInit) -> Resu
     write_u32(memory, init.stack_end, 0, 0xDEAD_BABE)
 }
 
+pub fn write_system_info(memory: &mut dyn Memory) -> Result<(), Fault> {
+    write_u32(memory, OS_SYSTEM_INFO, 0x00, BUS_CLOCK_SPEED)?;
+    write_u32(memory, OS_SYSTEM_INFO, 0x04, CORE_CLOCK_SPEED)?;
+    write_u64(memory, OS_SYSTEM_INFO, 0x08, 0)?;
+    write_u32(memory, OS_SYSTEM_INFO, 0x10, 512 * 1024)?;
+    write_u32(memory, OS_SYSTEM_INFO, 0x14, 2 * 1024 * 1024)?;
+    write_u32(memory, OS_SYSTEM_INFO, 0x18, 512 * 1024)?;
+    write_u32(memory, OS_SYSTEM_INFO, 0x1C, 5)
+}
+
+pub fn init_boot_thread(
+    memory: &mut dyn Memory,
+    address: u32,
+    id: u16,
+    priority: i32,
+    stack_start: u32,
+    stack_end: u32,
+) -> Result<(), Fault> {
+    memory.check(address, OS_THREAD_SIZE, NlAccess::Write)?;
+    write_u64(memory, address, 0, OS_CONTEXT_TAG)?;
+    write_u32(memory, address, OS_THREAD_TAG_OFFSET, OS_THREAD_TAG)?;
+    write_u8(memory, address, OS_THREAD_STATE_OFFSET, THREAD_READY)?;
+    write_u8(memory, address, OS_THREAD_ATTR_OFFSET, 7)?;
+    write_u16(memory, address, OS_THREAD_ID_OFFSET, id)?;
+    let stored = (priority + 64) as u32;
+    write_u32(memory, address, OS_THREAD_PRIORITY_OFFSET, stored)?;
+    write_u32(memory, address, OS_THREAD_BASE_PRIORITY_OFFSET, stored)?;
+    write_u32(memory, address, OS_THREAD_STACK_START_OFFSET, stack_start)?;
+    write_u32(memory, address, OS_THREAD_STACK_END_OFFSET, stack_end)?;
+    write_u32(memory, address, OS_THREAD_TYPE_OFFSET, 2)
+}
+
+pub fn get_thread_priority(memory: &mut dyn Memory, thread: u32) -> Result<u32, Fault> {
+    memory.check(thread, OS_THREAD_SIZE, NlAccess::Read)?;
+    let base_priority = read_u32(memory, thread.wrapping_add(OS_THREAD_BASE_PRIORITY_OFFSET))?;
+    match read_u32(memory, thread.wrapping_add(OS_THREAD_TYPE_OFFSET))? {
+        0 => Ok(base_priority),
+        1 => Ok(base_priority.wrapping_sub(32)),
+        2 => Ok(base_priority.wrapping_sub(64)),
+        _ => Err(memory.refuse(
+            "invalid thread type",
+            thread.wrapping_add(OS_THREAD_TYPE_OFFSET),
+            NlAccess::Read,
+        )),
+    }
+}
+
+/// Decrements a thread's suspend counter and returns the previous count.
+pub fn resume_thread_counter(memory: &mut dyn Memory, thread: u32) -> Result<u32, Fault> {
+    let counter_addr = thread.wrapping_add(OS_THREAD_SUSPEND_OFFSET);
+    memory.check(counter_addr, 4, NlAccess::Read)?;
+    memory.check(counter_addr, 4, NlAccess::Write)?;
+    let old = read_u32(memory, counter_addr)? as i32;
+    let next = if old > 0 { old - 1 } else { 0 };
+    write_u32(memory, counter_addr, 0, next as u32)?;
+    Ok(old as u32)
+}
+
+pub fn set_thread_affinity(
+    memory: &mut dyn Memory,
+    thread: u32,
+    affinity: u8,
+) -> Result<(), Fault> {
+    let attr_addr = thread.wrapping_add(OS_THREAD_ATTR_OFFSET);
+    memory.check(attr_addr, 1, NlAccess::Write)?;
+    let current = read_u8(memory, attr_addr)?;
+    write_u8(memory, attr_addr, 0, (current & !7) | (affinity & 7))
+}
+
+pub fn get_thread_specific(
+    memory: &mut dyn Memory,
+    thread: u32,
+    index: u32,
+) -> Result<u32, Fault> {
+    if index >= 16 {
+        return Err(memory.refuse("invalid thread-specific id", index, NlAccess::Read));
+    }
+    read_u32(
+        memory,
+        thread
+            .wrapping_add(OS_THREAD_SPECIFIC_OFFSET)
+            .wrapping_add(index * 4),
+    )
+}
+
+pub fn set_thread_specific(
+    memory: &mut dyn Memory,
+    thread: u32,
+    index: u32,
+    value: u32,
+) -> Result<(), Fault> {
+    if index >= 16 {
+        return Err(memory.refuse("invalid thread-specific id", index, NlAccess::Write));
+    }
+    write_u32(
+        memory,
+        thread,
+        OS_THREAD_SPECIFIC_OFFSET + index * 4,
+        value,
+    )
+}
+
+pub fn set_thread_name(memory: &mut dyn Memory, thread: u32, name: u32) -> Result<(), Fault> {
+    write_u32(memory, thread, OS_THREAD_NAME_OFFSET, name)
+}
+
+pub fn init_thread_queue(memory: &mut dyn Memory, queue: u32) -> Result<(), Fault> {
+    memory.check(queue, THREAD_QUEUE_SIZE, NlAccess::Write)?;
+    write_u32(memory, queue, 0, 0)?;
+    write_u32(memory, queue, 4, 0)?;
+    write_u32(memory, queue, 8, 0)
+}
+
+pub fn init_rendezvous(memory: &mut dyn Memory, rendezvous: u32) -> Result<(), Fault> {
+    memory.check(rendezvous, RENDEZVOUS_SIZE, NlAccess::Write)?;
+    for offset in [0u32, 4, 8] {
+        write_u32(memory, rendezvous, offset, 0)?;
+    }
+    Ok(())
+}
+
+/// Marks `core` as arrived and returns true once all masked cores have arrived.
+pub fn wait_rendezvous(
+    memory: &mut dyn Memory,
+    rendezvous: u32,
+    core: u32,
+    core_mask: u32,
+) -> Result<bool, Fault> {
+    memory.check(rendezvous, RENDEZVOUS_SIZE, NlAccess::Read)?;
+    memory.check(rendezvous, RENDEZVOUS_SIZE, NlAccess::Write)?;
+    write_u32(memory, rendezvous, core * 4, 1)?;
+    let mut complete = true;
+    for index in 0..3u32 {
+        if (core_mask & (1 << index)) != 0
+            && read_u32(memory, rendezvous.wrapping_add(index * 4))? == 0
+        {
+            complete = false;
+        }
+    }
+    Ok(complete)
+}
+
+pub const fn is_address_range_dc_valid(begin: u32, size: u32) -> bool {
+    let end = begin.wrapping_add(size).wrapping_sub(1);
+    (begin < INVALID_DC_BEGIN && end < INVALID_DC_BEGIN)
+        || (begin > INVALID_DC_END && end > INVALID_DC_END)
+}
+
+pub fn write_calendar_time(
+    memory: &mut dyn Memory,
+    out: u32,
+    ticks: i64,
+) -> Result<(), Fault> {
+    memory.check(out, CALENDAR_TIME_SIZE, NlAccess::Write)?;
+    let time = crate::time::ticks_to_calendar(ticks);
+    let fields = [
+        time.second,
+        time.minute,
+        time.hour,
+        time.day_of_month,
+        time.month,
+        time.year,
+        time.day_of_week,
+        time.day_of_year,
+        time.millisecond,
+        time.microsecond,
+    ];
+    for (index, field) in fields.into_iter().enumerate() {
+        write_u32(memory, out, index as u32 * 4, field as u32)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +460,32 @@ mod tests {
         assert_eq!(handle, ERREULA_HANDLE);
         assert_eq!(dynload_find_export(&mut ram, handle, 0, name, out).unwrap(), 0);
         assert_eq!(read_u32(&ram, out).unwrap(), ERREULA_STUB);
+    }
+
+    #[test]
+    fn thread_helpers_and_rendezvous_work() {
+        let mut ram = Ram(vec![0; 0x800]);
+        init_boot_thread(&mut ram, BASE, 7, 16, BASE + 0x700, BASE + 0x600).unwrap();
+        assert_eq!(get_thread_priority(&mut ram, BASE).unwrap(), 16);
+
+        write_u32(&mut ram, BASE, OS_THREAD_SUSPEND_OFFSET, 2).unwrap();
+        assert_eq!(resume_thread_counter(&mut ram, BASE).unwrap(), 2);
+        assert_eq!(resume_thread_counter(&mut ram, BASE).unwrap(), 1);
+        assert_eq!(resume_thread_counter(&mut ram, BASE).unwrap(), 0);
+
+        set_thread_affinity(&mut ram, BASE, 3).unwrap();
+        assert_eq!(read_u8(&ram, BASE + OS_THREAD_ATTR_OFFSET).unwrap() & 7, 3);
+
+        set_thread_specific(&mut ram, BASE, 5, 0x1234_5678).unwrap();
+        assert_eq!(get_thread_specific(&mut ram, BASE, 5).unwrap(), 0x1234_5678);
+        assert!(get_thread_specific(&mut ram, BASE, 16).is_err());
+
+        let rdv = BASE + 0x740;
+        init_rendezvous(&mut ram, rdv).unwrap();
+        assert!(!wait_rendezvous(&mut ram, rdv, 0, 0b011).unwrap());
+        assert!(wait_rendezvous(&mut ram, rdv, 1, 0b011).unwrap());
+
+        assert!(is_address_range_dc_valid(0x1000_0000, 0x100));
+        assert!(!is_address_range_dc_valid(0xE800_1000, 0x100));
     }
 }

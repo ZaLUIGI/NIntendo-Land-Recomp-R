@@ -406,6 +406,95 @@ bool nl_coreinit_dynload_find_export(NlConsole *console,
  */
 bool nl_coreinit_write_thread_struct(NlConsole *console, const struct NlThreadInit *init);
 
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_write_system_info(NlConsole *console);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_init_boot_thread(NlConsole *console,
+                                  uint32_t address,
+                                  uint16_t id,
+                                  int32_t priority,
+                                  uint32_t stack_start,
+                                  uint32_t stack_end);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_get_thread_priority(NlConsole *console, uint32_t thread, uint32_t *out);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_resume_thread_counter(NlConsole *console, uint32_t thread, uint32_t *out);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_set_thread_affinity(NlConsole *console, uint32_t thread, uint8_t affinity);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_coreinit_get_thread_specific(NlConsole *console,
+                                     uint32_t thread,
+                                     uint32_t index,
+                                     uint32_t *out);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_set_thread_specific(NlConsole *console,
+                                     uint32_t thread,
+                                     uint32_t index,
+                                     uint32_t value);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_set_thread_name(NlConsole *console, uint32_t thread, uint32_t name);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_init_thread_queue(NlConsole *console, uint32_t queue);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_init_rendezvous(NlConsole *console, uint32_t rendezvous);
+
+/**
+ * # Safety
+ * `console` and `complete` must be valid.
+ */
+bool nl_coreinit_wait_rendezvous(NlConsole *console,
+                                 uint32_t rendezvous,
+                                 uint32_t core,
+                                 uint32_t core_mask,
+                                 bool *complete);
+
+bool nl_coreinit_is_address_range_dc_valid(uint32_t begin, uint32_t size);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_coreinit_write_calendar_time(NlConsole *console, uint32_t out, int64_t ticks);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

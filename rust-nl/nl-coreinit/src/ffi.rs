@@ -558,3 +558,154 @@ pub unsafe extern "C" fn nl_coreinit_write_thread_struct(
 ) -> bool {
     sys::write_thread_struct(unsafe { &mut *console }, unsafe { &*init }).is_ok()
 }
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_write_system_info(console: *mut NlConsole) -> bool {
+    sys::write_system_info(unsafe { &mut *console }).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_init_boot_thread(
+    console: *mut NlConsole,
+    address: u32,
+    id: u16,
+    priority: i32,
+    stack_start: u32,
+    stack_end: u32,
+) -> bool {
+    sys::init_boot_thread(
+        unsafe { &mut *console },
+        address,
+        id,
+        priority,
+        stack_start,
+        stack_end,
+    )
+    .is_ok()
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_get_thread_priority(
+    console: *mut NlConsole,
+    thread: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out(sys::get_thread_priority(&mut *console, thread), out) }
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_resume_thread_counter(
+    console: *mut NlConsole,
+    thread: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out(sys::resume_thread_counter(&mut *console, thread), out) }
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_set_thread_affinity(
+    console: *mut NlConsole,
+    thread: u32,
+    affinity: u8,
+) -> bool {
+    sys::set_thread_affinity(unsafe { &mut *console }, thread, affinity).is_ok()
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_get_thread_specific(
+    console: *mut NlConsole,
+    thread: u32,
+    index: u32,
+    out: *mut u32,
+) -> bool {
+    unsafe { write_out(sys::get_thread_specific(&mut *console, thread, index), out) }
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_set_thread_specific(
+    console: *mut NlConsole,
+    thread: u32,
+    index: u32,
+    value: u32,
+) -> bool {
+    sys::set_thread_specific(unsafe { &mut *console }, thread, index, value).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_set_thread_name(
+    console: *mut NlConsole,
+    thread: u32,
+    name: u32,
+) -> bool {
+    sys::set_thread_name(unsafe { &mut *console }, thread, name).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_init_thread_queue(
+    console: *mut NlConsole,
+    queue: u32,
+) -> bool {
+    sys::init_thread_queue(unsafe { &mut *console }, queue).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_init_rendezvous(
+    console: *mut NlConsole,
+    rendezvous: u32,
+) -> bool {
+    sys::init_rendezvous(unsafe { &mut *console }, rendezvous).is_ok()
+}
+
+/// # Safety
+/// `console` and `complete` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_wait_rendezvous(
+    console: *mut NlConsole,
+    rendezvous: u32,
+    core: u32,
+    core_mask: u32,
+    complete: *mut bool,
+) -> bool {
+    unsafe {
+        write_out(
+            sys::wait_rendezvous(&mut *console, rendezvous, core, core_mask),
+            complete,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_coreinit_is_address_range_dc_valid(begin: u32, size: u32) -> bool {
+    sys::is_address_range_dc_valid(begin, size)
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_coreinit_write_calendar_time(
+    console: *mut NlConsole,
+    out: u32,
+    ticks: i64,
+) -> bool {
+    sys::write_calendar_time(unsafe { &mut *console }, out, ticks).is_ok()
+}

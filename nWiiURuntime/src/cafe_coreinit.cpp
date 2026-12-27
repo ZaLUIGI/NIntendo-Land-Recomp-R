@@ -109,13 +109,9 @@ CafeCoreinit::CafeCoreinit(
         return nl_heaps_write_base_headers(heaps_.get(), console);
     });
     init_mutex(abi::kGhsMutex, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 0, abi::kBusClockSpeed, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 4, abi::kCoreClockSpeed, 0);
-    abi::write_u64(memory_, abi::kOsSystemInfo, 8, 0, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 0x10, 512 * 1024, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 0x14, 2 * 1024 * 1024, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 0x18, 512 * 1024, 0);
-    abi::write_u32(memory_, abi::kOsSystemInfo, 0x1C, 5, 0);
+    with_coreinit(memory_, 0, [&](NlConsole* console) {
+        return nl_coreinit_write_system_info(console);
+    });
     for (const auto& [address, import] : image_.imports) {
         if (import.module == "coreinit" && import.symbol == "_iob") {
             constexpr uint32_t imported_iob_prefix = 0x20;
@@ -268,23 +264,10 @@ void CafeCoreinit::initialize_thread(uint32_t address, uint16_t id,
                                      int32_t priority, uint32_t stack_start,
                                      uint32_t stack_end) {
     validate_range(address, abi::kOsThreadSize, 0, MemoryAccess::write);
-    abi::write_u64(memory_, address, abi::kOsContextTagOffset,
-                   abi::kOsContextTag, 0);
-    abi::write_u32(memory_, address, abi::kOsThreadTagOffset,
-                   abi::kOsThreadTag, 0);
-    abi::write_u8(memory_, address, abi::kOsThreadStateOffset,
-                  abi::kThreadReady, 0);
-    abi::write_u8(memory_, address, abi::kOsThreadAttrOffset, 7, 0);
-    abi::write_u16(memory_, address, abi::kOsThreadIdOffset, id, 0);
-    abi::write_u32(memory_, address, abi::kOsThreadPriorityOffset,
-                   static_cast<uint32_t>(priority + 64), 0);
-    abi::write_u32(memory_, address, abi::kOsThreadBasePriorityOffset,
-                   static_cast<uint32_t>(priority + 64), 0);
-    abi::write_u32(memory_, address, abi::kOsThreadStackStartOffset,
-                   stack_start, 0);
-    abi::write_u32(memory_, address, abi::kOsThreadStackEndOffset, stack_end,
-                   0);
-    abi::write_u32(memory_, address, abi::kOsThreadTypeOffset, 2, 0);
+    with_coreinit(memory_, 0, [&](NlConsole* console) {
+        return nl_coreinit_init_boot_thread(console, address, id, priority,
+                                            stack_start, stack_end);
+    });
 }
 
 void CafeCoreinit::set_thread_state(uint32_t address, uint8_t state) {
@@ -637,12 +620,8 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSIsAddressRangeDCValid",
         [](CPUContext& cpu, GuestMemory&) {
-            constexpr uint32_t kInvalidBegin = 0xE8000000;
-            constexpr uint32_t kInvalidEnd = 0xEC000000;
-            const uint32_t begin = cpu.gpr[3];
-            const uint32_t end = begin + cpu.gpr[4] - 1;
-            cpu.gpr[3] = (begin < kInvalidBegin && end < kInvalidBegin) ||
-                         (begin > kInvalidEnd && end > kInvalidEnd);
+            cpu.gpr[3] = nl_coreinit_is_address_range_dc_valid(
+                cpu.gpr[3], cpu.gpr[4]);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -958,20 +937,11 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             const uint32_t out = cpu.gpr[5];
             validate_range(out, kCalendarTimeSize, cpu.pc,
                            MemoryAccess::write);
-            const NlCalendarTime time =
-                nl_coreinit_ticks_to_calendar(static_cast<int64_t>(
-                    static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]));
-            const int32_t fields[] = {
-                time.second,      time.minute,      time.hour,
-                time.day_of_month, time.month,      time.year,
-                time.day_of_week, time.day_of_year, time.millisecond,
-                time.microsecond};
-            uint32_t offset = 0;
-            for (const int32_t field : fields) {
-                abi::write_u32(memory_, out, offset,
-                               static_cast<uint32_t>(field), cpu.pc);
-                offset += 4;
-            }
+            const int64_t ticks = static_cast<int64_t>(
+                static_cast<uint64_t>(cpu.gpr[3]) << 32 | cpu.gpr[4]);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_write_calendar_time(console, out, ticks);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -985,12 +955,16 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "coreinit", "OSGetThreadSpecific",
         [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr || cpu.gpr[3] >= 16) {
+            if (machine_ == nullptr) {
                 fault("invalid thread-specific id", cpu.gpr[3], 4, cpu.pc);
             }
-            cpu.gpr[3] = abi::read_u32(
-                memory_, machine_->current_thread_address(),
-                abi::kOsThreadSpecificOffset + cpu.gpr[3] * 4, cpu.pc);
+            uint32_t value = 0;
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_get_thread_specific(
+                    console, machine_->current_thread_address(), cpu.gpr[3],
+                    &value);
+            });
+            cpu.gpr[3] = value;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -999,23 +973,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             const uint32_t thread = cpu.gpr[3];
             validate_range(thread, abi::kOsThreadSize, cpu.pc,
                            MemoryAccess::read);
-            const uint32_t base_priority = abi::read_u32(
-                memory_, thread, abi::kOsThreadBasePriorityOffset, cpu.pc);
-            switch (abi::read_u32(memory_, thread, abi::kOsThreadTypeOffset,
-                                  cpu.pc)) {
-            case 0:
-                cpu.gpr[3] = base_priority;
-                break;
-            case 1:
-                cpu.gpr[3] = base_priority - 32;
-                break;
-            case 2:
-                cpu.gpr[3] = base_priority - 64;
-                break;
-            default:
-                fault("invalid thread type",
-                      thread + abi::kOsThreadTypeOffset, 4, cpu.pc);
-            }
+            uint32_t priority = 0;
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_get_thread_priority(console, thread,
+                                                       &priority);
+            });
+            cpu.gpr[3] = priority;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1032,14 +995,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
                 fault("unknown Cafe thread", thread, abi::kOsThreadSize,
                       cpu.pc);
             }
-
-            const int32_t old = static_cast<int32_t>(
-                abi::read_u32(memory_, thread, abi::kOsThreadSuspendOffset,
-                              cpu.pc));
-            const int32_t counter = old > 0 ? old - 1 : 0;
-            abi::write_u32(memory_, thread, abi::kOsThreadSuspendOffset,
-                           static_cast<uint32_t>(counter), cpu.pc);
-            cpu.gpr[3] = static_cast<uint32_t>(old);
+            uint32_t old = 0;
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_resume_thread_counter(console, thread,
+                                                         &old);
+            });
+            cpu.gpr[3] = old;
             if (old == 1) {
                 machine_->resume_thread(thread);
                 cpu.pc = cpu.lr;
@@ -1054,36 +1015,36 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             const uint8_t affinity = static_cast<uint8_t>(cpu.gpr[4]);
             memory_.validate(thread + abi::kOsThreadAttrOffset, 1, cpu.pc,
                              MemoryAccess::write);
-            const uint8_t attributes =
-                abi::read_u8(memory_, thread, abi::kOsThreadAttrOffset,
-                             cpu.pc);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_set_thread_affinity(console, thread,
+                                                       affinity);
+            });
             if (machine_ != nullptr && machine_->has_thread(thread)) {
                 machine_->set_thread_affinity(thread, affinity);
             }
-            abi::write_u8(memory_, thread, abi::kOsThreadAttrOffset,
-                          static_cast<uint8_t>((attributes & ~uint8_t{7}) |
-                                               affinity),
-                          cpu.pc);
             cpu.gpr[3] = 1;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSSetThreadName",
         [this](CPUContext& cpu, GuestMemory&) {
-            abi::write_u32(memory_, cpu.gpr[3], abi::kOsThreadNameOffset,
-                           cpu.gpr[4], cpu.pc);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_set_thread_name(console, cpu.gpr[3],
+                                                   cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSSetThreadSpecific",
         [this](CPUContext& cpu, GuestMemory&) {
-            if (machine_ == nullptr || cpu.gpr[3] >= 16) {
+            if (machine_ == nullptr) {
                 fault("invalid thread-specific id", cpu.gpr[3], 4, cpu.pc);
             }
-            abi::write_u32(
-                memory_, machine_->current_thread_address(),
-                abi::kOsThreadSpecificOffset + cpu.gpr[3] * 4, cpu.gpr[4],
-                cpu.pc);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_set_thread_specific(
+                    console, machine_->current_thread_address(), cpu.gpr[3],
+                    cpu.gpr[4]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1142,21 +1103,18 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             validate_range(
                 cpu.gpr[3], abi::kThreadQueueParentOffset + 4, cpu.pc,
                 MemoryAccess::write);
-            abi::write_u32(memory_, cpu.gpr[3],
-                           abi::kThreadQueueHeadOffset, 0, cpu.pc);
-            abi::write_u32(memory_, cpu.gpr[3],
-                           abi::kThreadQueueTailOffset, 0, cpu.pc);
-            abi::write_u32(memory_, cpu.gpr[3],
-                           abi::kThreadQueueParentOffset, 0, cpu.pc);
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_init_thread_queue(console, cpu.gpr[3]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "coreinit", "OSInitRendezvous",
         [this](CPUContext& cpu, GuestMemory&) {
             validate_range(cpu.gpr[3], 0x0C, cpu.pc, MemoryAccess::write);
-            for (uint32_t offset = 0; offset < 0x0C; offset += 4) {
-                abi::write_u32(memory_, cpu.gpr[3], offset, 0, cpu.pc);
-            }
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_init_rendezvous(console, cpu.gpr[3]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1170,15 +1128,12 @@ void CafeCoreinit::register_handlers(CafeRuntime& runtime) {
             }
             validate_range(rendezvous, 0x0C, cpu.pc, MemoryAccess::read);
             validate_range(rendezvous, 0x0C, cpu.pc, MemoryAccess::write);
-            abi::write_u32(memory_, rendezvous,
-                           machine_->current_core_id() * 4, 1, cpu.pc);
-            bool complete = true;
-            for (uint32_t core = 0; core < 3; ++core) {
-                if ((core_mask & (1u << core)) != 0 &&
-                    abi::read_u32(memory_, rendezvous, core * 4, cpu.pc) == 0) {
-                    complete = false;
-                }
-            }
+            bool complete = false;
+            with_coreinit(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_coreinit_wait_rendezvous(
+                    console, rendezvous, machine_->current_core_id(),
+                    core_mask, &complete);
+            });
             if (!complete) {
                 machine_->block_current(rendezvous);
                 return HleAction::reschedule;
