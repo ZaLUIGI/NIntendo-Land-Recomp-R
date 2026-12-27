@@ -12,6 +12,14 @@ use std::ptr::null_mut;
 
 const TV_SIZE: (i32, i32) = (1280, 720);
 const GAMEPAD_SIZE: (i32, i32) = (854, 480);
+const SDL_WINDOW_HIDDEN: u64 = 0x8;
+
+fn hide_window() -> bool {
+    matches!(
+        std::env::var("NL_HIDE_WINDOW").as_deref(),
+        Ok("1") | Ok("true") | Ok("TRUE")
+    )
+}
 
 #[derive(Clone, Copy)]
 struct Screen {
@@ -21,12 +29,19 @@ struct Screen {
 
 pub struct Screens {
     screens: [Screen; 2],
+    hidden: bool,
 }
 
-fn open_window(gpu: Gpu, title: &str, (width, height): (i32, i32)) -> Result<Handle, String> {
+fn open_window(
+    gpu: Gpu,
+    title: &str,
+    (width, height): (i32, i32),
+    hidden: bool,
+) -> Result<Handle, String> {
     let title = CString::new(title.replace('\0', "")).map_err(|error| error.to_string())?;
+    let flags = if hidden { SDL_WINDOW_HIDDEN } else { 0 };
     unsafe {
-        let window = sdl::SDL_CreateWindow(title.as_ptr(), width, height, 0);
+        let window = sdl::SDL_CreateWindow(title.as_ptr(), width, height, flags);
         if window.is_null() || !sdl::SDL_ClaimWindowForGPUDevice(gpu.device, window) {
             return Err(last_error());
         }
@@ -37,15 +52,17 @@ fn open_window(gpu: Gpu, title: &str, (width, height): (i32, i32)) -> Result<Han
 impl Screens {
     /// No title means no windows.
     pub fn new(gpu: Gpu, title: Option<&str>) -> Result<Self, String> {
+        let hidden = hide_window();
         let mut screens = [Screen {
             window: null_mut(),
             picture: 0,
         }; 2];
         if let Some(title) = title {
-            screens[0].window = open_window(gpu, title, TV_SIZE)?;
-            screens[1].window = open_window(gpu, &format!("{title} - GamePad"), GAMEPAD_SIZE)?;
+            screens[0].window = open_window(gpu, title, TV_SIZE, hidden)?;
+            screens[1].window =
+                open_window(gpu, &format!("{title} - GamePad"), GAMEPAD_SIZE, hidden)?;
         }
-        Ok(Self { screens })
+        Ok(Self { screens, hidden })
     }
 
     pub fn release(&mut self, gpu: Gpu) {
@@ -158,7 +175,7 @@ impl Renderer {
         let Some(picture) = self.store.get(screen.picture) else {
             return;
         };
-        if screen.window.is_null() {
+        if screen.window.is_null() || self.screens.hidden {
             return;
         }
         let commands = self.batch.commands();
