@@ -1,13 +1,15 @@
 #include "runtime/gx2_runtime.h"
 
+#include "nl_gx2.h"
+#include "nl_surface.h"
 #include "runtime/cafe_abi.h"
 #include "runtime/cafe_runtime.h"
+#include "runtime/execution_image.h"
 #include "runtime/gx2_commands.h"
 #include "runtime/gx2_surface_copy.h"
-#include "runtime/execution_image.h"
-#include "nl_surface.h"
-#include "runtime/memory.h"
 #include "runtime/machine.h"
+#include "runtime/memory.h"
+#include "runtime/rust_library.h"
 
 #include <algorithm>
 #include <bit>
@@ -15,10 +17,8 @@
 #include <cstdlib>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <string>
 #include <vector>
-#include <cmath>
 
 namespace nwii::runtime {
 namespace {
@@ -28,103 +28,26 @@ constexpr uint32_t kDisplayListCommandTokenSize = 4;
 constexpr uint32_t kDisplayListReplayScratch = 0x50000000;
 constexpr uint32_t kDisplayListReplayScratchSize = 0x10000000;
 constexpr uint32_t kDefaultAppIoStackSize = 0x1000;
-constexpr uint32_t kContextStateSize = 0xA100;
 constexpr uint32_t kColorBufferSize = 0x9C;
 constexpr uint32_t kTextureSize = 0x9C;
-constexpr uint32_t kTextureDimension = 0x00;
-constexpr uint32_t kTextureWidth = 0x04;
-constexpr uint32_t kTextureHeight = 0x08;
-constexpr uint32_t kTextureDepth = 0x0C;
-constexpr uint32_t kTextureMipLevels = 0x10;
-constexpr uint32_t kTextureFormat = 0x14;
-constexpr uint32_t kTextureUse = 0x1C;
-constexpr uint32_t kTextureImageSize = 0x20;
-constexpr uint32_t kTextureImage = 0x24;
-constexpr uint32_t kTextureTileMode = 0x30;
-constexpr uint32_t kTexturePitch = 0x3C;
-constexpr uint32_t kTextureViewNumMips = 0x78;
-constexpr uint32_t kTextureViewNumSlices = 0x80;
-constexpr uint32_t kTextureComponentMap = 0x84;
 constexpr uint32_t kScanTargetTv = 1;
 constexpr uint32_t kScanTargetDrc = 4;
-constexpr uint32_t kTileModeLinearSpecial = 16;
-constexpr uint32_t kSurfaceFormatRgba8 = 0x1A;
-constexpr uint32_t kSurfaceUseTexture = 1;
-constexpr uint32_t kIdentityComponentMap = 0x00010203;
 constexpr uint32_t kDepthBufferSize = 0xAC;
-constexpr uint32_t kContextProfilingOffset = 0x9800;
-constexpr uint32_t kContextDisplayListSizeOffset = 0x9804;
-constexpr uint32_t kContextDisplayListOffset = 0x9E00;
-struct LatteColorFormat {
-    uint32_t register_format;
-    uint32_t bytes_per_element;
-    uint32_t source_format;
-};
 
-std::optional<LatteColorFormat> color_format(uint32_t format) {
-    switch (format & 0x3Fu) {
-    case 0x01: return LatteColorFormat{1, 1, 1};
-    case 0x02: return LatteColorFormat{2, 1, 1};
-    case 0x05: return LatteColorFormat{5, 2, 0};
-    case 0x06: return LatteColorFormat{6, 2, 1};
-    case 0x07: return LatteColorFormat{7, 2, 1};
-    case 0x08: return LatteColorFormat{8, 2, 1};
-    case 0x0A: return LatteColorFormat{10, 2, 1};
-    case 0x0B: return LatteColorFormat{11, 2, 1};
-    case 0x0C: return LatteColorFormat{12, 2, 1};
-    case 0x0D: return LatteColorFormat{13, 4, 0};
-    case 0x0E: return LatteColorFormat{14, 4, 0};
-    case 0x0F: return LatteColorFormat{15, 4, 0};
-    case 0x10: return LatteColorFormat{16, 4, 1};
-    case 0x11: return LatteColorFormat{17, 4, 0};
-    case 0x16: return LatteColorFormat{22, 4, 1};
-    case 0x19: return LatteColorFormat{27, 4, 1};
-    case 0x1A: return LatteColorFormat{26, 4, 1};
-    case 0x1B: return LatteColorFormat{25, 4, 1};
-    case 0x1C: return LatteColorFormat{28, 8, 0};
-    case 0x1D: return LatteColorFormat{29, 8, 0};
-    case 0x1E: return LatteColorFormat{30, 8, 0};
-    case 0x1F: return LatteColorFormat{31, 8, 0};
-    case 0x20: return LatteColorFormat{32, 8, 1};
-    case 0x22: return LatteColorFormat{34, 16, 0};
-    case 0x23: return LatteColorFormat{35, 16, 0};
-    default: return std::nullopt;
-    }
+NlScanTarget as_scan_target(const Gx2ScanBufferState& scan) {
+    return {scan.valid, scan.address, scan.size, scan.width,
+            scan.height, scan.pitch};
 }
 
-bool supported_surface_mode(uint32_t mode) {
-    return mode == 1 || mode == 2 || mode == 4 || mode == 16;
-}
-
-uint32_t surface_pixel_offset(uint32_t x, uint32_t y, uint32_t pitch,
-                              uint32_t mode, uint32_t swizzle,
-                              uint32_t bytes_per_element) {
-    if (mode != 2 && mode != 4) {
-        return (y * pitch + x) * bytes_per_element;
-    }
-    const uint32_t pixel_index =
-        bytes_per_element == 2
-            ? (x & 7u) | ((y & 7u) << 3)
-            : (x & 1u) | (x & 2u) | ((y & 1u) << 2) |
-                  ((x & 4u) << 1) | ((y & 2u) << 3) | ((y & 4u) << 3);
-    if (mode == 2) {
-        const uint32_t micro_tile =
-            ((x >> 3) + (pitch >> 3) * (y >> 3)) *
-            (64u * bytes_per_element);
-        return micro_tile + pixel_index * bytes_per_element;
-    }
-    const uint32_t pipe = ((y >> 3) ^ (x >> 3)) & 1u;
-    const uint32_t bank =
-        (((y >> 5) ^ (x >> 3)) & 1u) |
-        ((((y >> 4) ^ (x >> 4)) & 1u) << 1);
-    const uint32_t bank_pipe =
-        (pipe + 2u * bank) ^ ((swizzle >> 8) & 7u);
-    const uint32_t macro_tile =
-        2048u * ((x >> 5) + (pitch >> 5) * (y >> 4));
-    const uint32_t total =
-        pixel_index * bytes_per_element + (macro_tile >> 3);
-    return ((total & ~0xFFu) << 3) | ((bank_pipe >> 1) << 9) |
-           ((bank_pipe & 1u) << 8) | (total & 0xFFu);
+template <typename Function>
+void with_gx2(GuestMemory& memory, uint32_t pc, Function function) {
+    call_with_console(
+        memory, nullptr,
+        [&](const NlConsole& console) {
+            NlConsole mutable_console = console;
+            return function(&mutable_console);
+        },
+        pc);
 }
 
 // The buffer behind a screen, as `size` works it out for one of the two.
@@ -151,34 +74,11 @@ uint32_t read_be32(const GuestMemory& memory, uint32_t address, uint32_t pc) {
            memory.read8(address + 3, pc);
 }
 
-uint8_t unorm8(uint32_t bits) {
-    const float value = std::bit_cast<float>(bits);
-    if (!std::isfinite(value)) {
-        return 0;
-    }
-    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f +
-                                0.5f);
-}
-
 void clear_color_surface(GuestMemory& memory, uint32_t descriptor,
                          const std::array<uint32_t, 4>& color, uint32_t pc) {
-    memory.validate_range(descriptor, kColorBufferSize, pc,
-                          MemoryAccess::read);
-    const uint32_t format = read_be32(memory, descriptor + 0x14, pc) & 0x3Fu;
-    const uint32_t image_size = read_be32(memory, descriptor + 0x20, pc);
-    const uint32_t image = read_be32(memory, descriptor + 0x24, pc);
-    if ((format != 0x19 && format != 0x1A) || image == 0 ||
-        image_size == 0) {
-        throw GuestFault("unsupported GX2 color clear surface", descriptor,
-                         kColorBufferSize, pc, MemoryAccess::read);
-    }
-    std::array<uint8_t, 4> rgba{
-        unorm8(color[0]), unorm8(color[1]), unorm8(color[2]),
-        unorm8(color[3])};
-    if (format == 0x19) {
-        std::swap(rgba[0], rgba[2]);
-    }
-    memory.fill(image, image_size, rgba, pc);
+    with_gx2(memory, pc, [&](NlConsole* console) {
+        return nl_gx2_clear_color_surface(console, descriptor, color.data());
+    });
 }
 template <std::size_t Count>
 void set_uniform_registers(GuestMemory& memory, const CPUContext& cpu,
@@ -246,30 +146,12 @@ void bind_attrib_buffer(GuestMemory& memory, const CPUContext& cpu,
     memory.validate_range(address, size, cpu.pc, MemoryAccess::read);
     buffers[index] = {true, address, size, stride};
 }
-void write_be16(GuestMemory& memory, uint32_t address, uint16_t value,
-                uint32_t pc) {
-    memory.write8(address, static_cast<uint8_t>(value >> 8), pc);
-    memory.write8(address + 1, static_cast<uint8_t>(value), pc);
-}
 void write_be32(GuestMemory& memory, uint32_t address, uint32_t value,
                 uint32_t pc) {
     memory.write8(address, static_cast<uint8_t>(value >> 24), pc);
     memory.write8(address + 1, static_cast<uint8_t>(value >> 16), pc);
     memory.write8(address + 2, static_cast<uint8_t>(value >> 8), pc);
     memory.write8(address + 3, static_cast<uint8_t>(value), pc);
-}
-void write_le32(GuestMemory& memory, uint32_t address, uint32_t value,
-                uint32_t pc) {
-    memory.write8(address, static_cast<uint8_t>(value), pc);
-    memory.write8(address + 1, static_cast<uint8_t>(value >> 8), pc);
-    memory.write8(address + 2, static_cast<uint8_t>(value >> 16), pc);
-    memory.write8(address + 3, static_cast<uint8_t>(value >> 24), pc);
-}
-void clear_range(GuestMemory& memory, uint32_t address, uint32_t size,
-                 uint32_t pc) {
-    for (uint32_t offset = 0; offset < size; ++offset) {
-        memory.write8(address + offset, 0, pc);
-    }
 }
 // The ninth integer argument follows the caller's back chain and saved LR.
 constexpr uint32_t kStackArgumentOffset = 8;
@@ -329,737 +211,100 @@ void apply_default_state(Gx2State& state) {
     state.default_state_initialized = true;
 }
 
-// Source: Decaf gx2_fetchshader.cpp GX2CalcFetchShaderSizeEx, NoTessellation
-// path (the only fetch-shader type the WWHD title-screen trace reaches).
-// Latte instruction sizes (latte_instructions.h): ControlFlowInst 8,
-// VertexFetchInst 16.
-uint32_t calc_fetch_shader_size(uint32_t attribs) {
-    const uint32_t fetches = attribs;
-    const uint32_t cf_insts = (fetches + 15u) / 16u + 1u;
-    const uint32_t aligned = (8u * cf_insts + 15u) & ~15u;
-    return 16u * fetches + aligned;
-}
-
-// Latte SQ instruction-word encoders and GX2 attribute-format tables, source-
-// verified against Decaf gx2_fetchshader.cpp / gx2_format.cpp and
-// latte_instructions.h / latte_enum_sq.h bit layouts.
-constexpr uint32_t set_field(uint32_t word, uint32_t value, uint32_t shift,
-                             uint32_t width) {
-    const uint32_t mask = width >= 32u ? 0xFFFFFFFFu : ((1u << width) - 1u);
-    return word | ((value & mask) << shift);
-}
-
-// GX2AttribFormat: low five bits select the component layout (gx2_enum.h
-// GX2AttribFormatType); the high bits carry INTEGER/SIGNED/SCALED flags.
-constexpr uint32_t kAttribInteger = 0x100;
-constexpr uint32_t kAttribSigned = 0x200;
-constexpr uint32_t kAttribScaled = 0x800;
-
-uint32_t attrib_format_bits(uint32_t format, uint32_t pc) {
-    switch (format & 0x1Fu) {
-    case 0x00: case 0x01:
-        return 8;
-    case 0x02: case 0x03: case 0x04:
-        return 16;
-    case 0x05: case 0x06: case 0x07: case 0x08: case 0x09:
-    case 0x0A: case 0x0B:
-        return 32;
-    case 0x0C: case 0x0D: case 0x0E: case 0x0F:
-        return 64;
-    case 0x10: case 0x11:
-        return 96;
-    case 0x12: case 0x13:
-        return 128;
-    default:
-        throw GuestFault("invalid GX2 attribute format", format, 4, pc,
-                         MemoryAccess::read);
-    }
-}
-
-// SQ_DATA_FORMAT (latte_enum_sq.h) for each GX2AttribFormatType.
-uint32_t attrib_data_format(uint32_t format, uint32_t pc) {
-    switch (format & 0x1Fu) {
-    case 0x00: return 1;   // FMT_8
-    case 0x01: return 2;   // FMT_4_4
-    case 0x02: return 5;   // FMT_16
-    case 0x03: return 6;   // FMT_16_FLOAT
-    case 0x04: return 7;   // FMT_8_8
-    case 0x05: return 13;  // FMT_32
-    case 0x06: return 14;  // FMT_32_FLOAT
-    case 0x07: return 15;  // FMT_16_16
-    case 0x08: return 16;  // FMT_16_16_FLOAT
-    case 0x09: return 22;  // FMT_10_11_11_FLOAT
-    case 0x0A: return 26;  // FMT_8_8_8_8
-    case 0x0B: return 25;  // FMT_2_10_10_10
-    case 0x0C: return 29;  // FMT_32_32
-    case 0x0D: return 30;  // FMT_32_32_FLOAT
-    case 0x0E: return 31;  // FMT_16_16_16_16
-    case 0x0F: return 32;  // FMT_16_16_16_16_FLOAT
-    case 0x10: return 47;  // FMT_32_32_32
-    case 0x11: return 48;  // FMT_32_32_32_FLOAT
-    case 0x12: return 34;  // FMT_32_32_32_32
-    case 0x13: return 35;  // FMT_32_32_32_32_FLOAT
-    default:
-        throw GuestFault("invalid GX2 attribute format", format, 4, pc,
-                         MemoryAccess::read);
-    }
-}
-
-// Format-implied SQ_ENDIAN (getAttribFormatSwapMode -> getSwapModeEndian,
-// which is an identity map for None/8In16/8In32). Used when the attribute
-// requests GX2EndianSwapMode::Default (3).
-uint32_t attrib_format_endian(uint32_t format, uint32_t pc) {
-    switch (format & 0x1Fu) {
-    case 0x00: case 0x01: case 0x04: case 0x0A:
-        return 0;  // SQ_ENDIAN::NONE
-    case 0x02: case 0x03: case 0x07: case 0x08: case 0x0E: case 0x0F:
-        return 1;  // SQ_ENDIAN::SWAP_8IN16
-    case 0x05: case 0x06: case 0x09: case 0x0B: case 0x0C: case 0x0D:
-    case 0x10: case 0x11: case 0x12: case 0x13:
-        return 2;  // SQ_ENDIAN::SWAP_8IN32
-    default:
-        throw GuestFault("invalid GX2 attribute format", format, 4, pc,
-                         MemoryAccess::read);
-    }
-}
-
-// Source: Decaf gx2_fetchshader.cpp GX2InitFetchShaderEx, NoTessellation /
-// Discrete path (the only fetch-shader configuration the WWHD title-screen
-// trace reaches). Emits one VTX clause of vertex-fetch instructions plus a
-// VTX_TC + RETURN control-flow clause, byte-identical to the deterministic
-// program Decaf generates, and fills the GX2FetchShader struct per WUT.
 void init_fetch_shader(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t fetch_shader = cpu.gpr[3];
-    const uint32_t buffer = cpu.gpr[4];
-    const uint32_t attrib_count = cpu.gpr[5];
-    const uint32_t attribs = cpu.gpr[6];
-    const uint32_t type = cpu.gpr[7];
-    const uint32_t tess_mode = cpu.gpr[8];
-    const uint32_t pc = cpu.pc;
-
-    // GX2FetchShaderType::NoTessellation and GX2TessellationMode::Discrete are
-    // both value 0; any other configuration is unimplemented and faults loudly
-    // rather than emitting an unverified program (matches Decaf's decaf_abort).
-    if (type != 0) {
-        throw GuestFault("unsupported GX2 tessellated fetch-shader type", type,
-                         4, pc, MemoryAccess::read);
-    }
-    if (tess_mode != 0) {
-        throw GuestFault("unsupported GX2 fetch-shader tessellation mode",
-                         tess_mode, 4, pc, MemoryAccess::read);
-    }
-
-    const uint32_t size = calc_fetch_shader_size(attrib_count);
-    const uint32_t fetch_count = attrib_count;
-    const uint32_t cf_count = (fetch_count + 15u) / 16u + 1u;
-    const uint32_t cf_size = cf_count * 8u;
-    const uint32_t fetch_offset = (cf_size + 15u) & ~15u;
-
-    // Preflight every guest range before any write so a fault is atomic.
-    memory.validate_range(fetch_shader, 0x20, pc, MemoryAccess::write);
-    memory.validate_range(buffer, size, pc, MemoryAccess::write);
-    if (attrib_count != 0) {
-        memory.validate_range(attribs, attrib_count * 0x20u, pc,
-                              MemoryAccess::read);
-    }
-
-    // Build the program into a staging buffer, committed only after all
-    // attribute reads succeed (an invalid format faults mid-build, atomically).
-    std::vector<uint32_t> words(size / 4u, 0u);
-    uint32_t num_divisors = 0;
-    std::array<uint32_t, 2> divisors{0, 0};
-
-    uint32_t fetch_word = fetch_offset / 4u;
-    for (uint32_t i = 0; i < attrib_count; ++i) {
-        const uint32_t entry = attribs + i * 0x20u;
-        const uint32_t location = read_be32(memory, entry + 0x00, pc);
-        const uint32_t attr_buffer = read_be32(memory, entry + 0x04, pc);
-        const uint32_t offset = read_be32(memory, entry + 0x08, pc);
-        const uint32_t format = read_be32(memory, entry + 0x0C, pc);
-        const uint32_t attr_type = read_be32(memory, entry + 0x10, pc);
-        const uint32_t alu_divisor = read_be32(memory, entry + 0x14, pc);
-        const uint32_t mask = read_be32(memory, entry + 0x18, pc);
-        const uint32_t endian_swap = read_be32(memory, entry + 0x1C, pc);
-
-        // Buffer 16 is a tessellation control channel with no emitted fetch;
-        // the NoTessellation path never uses it, but skip it faithfully.
-        if (attr_buffer == 16) {
-            continue;
-        }
-
-        // SQ_VTX_WORD0: SEMANTIC fetch from a VS attribute resource
-        // (BUFFER_ID = VS_ATTRIB_RESOURCE_0 + buffer - VS_TEX_RESOURCE_0).
-        uint32_t word0 = 0;
-        word0 = set_field(word0, 1u, 0, 5);                 // VTX_INST SEMANTIC
-        word0 = set_field(word0, 0x140u + attr_buffer - 0xA0u, 8, 8);  // BUFFER_ID
-        if (attr_type != 0) {
-            // Per-instance fetch: select the divisor lane (SQ_SEL W/Y/Z) and
-            // accumulate up to two custom divisors into the shader.
-            uint32_t sel_x = 0;  // SQ_SEL::SEL_X
-            if (alu_divisor == 1) {
-                sel_x = 3;  // SEL_W
-            } else if (num_divisors >= 1 && alu_divisor == divisors[0]) {
-                sel_x = 1;  // SEL_Y
-            } else if (num_divisors >= 2 && alu_divisor == divisors[1]) {
-                sel_x = 2;  // SEL_Z
-            } else if (num_divisors < divisors.size()) {
-                divisors[num_divisors] = alu_divisor;
-                if (num_divisors == 0) {
-                    sel_x = 1;  // SEL_Y
-                } else if (num_divisors == 1) {
-                    sel_x = 2;  // SEL_Z
-                }
-                ++num_divisors;
-            }
-            word0 = set_field(word0, 1u, 5, 2);      // FETCH_TYPE INSTANCE_DATA
-            word0 = set_field(word0, sel_x, 24, 2);  // SRC_SEL_X
-        } else {
-            // Per-vertex fetch: IndexMapNoTess[0] = { GPR 0, channel X }.
-            word0 = set_field(word0, 0u, 16, 7);  // SRC_GPR
-            word0 = set_field(word0, 0u, 24, 2);  // SRC_SEL_X = SEL_X
-        }
-        word0 = set_field(word0, attrib_format_bits(format, pc) / 8u - 1u, 26, 6);
-
-        // SQ_VTX_WORD1 (shares the word with SQ_VTX_WORD1_GPR::DST_GPR).
-        uint32_t word1 = 0;
-        word1 = set_field(word1, location, 0, 7);          // DST_GPR
-        word1 = set_field(word1, (mask >> 24) & 0x7u, 9, 3);   // DST_SEL_X
-        word1 = set_field(word1, (mask >> 16) & 0x7u, 12, 3);  // DST_SEL_Y
-        word1 = set_field(word1, (mask >> 8) & 0x7u, 15, 3);   // DST_SEL_Z
-        word1 = set_field(word1, mask & 0x7u, 18, 3);          // DST_SEL_W
-        word1 = set_field(word1, attrib_data_format(format, pc), 22, 6);
-        uint32_t num_format = 0;  // SQ_NUM_FORMAT::NORM
-        if (format & kAttribScaled) {
-            num_format = 2;  // SCALED
-        } else if (format & kAttribInteger) {
-            num_format = 1;  // INT
-        }
-        const uint32_t format_comp = (format & kAttribSigned) ? 1u : 0u;
-        word1 = set_field(word1, num_format, 28, 2);
-        word1 = set_field(word1, format_comp, 30, 1);
-
-        // SQ_VTX_WORD2: byte offset, endian swap, mega-fetch flag.
-        uint32_t word2 = 0;
-        word2 = set_field(word2, offset, 0, 16);
-        const uint32_t endian = endian_swap == 3u
-                                    ? attrib_format_endian(format, pc)
-                                    : (endian_swap & 0x3u);
-        word2 = set_field(word2, endian, 16, 2);  // ENDIAN_SWAP
-        word2 = set_field(word2, 1u, 19, 1);       // MEGA_FETCH
-
-        words[fetch_word + 0] = word0;
-        words[fetch_word + 1] = word1;
-        words[fetch_word + 2] = word2;
-        words[fetch_word + 3] = 0;  // padding
-        fetch_word += 4;
-    }
-
-    // VTX_TC control-flow clause: one per 16 vertex fetches (barrier is 0 on
-    // the NoTessellation path).
-    uint32_t cf_word = 0;
-    for (uint32_t i = 0; i + 1 < cf_count && fetch_count != 0; ++i) {
-        uint32_t fetches = 16u;
-        if (fetch_count < (i + 1u) * 16u) {
-            fetches = fetch_count % 16u;
-        }
-        uint32_t word0 = (fetch_offset + 16u * i * 16u) / 8u;  // ADDR (>> 3)
-        uint32_t word1 = 0;
-        word1 = set_field(word1, (fetches - 1u) & 0x7u, 10, 3);       // COUNT
-        word1 = set_field(word1, ((fetches - 1u) >> 3) & 0x1u, 19, 1);  // COUNT_3
-        word1 = set_field(word1, 3u, 23, 7);  // CF_INST VTX_TC
-        words[cf_word + 0] = word0;
-        words[cf_word + 1] = word1;
-        cf_word += 2;
-    }
-
-    // Terminating RETURN control-flow instruction with a barrier.
-    {
-        uint32_t word1 = 0;
-        word1 = set_field(word1, 0x14u, 23, 7);  // CF_INST RETURN
-        word1 = set_field(word1, 1u, 31, 1);      // BARRIER
-        words[cf_word + 0] = 0;
-        words[cf_word + 1] = word1;
-    }
-
-    // Commit the program as little-endian Latte machine words.
-    for (uint32_t i = 0; i < words.size(); ++i) {
-        write_le32(memory, buffer + i * 4u, words[i], pc);
-    }
-
-    // Fill the GX2FetchShader struct (big-endian be2_val ABI). NoTessellation
-    // uses 0 GPRs, so SQ_PGM_RESOURCES_FS::NUM_GPRS (bits 0-7) clears while any
-    // other bits the caller left in the register are preserved.
-    const uint32_t regs = read_be32(memory, fetch_shader + 0x04, pc);
-    write_be32(memory, fetch_shader + 0x00, type, pc);          // type
-    write_be32(memory, fetch_shader + 0x04, regs & ~0xFFu, pc);  // sq_pgm_resources_fs
-    write_be32(memory, fetch_shader + 0x08, size, pc);          // size
-    write_be32(memory, fetch_shader + 0x0C, buffer, pc);        // data
-    write_be32(memory, fetch_shader + 0x10, attrib_count, pc);  // attribCount
-    write_be32(memory, fetch_shader + 0x14, num_divisors, pc);  // numDivisors
-    write_be32(memory, fetch_shader + 0x18, divisors[0], pc);   // divisors[0]
-    write_be32(memory, fetch_shader + 0x1C, divisors[1], pc);   // divisors[1]
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_fetch_shader(console, cpu.gpr[3], cpu.gpr[4],
+                                        cpu.gpr[5], cpu.gpr[6], cpu.gpr[7],
+                                        cpu.gpr[8]);
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSampler + latte_registers_sq.h
-// SQ_TEX_SAMPLER_WORD{0,1,2}_N bitfields. Packs the three deterministic
-// Latte sampler-register words Decaf computes into the GX2Sampler struct
-// (three be2_val<> words at offsets 0x00/0x04/0x08, struct size 0x0C).
 void init_sampler(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t clamp_mode = cpu.gpr[4];    // GX2TexClampMode
-    const uint32_t min_mag_filter = cpu.gpr[5];  // GX2TexXYFilterMode
-    const uint32_t pc = cpu.pc;
-
-    // WORD0: CLAMP_X/Y/Z (bits 0/3/6, 3 bits each) = clampMode;
-    // XY_MAG_FILTER (bits 9-11), XY_MIN_FILTER (bits 12-14) = minMagFilter.
-    // The GX2 enum values are stored verbatim (static_cast to the SQ enum).
-    uint32_t word0 = 0;
-    word0 = set_field(word0, clamp_mode, 0, 3);        // CLAMP_X
-    word0 = set_field(word0, clamp_mode, 3, 3);        // CLAMP_Y
-    word0 = set_field(word0, clamp_mode, 6, 3);        // CLAMP_Z
-    word0 = set_field(word0, min_mag_filter, 9, 3);    // XY_MAG_FILTER
-    word0 = set_field(word0, min_mag_filter, 12, 3);   // XY_MIN_FILTER
-
-    // WORD1: MAX_LOD (bits 10-19) = fixed_from_data<ufixed_4_6_t>(1023),
-    // i.e. the raw 10-bit fixed-point representation 1023. MIN_LOD/LOD_BIAS 0.
-    uint32_t word1 = 0;
-    word1 = set_field(word1, 1023u, 10, 10);           // MAX_LOD
-
-    // WORD2: TYPE (bit 31) = true.
-    uint32_t word2 = 0;
-    word2 = set_field(word2, 1u, 31, 1);               // TYPE
-
-    // Preflight the full struct-out range so a fault is atomic (no write).
-    memory.validate_range(sampler, 0x0C, pc, MemoryAccess::write);
-
-    // be2_val<> words: big-endian, matching the GX2Sampler struct ABI.
-    write_be32(memory, sampler + 0x00, word0, pc);
-    write_be32(memory, sampler + 0x04, word1, pc);
-    write_be32(memory, sampler + 0x08, word2, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler(console, cpu.gpr[3], cpu.gpr[4],
+                                   cpu.gpr[5]);
+    });
 }
 
-// Source: Decaf gx2_contextstate.cpp GX2GetContextStateDisplayList +
-// gx2_contextstate.h GX2ContextState layout. Returns the address of the
-// context state's shadow display list (struct offset 0x9E00) and its recorded
-// size (offset 0x9804) through the two optional out-pointers. NULL out-
-// pointers are skipped, matching Decaf's `if (outX)` guards.
 void get_context_state_display_list(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t state = cpu.gpr[3];
-    const uint32_t out_display_list = cpu.gpr[4];
-    const uint32_t out_size = cpu.gpr[5];
-    const uint32_t pc = cpu.pc;
-
-    // Preflight every guest access before writing so a fault is atomic.
-    if (out_display_list != 0) {
-        memory.validate_range(out_display_list, 4, pc, MemoryAccess::write);
-    }
-    uint32_t size = 0;
-    if (out_size != 0) {
-        memory.validate_range(state + kContextDisplayListSizeOffset, 4, pc,
-                              MemoryAccess::read);
-        memory.validate_range(out_size, 4, pc, MemoryAccess::write);
-        size = read_be32(memory, state + kContextDisplayListSizeOffset, pc);
-    }
-
-    if (out_display_list != 0) {
-        write_be32(memory, out_display_list,
-                   state + kContextDisplayListOffset, pc);
-    }
-    if (out_size != 0) {
-        write_be32(memory, out_size, size, pc);
-    }
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_get_context_state_display_list(
+            console, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5]);
+    });
 }
 
-// Decaf's R600 AddrLib ComputeHtileInfo for 8x8 blocks on Latte:
-// 32 bits per block, 256x256 metadata tiles, 4 KiB size alignment.
 void calc_depth_buffer_hiz_info(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t depth_buffer = cpu.gpr[3];
-    const uint32_t out_size = cpu.gpr[4];
-    const uint32_t out_alignment = cpu.gpr[5];
-    const uint32_t pc = cpu.pc;
-    const uint64_t pitch =
-        (uint64_t{read_be32(memory, depth_buffer + 0x3C, pc)} + 0xFF) &
-        ~uint64_t{0xFF};
-    const uint64_t height =
-        (uint64_t{read_be32(memory, depth_buffer + 0x08, pc)} + 0xFF) &
-        ~uint64_t{0xFF};
-    const uint64_t slices =
-        read_be32(memory, depth_buffer + 0x0C, pc);
-    if ((pitch != 0 &&
-         height > std::numeric_limits<uint64_t>::max() / pitch) ||
-        (pitch * height != 0 &&
-         slices > std::numeric_limits<uint64_t>::max() / (pitch * height))) {
-        throw GuestFault("GX2 HiZ size overflow", depth_buffer, 0xAC, pc,
-                         MemoryAccess::read);
-    }
-    const uint64_t bytes = pitch * height * slices / 16;
-    const uint64_t aligned = (bytes + 0xFFF) & ~uint64_t{0xFFF};
-    if (aligned > std::numeric_limits<uint32_t>::max()) {
-        throw GuestFault("GX2 HiZ size overflow", depth_buffer, 0xAC, pc,
-                         MemoryAccess::read);
-    }
-
-    memory.validate_range(depth_buffer + 0x84, 4, pc, MemoryAccess::write);
-    if (out_size != 0) {
-        memory.validate_range(out_size, 4, pc, MemoryAccess::write);
-    }
-    if (out_alignment != 0) {
-        memory.validate_range(out_alignment, 4, pc, MemoryAccess::write);
-    }
-    write_be32(memory, depth_buffer + 0x84,
-               static_cast<uint32_t>(aligned), pc);
-    if (out_size != 0) {
-        write_be32(memory, out_size, static_cast<uint32_t>(aligned), pc);
-    }
-    if (out_alignment != 0) {
-        write_be32(memory, out_alignment, 0x200, pc);
-    }
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_calc_depth_buffer_hiz_info(console, cpu.gpr[3],
+                                                 cpu.gpr[4], cpu.gpr[5]);
+    });
 }
 
-// Source: Decaf gx2_surface.cpp GX2CalcSurfaceSizeAndAlignment. Reads the guest
-// GX2Surface (WUT gx2/surface.h layout, size 0x74), computes the AddrLib size /
-// alignment / pitch / resolved tile mode in nl-surface, and writes the
-// computed fields back big-endian after validating the full struct range so a
-// fault is atomic. Unreached tile-mode/format/feature combos throw a structured
-// unsupported stop rather than guessing.
 void calc_surface_size_and_alignment(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t address = cpu.gpr[3];
-    const uint32_t pc = cpu.pc;
-
-    NlSurfaceShape descriptor{
-        read_be32(memory, address + 0x00, pc),  // dim
-        read_be32(memory, address + 0x04, pc),  // width
-        read_be32(memory, address + 0x08, pc),  // height
-        read_be32(memory, address + 0x0C, pc),  // depth
-        read_be32(memory, address + 0x10, pc),  // mipLevels
-        read_be32(memory, address + 0x14, pc),  // format
-        read_be32(memory, address + 0x18, pc),  // aa
-        read_be32(memory, address + 0x1C, pc),  // use
-        read_be32(memory, address + 0x30, pc),  // tileMode
-        read_be32(memory, address + 0x34, pc),  // swizzle
-    };
-
-    NlSurfaceLayout layout{};
-    NlLayoutError error{};
-    if (!nl_surface_layout(&descriptor, &layout, &error)) {
-        throw GuestFault(
-            std::string{"unsupported GX2 surface layout: "} +
-                "dim=" + std::to_string(descriptor.dim) +
-                " format=" + std::to_string(descriptor.format) +
-                " aa=" + std::to_string(descriptor.aa) +
-                " tileMode=" + std::to_string(descriptor.tile_mode) +
-                " mipLevels=" + std::to_string(descriptor.mip_levels) +
-                " width=" + std::to_string(descriptor.width) +
-                " height=" + std::to_string(descriptor.height) +
-                " depth=" + std::to_string(descriptor.depth) +
-                " use=" + std::to_string(descriptor.usage) +
-                " error=" + std::to_string(static_cast<unsigned>(error)),
-            address, 0x74, pc, MemoryAccess::read);
-    }
-
-    // Preflight the full struct range so no field is written on a fault.
-    memory.validate_range(address, 0x74, pc, MemoryAccess::write);
-
-    write_be32(memory, address + 0x10, layout.mip_levels, pc);   // mipLevels
-    write_be32(memory, address + 0x20, layout.image_size, pc);   // imageSize
-    write_be32(memory, address + 0x28, layout.mip_size, pc);  // mipmapSize
-    write_be32(memory, address + 0x30, layout.tile_mode, pc);    // tileMode
-    write_be32(memory, address + 0x34, layout.swizzle, pc);      // swizzle
-    write_be32(memory, address + 0x38, layout.alignment, pc);    // alignment
-    write_be32(memory, address + 0x3C, layout.pitch, pc);        // pitch
-    for (size_t index = 0; index < std::size(layout.mip_offsets); ++index) {
-        write_be32(memory, address + 0x40 + static_cast<uint32_t>(index * 4),
-                   layout.mip_offsets[index], pc);
-    }
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_calc_surface_size_and_alignment(console, cpu.gpr[3]);
+    });
 }
-// Source: Decaf gx2_texture.cpp GX2InitTextureRegs + latte_registers_sq.h
-// SQ_TEX_RESOURCE_WORD{0,1,4,5,6}_N bit layouts / latte_enum_sq.h enum values.
-// Packs the five deterministic Latte texture-resource register words from the
-// guest GX2Texture (WUT gx2/texture.h, size 0x9C) and writes them back (plus
-// the clamped minimum view/surface fields) big-endian after validating the
-// full struct range so a fault is atomic. Pure register packing, no PM4/draw.
+
 void init_texture_regs(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t address = cpu.gpr[3];
-    const uint32_t pc = cpu.pc;
-
-    // Preflight the full struct range up front so a short/unbacked struct
-    // faults before any field is read or written (atomic).
-    memory.validate_range(address, 0x9C, pc, MemoryAccess::write);
-
-    // Surface fields (WUT GX2Surface layout).
-    const uint32_t dim = read_be32(memory, address + 0x00, pc);
-    const uint32_t width = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x04, pc));
-    const uint32_t height = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x08, pc));
-    const uint32_t depth = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x0C, pc));
-    const uint32_t mip_levels = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x10, pc));
-    const uint32_t format = read_be32(memory, address + 0x14, pc);
-    const uint32_t aa = read_be32(memory, address + 0x18, pc);
-    const uint32_t use = read_be32(memory, address + 0x1C, pc);
-    const uint32_t tile_mode = read_be32(memory, address + 0x30, pc);
-    const uint32_t surface_pitch = read_be32(memory, address + 0x3C, pc);
-
-    // GX2Texture view fields + compMap + incoming register words.
-    const uint32_t view_first_mip = read_be32(memory, address + 0x74, pc);
-    const uint32_t view_num_mips = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x78, pc));
-    const uint32_t view_first_slice = read_be32(memory, address + 0x7C, pc);
-    const uint32_t view_num_slices = std::max<uint32_t>(
-        1u, read_be32(memory, address + 0x80, pc));
-    const uint32_t comp_map = read_be32(memory, address + 0x84, pc);
-    const uint32_t word6_in = read_be32(memory, address + 0x98, pc);
-
-    const uint32_t hw_format = format & 0x3Fu;
-
-    // Word 0: DIM, TILE_MODE, TILE_TYPE, PITCH, TEX_WIDTH.
-    uint32_t pitch = surface_pitch;
-    if (hw_format >= 49u && hw_format <= 53u) {  // FMT_BC1..FMT_BC5
-        pitch *= 4u;
-    }
-    pitch = std::max<uint32_t>(pitch, 8u);
-    const uint32_t tile_type = (use & (1u << 2)) ? 1u : 0u;  // DepthBuffer
-    uint32_t word0 = 0;
-    word0 = set_field(word0, dim & 0x7u, 0, 3);            // DIM
-    word0 = set_field(word0, tile_mode & 0xFu, 3, 4);      // TILE_MODE
-    word0 = set_field(word0, tile_type, 7, 1);             // TILE_TYPE
-    word0 = set_field(word0, (pitch / 8u) - 1u, 8, 11);    // PITCH
-    word0 = set_field(word0, width - 1u, 19, 13);          // TEX_WIDTH
-
-    // Word 1: TEX_HEIGHT, TEX_DEPTH, DATA_FORMAT.
-    uint32_t tex_depth = 0;
-    if (dim == 3u) {  // TextureCube
-        tex_depth = (depth / 6u) - 1u;
-    } else if (dim == 2u || dim == 7u || dim == 5u || dim == 4u) {
-        tex_depth = depth - 1u;  // 3D / 2DMSAAArray / 2DArray / 1DArray
-    }
-    uint32_t word1 = 0;
-    word1 = set_field(word1, height - 1u, 0, 13);          // TEX_HEIGHT
-    word1 = set_field(word1, tex_depth, 13, 13);           // TEX_DEPTH
-    word1 = set_field(word1, hw_format, 26, 6);            // DATA_FORMAT
-
-    // Word 4: component/number format, endian, dst-select, base level.
-    const uint32_t format_comp = (format & 0x200u) ? 1u : 0u;  // SIGNED
-    uint32_t num_format = 0;  // NORM
-    if (format & 0x800u) {
-        num_format = 2;  // SCALED
-    } else if (format & 0x100u) {
-        num_format = 1;  // INT
-    }
-    const uint32_t force_degamma = (format & 0x400u) ? 1u : 0u;
-    // getSurfaceFormatEndian: Decaf gx2_format.cpp sSurfaceFormatData endian
-    // column is 0 for every format -> SQ_ENDIAN::NONE.
-    uint32_t word4 = 0;
-    word4 = set_field(word4, format_comp, 0, 2);   // FORMAT_COMP_X
-    word4 = set_field(word4, format_comp, 2, 2);   // FORMAT_COMP_Y
-    word4 = set_field(word4, format_comp, 4, 2);   // FORMAT_COMP_Z
-    word4 = set_field(word4, format_comp, 6, 2);   // FORMAT_COMP_W
-    word4 = set_field(word4, num_format, 8, 2);    // NUM_FORMAT_ALL
-    word4 = set_field(word4, force_degamma, 11, 1);  // FORCE_DEGAMMA
-    word4 = set_field(word4, 2u, 14, 2);           // REQUEST_SIZE
-    word4 = set_field(word4, (comp_map >> 24) & 0x7u, 16, 3);  // DST_SEL_X
-    word4 = set_field(word4, (comp_map >> 16) & 0x7u, 19, 3);  // DST_SEL_Y
-    word4 = set_field(word4, (comp_map >> 8) & 0x7u, 22, 3);   // DST_SEL_Z
-    word4 = set_field(word4, comp_map & 0x7u, 25, 3);          // DST_SEL_W
-    word4 = set_field(word4, view_first_mip & 0xFu, 28, 4);    // BASE_LEVEL
-
-    // Word 5: level/array view range (fully determined, all 32 bits).
-    uint32_t last_level = view_first_mip + view_num_mips - 1u;
-    if (aa == 1u) {
-        last_level = 1u;
-    } else if (aa == 2u) {
-        last_level = 2u;
-    } else if (aa == 3u) {
-        last_level = 3u;
-    }
-    uint32_t word5 = 0;
-    word5 = set_field(word5, last_level & 0xFu, 0, 4);           // LAST_LEVEL
-    word5 = set_field(word5, view_first_slice & 0x1FFFu, 4, 13); // BASE_ARRAY
-    word5 = set_field(word5,
-                      (view_first_slice + view_num_slices - 1u) & 0x1FFFu, 17,
-                      13);                                        // LAST_ARRAY
-    // YUV_CONV stays 0 (only set for a cube map with non-zero TEX_DEPTH).
-
-    // Word 6: preserve the incoming bits outside the three written fields.
-    constexpr uint32_t kWord6ClearMask =
-        (0x7u << 2) | (0x7u << 5) | (0x3u << 30);
-    uint32_t word6 = word6_in & ~kWord6ClearMask;
-    word6 = set_field(word6, 4u, 2, 3);   // MAX_ANISO_RATIO
-    word6 = set_field(word6, 7u, 5, 3);   // PERF_MODULATION
-    word6 = set_field(word6, 2u, 30, 2);  // TYPE = VALID_TEXTURE
-    // Clamped minimum view/surface fields (Decaf writes these when zero).
-    write_be32(memory, address + 0x04, width, pc);
-    write_be32(memory, address + 0x08, height, pc);
-    write_be32(memory, address + 0x0C, depth, pc);
-    write_be32(memory, address + 0x10, mip_levels, pc);
-    write_be32(memory, address + 0x78, view_num_mips, pc);
-    write_be32(memory, address + 0x80, view_num_slices, pc);
-
-    // Register words (be2_val) at GX2Texture::regs (0x88).
-    write_be32(memory, address + 0x88, word0, pc);
-    write_be32(memory, address + 0x8C, word1, pc);
-    write_be32(memory, address + 0x90, word4, pc);
-    write_be32(memory, address + 0x94, word5, pc);
-    write_be32(memory, address + 0x98, word6, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_texture_regs(console, cpu.gpr[3]);
+    });
 }
 
-// Describes the scan buffer in place as a 2D texture; false while the target
-// has not been given a buffer.
 bool describe_last_frame(GuestMemory& memory, const Gx2ScanBufferState& scan,
                          const CPUContext& cpu) {
-    const uint32_t texture = cpu.gpr[4];
-    const uint32_t pc = cpu.pc;
-    memory.validate_range(texture, kTextureSize, pc, MemoryAccess::write);
-    if (!scan.valid) {
-        return false;
-    }
-    for (uint32_t offset = 0; offset < kTextureSize; offset += 4) {
-        write_be32(memory, texture + offset, 0, pc);
-    }
-    write_be32(memory, texture + kTextureDimension, 1, pc);
-    write_be32(memory, texture + kTextureWidth, scan.width, pc);
-    write_be32(memory, texture + kTextureHeight, scan.height, pc);
-    write_be32(memory, texture + kTextureDepth, 1, pc);
-    write_be32(memory, texture + kTextureMipLevels, 1, pc);
-    write_be32(memory, texture + kTextureFormat, kSurfaceFormatRgba8, pc);
-    write_be32(memory, texture + kTextureUse, kSurfaceUseTexture, pc);
-    write_be32(memory, texture + kTextureImageSize,
-               scan.pitch * scan.height * 4, pc);
-    write_be32(memory, texture + kTextureImage, scan.address, pc);
-    write_be32(memory, texture + kTextureTileMode, kTileModeLinearSpecial,
-               pc);
-    write_be32(memory, texture + kTexturePitch, scan.pitch, pc);
-    write_be32(memory, texture + kTextureViewNumMips, 1, pc);
-    write_be32(memory, texture + kTextureViewNumSlices, 1, pc);
-    write_be32(memory, texture + kTextureComponentMap, kIdentityComponentMap,
-               pc);
-    CPUContext regs = cpu;
-    regs.gpr[3] = texture;
-    init_texture_regs(memory, regs);
-    return true;
+    const NlScanTarget target = as_scan_target(scan);
+    bool present = false;
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_describe_last_frame(console, cpu.gpr[4], &target,
+                                          &present);
+    });
+    return present;
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerClamping + latte_registers_sq.h
-// SQ_TEX_SAMPLER_WORD0_N. Replaces the CLAMP_X/Y/Z fields (bits 0-2/3-5/6-8) of
-// the existing GX2Sampler word0 with the three clamp-mode arguments, preserving
-// every other bit. GX2TexClampMode maps 1:1 onto SQ_TEX_CLAMP.
 void init_sampler_clamping(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t clamp_x = cpu.gpr[4] & 0x7u;
-    const uint32_t clamp_y = cpu.gpr[5] & 0x7u;
-    const uint32_t clamp_z = cpu.gpr[6] & 0x7u;
-    const uint32_t pc = cpu.pc;
-
-    // Only word0 is touched; preflight it so the single write is atomic.
-    memory.validate_range(sampler, 0x04, pc, MemoryAccess::write);
-    uint32_t word0 = read_be32(memory, sampler + 0x00, pc);
-    word0 &= ~0x1FFu;  // clear CLAMP_X/Y/Z
-    word0 = set_field(word0, clamp_x, 0, 3);
-    word0 = set_field(word0, clamp_y, 3, 3);
-    word0 = set_field(word0, clamp_z, 6, 3);
-    write_be32(memory, sampler + 0x00, word0, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_clamping(console, cpu.gpr[3], cpu.gpr[4],
+                                            cpu.gpr[5], cpu.gpr[6]);
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerXYFilter + latte_registers_sq.h
-// SQ_TEX_SAMPLER_WORD0_N. Replaces XY_MAG_FILTER (bits 9-11), XY_MIN_FILTER
-// (bits 12-14) and MAX_ANISO_RATIO (bits 19-21) of word0, preserving all other
-// bits. GX2 filter / aniso enums map 1:1 onto the SQ enums.
 void init_sampler_xy_filter(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t filter_mag = cpu.gpr[4] & 0x7u;
-    const uint32_t filter_min = cpu.gpr[5] & 0x7u;
-    const uint32_t max_aniso = cpu.gpr[6] & 0x7u;
-    const uint32_t pc = cpu.pc;
-
-    memory.validate_range(sampler, 0x04, pc, MemoryAccess::write);
-    uint32_t word0 = read_be32(memory, sampler + 0x00, pc);
-    word0 &= ~((0x7u << 9) | (0x7u << 12) | (0x7u << 19));
-    word0 = set_field(word0, filter_mag, 9, 3);    // XY_MAG_FILTER
-    word0 = set_field(word0, filter_min, 12, 3);   // XY_MIN_FILTER
-    word0 = set_field(word0, max_aniso, 19, 3);    // MAX_ANISO_RATIO
-    write_be32(memory, sampler + 0x00, word0, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_xy_filter(console, cpu.gpr[3], cpu.gpr[4],
+                                             cpu.gpr[5], cpu.gpr[6]);
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerZMFilter + latte_registers_sq.h
-// SQ_TEX_SAMPLER_WORD0_N. Replaces Z_FILTER (bits 15-16) and MIP_FILTER (bits
-// 17-18) of word0, preserving all other bits.
 void init_sampler_zm_filter(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t filter_z = cpu.gpr[4] & 0x3u;
-    const uint32_t filter_mip = cpu.gpr[5] & 0x3u;
-    const uint32_t pc = cpu.pc;
-
-    memory.validate_range(sampler, 0x04, pc, MemoryAccess::write);
-    uint32_t word0 = read_be32(memory, sampler + 0x00, pc);
-    word0 &= ~((0x3u << 15) | (0x3u << 17));
-    word0 = set_field(word0, filter_z, 15, 2);    // Z_FILTER
-    word0 = set_field(word0, filter_mip, 17, 2);  // MIP_FILTER
-    write_be32(memory, sampler + 0x00, word0, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_zm_filter(console, cpu.gpr[3], cpu.gpr[4],
+                                             cpu.gpr[5]);
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerLOD + latte_registers_sq.h
-// SQ_TEX_SAMPLER_WORD1_N. The lodMin/lodMax/lodBias arguments arrive as floats
-// (PPC FP ABI: fpr1-3), are clamped to [0,16]/[0,16]/[-32,32], and packed as
-// cnl fixed-point: MIN_LOD/MAX_LOD as ufixed_4_6 (bits 0-9 / 10-19), LOD_BIAS
-// as sfixed_1_5_6 (bits 20-31). cnl's native conversion truncates toward zero.
-// These three fields cover all 32 bits, so word1 is fully rebuilt.
 void init_sampler_lod(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t pc = cpu.pc;
-    const auto fp = [&cpu](size_t index) {
-        return static_cast<float>(std::bit_cast<double>(cpu.fpr[index][0]));
-    };
-    float lod_min = std::min(std::max(fp(1), 0.0f), 16.0f);
-    float lod_max = std::min(std::max(fp(2), 0.0f), 16.0f);
-    float lod_bias = std::min(std::max(fp(3), -32.0f), 32.0f);
-
-    const uint32_t min_lod =
-        std::min(static_cast<uint32_t>(lod_min * 64.0f), 0x3FFu);
-    const uint32_t max_lod =
-        std::min(static_cast<uint32_t>(lod_max * 64.0f), 0x3FFu);
-    const uint32_t lod_bias_bits =
-        static_cast<uint32_t>(static_cast<int32_t>(lod_bias * 64.0f)) & 0xFFFu;
-
-    memory.validate_range(sampler + 0x04, 0x04, pc, MemoryAccess::write);
-    uint32_t word1 = 0;
-    word1 = set_field(word1, min_lod, 0, 10);          // MIN_LOD
-    word1 = set_field(word1, max_lod, 10, 10);         // MAX_LOD
-    word1 = set_field(word1, lod_bias_bits, 20, 12);   // LOD_BIAS
-    write_be32(memory, sampler + 0x04, word1, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_lod(
+            console, cpu.gpr[3], std::bit_cast<double>(cpu.fpr[1][0]),
+            std::bit_cast<double>(cpu.fpr[2][0]),
+            std::bit_cast<double>(cpu.fpr[3][0]));
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerDepthCompare +
-// latte_registers_sq.h SQ_TEX_SAMPLER_WORD0_N. Replaces DEPTH_COMPARE_FUNCTION
-// (bits 26-28) of word0, preserving all other bits. GX2CompareFunction maps
-// 1:1 onto REF_FUNC.
 void init_sampler_depth_compare(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t depth_compare = cpu.gpr[4] & 0x7u;
-    const uint32_t pc = cpu.pc;
-
-    memory.validate_range(sampler, 0x04, pc, MemoryAccess::write);
-    uint32_t word0 = read_be32(memory, sampler + 0x00, pc);
-    word0 &= ~(0x7u << 26);
-    word0 = set_field(word0, depth_compare, 26, 3);  // DEPTH_COMPARE_FUNCTION
-    write_be32(memory, sampler + 0x00, word0, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_depth_compare(console, cpu.gpr[3],
+                                                 cpu.gpr[4]);
+    });
 }
 
-// Source: Decaf gx2_sampler.cpp GX2InitSamplerBorderType +
-// latte_registers_sq.h SQ_TEX_SAMPLER_WORD0_N. Replaces BORDER_COLOR_TYPE
-// (bits 22-23) of word0, preserving all other bits. GX2TexBorderType maps 1:1
-// onto SQ_TEX_BORDER_COLOR.
 void init_sampler_border_type(GuestMemory& memory, CPUContext& cpu) {
-    const uint32_t sampler = cpu.gpr[3];
-    const uint32_t border_type = cpu.gpr[4] & 0x3u;
-    const uint32_t pc = cpu.pc;
-
-    memory.validate_range(sampler, 0x04, pc, MemoryAccess::write);
-    uint32_t word0 = read_be32(memory, sampler + 0x00, pc);
-    word0 &= ~(0x3u << 22);
-    word0 = set_field(word0, border_type, 22, 2);  // BORDER_COLOR_TYPE
-    write_be32(memory, sampler + 0x00, word0, pc);
+    with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+        return nl_gx2_init_sampler_border_type(console, cpu.gpr[3],
+                                               cpu.gpr[4]);
+    });
 }
 
 Gx2State parse_init(GuestMemory& memory, uint32_t attributes, uint32_t pc) {
@@ -1176,70 +421,10 @@ bool Gx2Runtime::copy_scan_buffer(uint32_t target,
 
 void Gx2Runtime::copy_color_buffer_to_scan(
     uint32_t descriptor, const Gx2ScanBufferState& scan, uint32_t pc) {
-    if (!scan.valid) {
-        throw GuestFault("GX2 scan target is not configured", descriptor,
-                         kColorBufferSize, pc, MemoryAccess::read);
-    }
-    const uint32_t width = read_be32(memory_, descriptor + 0x04, pc);
-    const uint32_t height = read_be32(memory_, descriptor + 0x08, pc);
-    const uint32_t format =
-        read_be32(memory_, descriptor + 0x14, pc) & 0x3Fu;
-    const uint32_t aa = read_be32(memory_, descriptor + 0x18, pc);
-    const uint32_t image_size = read_be32(memory_, descriptor + 0x20, pc);
-    const uint32_t image = read_be32(memory_, descriptor + 0x24, pc);
-    const uint32_t mode = read_be32(memory_, descriptor + 0x30, pc);
-    const uint32_t swizzle = read_be32(memory_, descriptor + 0x34, pc);
-    const uint32_t pitch = read_be32(memory_, descriptor + 0x3C, pc);
-    if (width == 0 || height == 0 || pitch < width ||
-        (format != 0x19 && format != 0x1A) || aa != 0 ||
-        !supported_surface_mode(mode) || image == 0 || image_size < 4) {
-        throw GuestFault("unsupported GX2 color scan-copy surface",
-                         descriptor, kColorBufferSize, pc,
-                         MemoryAccess::read);
-    }
-    memory_.validate_range(image, image_size, pc, MemoryAccess::read);
-    const uint64_t scan_size =
-        static_cast<uint64_t>(scan.pitch) * scan.height * 4;
-    if (scan.pitch < scan.width || scan_size > scan.size) {
-        throw GuestFault("invalid GX2 scan-buffer layout", scan.address,
-                         scan.size, pc, MemoryAccess::write);
-    }
-
-    surface_scratch_.resize(image_size);
-    memory_.read_bytes(image, surface_scratch_, pc);
-    scan_scratch_.assign(static_cast<std::size_t>(scan_size), 0);
-    for (uint32_t y = 0; y < scan.height; ++y) {
-        const uint32_t source_y =
-            static_cast<uint32_t>(static_cast<uint64_t>(height) * y /
-                                  scan.height);
-        for (uint32_t x = 0; x < scan.width; ++x) {
-            const uint32_t source_x =
-                static_cast<uint32_t>(static_cast<uint64_t>(width) * x /
-                                      scan.width);
-            const uint32_t source_offset = surface_pixel_offset(
-                source_x, source_y, pitch, mode, swizzle, 4);
-            if (source_offset > image_size - 4) {
-                throw GuestFault("invalid GX2 color surface image size", image,
-                                 image_size, pc, MemoryAccess::read);
-            }
-            const std::size_t destination =
-                (static_cast<std::size_t>(y) * scan.pitch + x) * 4;
-            if (format == 0x19) {
-                scan_scratch_[destination] =
-                    surface_scratch_[source_offset + 2];
-                scan_scratch_[destination + 1] =
-                    surface_scratch_[source_offset + 1];
-                scan_scratch_[destination + 2] =
-                    surface_scratch_[source_offset];
-                scan_scratch_[destination + 3] =
-                    surface_scratch_[source_offset + 3];
-            } else {
-                std::copy_n(surface_scratch_.data() + source_offset, 4,
-                            scan_scratch_.data() + destination);
-            }
-        }
-    }
-    memory_.write_bytes(scan.address, scan_scratch_, pc);
+    const NlScanTarget target = as_scan_target(scan);
+    with_gx2(memory_, pc, [&](NlConsole* console) {
+        return nl_gx2_copy_color_buffer_to_scan(console, descriptor, &target);
+    });
 }
 
 Gx2DisplayListContext& Gx2Runtime::current_display_list() {
@@ -2002,7 +1187,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
                 throw GuestFault("unsupported GX2 tessellated fetch-shader type",
                                  type, 4, cpu.pc, MemoryAccess::read);
             }
-            cpu.gpr[3] = calc_fetch_shader_size(cpu.gpr[3]);
+            cpu.gpr[3] = nl_gx2_calc_fetch_shader_size(cpu.gpr[3]);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2287,125 +1472,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2InitDepthBufferRegs",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t address = cpu.gpr[3];
-            memory_.validate_range(address, kDepthBufferSize, cpu.pc,
-                                   MemoryAccess::write);
-            const NlSurfaceShape surface{
-                read_be32(memory_, address + 0x00, cpu.pc),
-                read_be32(memory_, address + 0x04, cpu.pc),
-                read_be32(memory_, address + 0x08, cpu.pc),
-                read_be32(memory_, address + 0x0C, cpu.pc),
-                read_be32(memory_, address + 0x10, cpu.pc),
-                read_be32(memory_, address + 0x14, cpu.pc),
-                read_be32(memory_, address + 0x18, cpu.pc),
-                read_be32(memory_, address + 0x1C, cpu.pc),
-                read_be32(memory_, address + 0x30, cpu.pc),
-                read_be32(memory_, address + 0x34, cpu.pc)};
-            const uint32_t view_mip =
-                read_be32(memory_, address + 0x74, cpu.pc);
-            const uint32_t first_slice =
-                read_be32(memory_, address + 0x78, cpu.pc);
-            const uint32_t num_slices =
-                read_be32(memory_, address + 0x7C, cpu.pc);
-            const uint32_t hiz =
-                read_be32(memory_, address + 0x80, cpu.pc);
-            uint32_t depth_format = 0;
-            uint32_t bytes_per_element = 0;
-            uint32_t polygon_offset = 0;
-            switch (surface.format) {
-            case 0x005:
-                depth_format = 1;
-                bytes_per_element = 2;
-                polygon_offset = 0xF0;
-                break;
-            case 0x011:
-                depth_format = 3;
-                bytes_per_element = 4;
-                polygon_offset = 0xE8;
-                break;
-            case 0x80E:
-                depth_format = 6;
-                bytes_per_element = 4;
-                polygon_offset = 0x1E9;
-                break;
-            case 0x811:
-                depth_format = 5;
-                bytes_per_element = 4;
-                polygon_offset = 0x1EC;
-                break;
-            case 0x81C:
-                depth_format = 7;
-                bytes_per_element = 8;
-                polygon_offset = 0x1E9;
-                break;
-            }
-            uint32_t slices = 1;
-            switch (surface.dim) {
-            case 0:
-            case 1: break;
-            case 2:
-            case 4:
-            case 5: slices = std::max(1u, surface.depth); break;
-            case 3: slices = std::max(6u, surface.depth); break;
-            default: slices = 0; break;
-            }
-            if (depth_format == 0 || surface.aa != 0 || view_mip != 0 ||
-                num_slices == 0 || slices == 0) {
-                throw GuestFault("unsupported GX2 depth buffer layout",
-                                 address, kDepthBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            NlSurfaceLayout layout{};
-            NlLayoutError error{};
-            if (!nl_surface_layout(&surface, &layout, &error) ||
-                layout.pitch < 8 || (layout.pitch & 7u) != 0) {
-                throw GuestFault("unsupported GX2 depth buffer layout",
-                                 address, kDepthBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint64_t height_denominator =
-                static_cast<uint64_t>(layout.pitch) * slices *
-                bytes_per_element;
-            if (height_denominator == 0 ||
-                layout.image_size % height_denominator != 0) {
-                throw GuestFault("unsupported GX2 depth buffer layout",
-                                 address, kDepthBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint32_t pitch_tiles = layout.pitch / 8u;
-            const uint64_t aligned_height =
-                layout.image_size / height_denominator;
-            const uint64_t slice_tiles =
-                static_cast<uint64_t>(layout.pitch) * aligned_height / 64u;
-            const uint64_t last_slice =
-                static_cast<uint64_t>(first_slice) + num_slices - 1u;
-            if (pitch_tiles > 0x400 || slice_tiles == 0 ||
-                slice_tiles > 0x100000 || last_slice > 0x7FF) {
-                throw GuestFault("GX2 depth buffer register overflow",
-                                 address, kDepthBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint32_t size = (pitch_tiles - 1u) |
-                                  (static_cast<uint32_t>(slice_tiles - 1u)
-                                   << 10);
-            const uint32_t view =
-                first_slice | (static_cast<uint32_t>(last_slice) << 13);
-            const uint32_t info =
-                depth_format | (1u << 3) |
-                ((layout.tile_mode & 0xFu) << 15) |
-                ((hiz != 0) << 25);
-            const uint32_t prefetch =
-                ((surface.height / 8u) - 1u) & 0x3FFu;
-            const uint32_t preload =
-                ((surface.width / 32u) & 0xFFu) << 16 |
-                ((surface.height / 32u) & 0xFFu) << 24;
-            write_be32(memory_, address + 0x90, size, cpu.pc);
-            write_be32(memory_, address + 0x94, view, cpu.pc);
-            write_be32(memory_, address + 0x98, info, cpu.pc);
-            write_be32(memory_, address + 0x9C, 0xB, cpu.pc);
-            write_be32(memory_, address + 0xA0, prefetch, cpu.pc);
-            write_be32(memory_, address + 0xA4, preload, cpu.pc);
-            write_be32(memory_, address + 0xA8, polygon_offset, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_init_depth_buffer_regs(console, cpu.gpr[3]);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -2482,133 +1551,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2InitColorBufferRegs",
         [this](CPUContext& cpu, GuestMemory&) {
-            const uint32_t address = cpu.gpr[3];
-            memory_.validate_range(address, kColorBufferSize, cpu.pc,
-                                   MemoryAccess::write);
-            const NlSurfaceShape surface{
-                read_be32(memory_, address + 0x00, cpu.pc),
-                read_be32(memory_, address + 0x04, cpu.pc),
-                read_be32(memory_, address + 0x08, cpu.pc),
-                read_be32(memory_, address + 0x0C, cpu.pc),
-                read_be32(memory_, address + 0x10, cpu.pc),
-                read_be32(memory_, address + 0x14, cpu.pc),
-                read_be32(memory_, address + 0x18, cpu.pc),
-                read_be32(memory_, address + 0x1C, cpu.pc),
-                read_be32(memory_, address + 0x30, cpu.pc),
-                read_be32(memory_, address + 0x34, cpu.pc)};
-            const uint32_t view_mip =
-                read_be32(memory_, address + 0x74, cpu.pc);
-            const uint32_t first_slice =
-                read_be32(memory_, address + 0x78, cpu.pc);
-            const uint32_t num_slices =
-                read_be32(memory_, address + 0x7C, cpu.pc);
-            auto format = color_format(surface.format);
-            uint32_t number_type = 0;
-            switch (surface.format >> 8) {
-            case 0: number_type = 0; break;
-            case 1: number_type = 4; break;
-            case 2: number_type = 1; break;
-            case 3: number_type = 5; break;
-            case 4: number_type = 6; break;
-            case 8: number_type = 7; break;
-            default: format.reset(); break;
-            }
-            uint32_t slices = 1;
-            switch (surface.dim) {
-            case 0:
-            case 1: break;
-            case 2:
-            case 4:
-            case 5: slices = std::max(1u, surface.depth); break;
-            case 3: slices = std::max(6u, surface.depth); break;
-            default: slices = 0; break;
-            }
-            if (!format || surface.aa != 0 ||
-                view_mip >= std::max(surface.mip_levels, 1u) ||
-                num_slices == 0 || slices == 0) {
-                throw GuestFault("unsupported GX2 color buffer layout",
-                                 address, kColorBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            auto level_surface = surface;
-            if (view_mip != 0) {
-                level_surface.width =
-                    std::max(1u, surface.width >> view_mip);
-                if (surface.dim != 0 && surface.dim != 4) {
-                    level_surface.height =
-                        std::max(1u, surface.height >> view_mip);
-                }
-                if (surface.dim == 2) {
-                    level_surface.depth =
-                        std::max(1u, surface.depth >> view_mip);
-                }
-                level_surface.mip_levels = 1;
-                if (surface.tile_mode >= 4 && surface.tile_mode != 16) {
-                    level_surface.tile_mode = 0;
-                }
-            }
-            NlSurfaceLayout layout{};
-            NlLayoutError error{};
-            if (!nl_surface_layout(&level_surface, &layout, &error) ||
-                layout.pitch < 8 || (layout.pitch & 7u) != 0) {
-                throw GuestFault("unsupported GX2 color buffer layout",
-                                 address, kColorBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint64_t height_denominator =
-                static_cast<uint64_t>(layout.pitch) * slices *
-                format->bytes_per_element;
-            if (height_denominator == 0 ||
-                layout.image_size % height_denominator != 0) {
-                throw GuestFault("unsupported GX2 color buffer layout",
-                                 address, kColorBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint32_t pitch_tiles = layout.pitch / 8u;
-            const uint64_t aligned_height =
-                layout.image_size / height_denominator;
-            const uint64_t slice_tiles =
-                static_cast<uint64_t>(layout.pitch) * aligned_height / 64u;
-            const uint64_t last_slice =
-                static_cast<uint64_t>(first_slice) + num_slices - 1u;
-            if (pitch_tiles > 0x400 || slice_tiles == 0 ||
-                slice_tiles > 0x100000 || last_slice > 0x7FF) {
-                throw GuestFault("GX2 color buffer register overflow",
-                                 address, kColorBufferSize, cpu.pc,
-                                 MemoryAccess::read);
-            }
-            const uint32_t size = (pitch_tiles - 1u) |
-                                  (static_cast<uint32_t>(slice_tiles - 1u)
-                                   << 10);
-            const uint32_t component_swap =
-                format->register_format == 12 ||
-                        format->register_format == 27
-                    ? 2
-                    : 0;
-            const uint32_t format_type = surface.format >> 8;
-            const uint32_t blend_bypass =
-                format_type == 1 || surface.format == 0x11 ||
-                        surface.format == 0x811 ||
-                        surface.format == 0x81C
-                    ? 1
-                    : 0;
-            const uint32_t source_format =
-                format_type == 1 ? 1 : format->source_format;
-            const uint32_t info =
-                (format->register_format << 2) |
-                ((layout.tile_mode & 0xFu) << 8) |
-                (number_type << 12) | (component_swap << 16) |
-                (blend_bypass << 22) | ((format_type == 8) << 25) |
-                (source_format << 27);
-            const uint32_t view =
-                layout.tile_mode == 16
-                    ? 0
-                    : first_slice |
-                          (static_cast<uint32_t>(last_slice) << 13);
-            write_be32(memory_, address + 0x88, size, cpu.pc);
-            write_be32(memory_, address + 0x8C, info, cpu.pc);
-            write_be32(memory_, address + 0x90, view, cpu.pc);
-            write_be32(memory_, address + 0x94, 0, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_init_color_buffer_regs(console, cpu.gpr[3]);
+            });
             return HleAction::return_to_lr;
         });
     const auto set_color_buffer =
@@ -2674,28 +1619,11 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         [this](CPUContext& cpu, GuestMemory&) {
             const auto address = cpu.gpr[3];
             const auto flags = cpu.gpr[4];
-            memory_.validate_range(address, kContextStateSize, cpu.pc,
-                                   MemoryAccess::write);
-
-            auto pending = state_;
-            apply_default_state(pending);
-            pending.context_setup = {true, {address, flags}};
-
-            clear_range(memory_, address, kContextStateSize, cpu.pc);
-            write_be32(memory_, address + kContextProfilingOffset,
-                       (flags & 1u) != 0, cpu.pc);
-            if ((flags & 2u) == 0) {
-                write_be16(memory_, address + kContextDisplayListOffset,
-                           static_cast<uint16_t>(Gx2Opcode::load_context),
-                           cpu.pc);
-                write_be16(memory_, address + kContextDisplayListOffset + 2, 1,
-                           cpu.pc);
-                write_be32(memory_, address + kContextDisplayListOffset + 4,
-                           address, cpu.pc);
-                write_be32(memory_, address + kContextDisplayListSizeOffset, 8,
-                           cpu.pc);
-            }
-            state_ = pending;
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_setup_context_state_ex(console, address, flags);
+            });
+            apply_default_state(state_);
+            state_.context_setup = {true, {address, flags}};
             return HleAction::return_to_lr;
         });
     register_register_setters(runtime);

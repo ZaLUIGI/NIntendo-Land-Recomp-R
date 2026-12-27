@@ -13,6 +13,6 @@ mod texture;
 mod tiling;
 
 pub use format::HostFormat;
-pub use layout::{Level, NlLayoutError, NlSurfaceLayout};
+pub use layout::{Level, NlLayoutError, NlSurfaceLayout, new_surface};
 pub use surface::{NlSurface, NlSurfaceShape, SURFACE_BYTES};
 pub use texture::{Texture, TextureLevel, decode};

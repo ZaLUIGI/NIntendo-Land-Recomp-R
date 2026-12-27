@@ -135,8 +135,9 @@ NlConsole console_for(CallContext& call) {
 } // namespace
 
 void call_with_console(GuestMemory& memory, Machine* machine,
-                       const std::function<bool(const NlConsole&)>& function) {
-    CallContext call{memory, machine, 0, nullptr};
+                       const std::function<bool(const NlConsole&)>& function,
+                       uint32_t pc) {
+    CallContext call{memory, machine, pc, nullptr};
     if (!function(console_for(call))) {
         std::rethrow_exception(call.fault);
     }

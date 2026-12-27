@@ -242,8 +242,6 @@ private:
     bool gpu_surfaces_{};
     GuestMemory& memory_;
     Gx2State state_;
-    std::vector<uint8_t> surface_scratch_;
-    std::vector<uint8_t> scan_scratch_;
     std::vector<HleHandler> display_list_handlers_;
     std::vector<std::string> display_list_handler_names_;
     std::vector<uint8_t> display_list_stack_words_;

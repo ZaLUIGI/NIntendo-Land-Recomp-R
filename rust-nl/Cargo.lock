@@ -184,6 +184,7 @@ dependencies = [
  "nl-draw",
  "nl-files",
  "nl-guest",
+ "nl-gx2",
  "nl-input",
  "nl-kernel",
  "nl-mii",
@@ -210,6 +211,15 @@ name = "nl-guest"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+]
+
+[[package]]
+name = "nl-gx2"
+version = "0.1.0"
+dependencies = [
+ "cbindgen",
+ "nl-guest",
+ "nl-surface",
 ]
 
 [[package]]
