@@ -283,8 +283,13 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-input",
+ "nl-settings",
  "nl-surface",
 ]
+
+[[package]]
+name = "nl-settings"
+version = "0.1.0"
 
 [[package]]
 name = "nl-shader"

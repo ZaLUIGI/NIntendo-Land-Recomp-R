@@ -7,6 +7,7 @@ use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
 use crate::targets::ViewKey;
+use nl_settings::{DisplaySettings, VsyncMode, WindowMode};
 use std::ffi::CString;
 use std::ptr::null_mut;
 
@@ -63,6 +64,42 @@ impl Screens {
                 open_window(gpu, &format!("{title} - GamePad"), GAMEPAD_SIZE, hidden)?;
         }
         Ok(Self { screens, hidden })
+    }
+
+    pub fn apply_display(&self, gpu: Gpu, display: &DisplaySettings) {
+        if self.hidden {
+            return;
+        }
+        let tv = self.screens[0].window;
+        if tv.is_null() {
+            return;
+        }
+        let fullscreen = matches!(
+            display.window_mode,
+            WindowMode::Borderless | WindowMode::Fullscreen
+        );
+        unsafe {
+            sdl::SDL_SetWindowFullscreen(tv, fullscreen);
+        }
+        let desired_mode = match display.vsync {
+            VsyncMode::Off => {
+                if unsafe {
+                    sdl::SDL_WindowSupportsGPUPresentMode(gpu.device, tv, sdl::PRESENT_IMMEDIATE)
+                } {
+                    sdl::PRESENT_IMMEDIATE
+                } else if unsafe {
+                    sdl::SDL_WindowSupportsGPUPresentMode(gpu.device, tv, sdl::PRESENT_MAILBOX)
+                } {
+                    sdl::PRESENT_MAILBOX
+                } else {
+                    sdl::PRESENT_VSYNC
+                }
+            }
+            VsyncMode::On | VsyncMode::Half => sdl::PRESENT_VSYNC,
+        };
+        unsafe {
+            sdl::SDL_SetGPUSwapchainParameters(gpu.device, tv, sdl::SWAPCHAIN_SDR, desired_mode);
+        }
     }
 
     pub fn release(&mut self, gpu: Gpu) {

@@ -8,6 +8,7 @@ build = "build.rs"
 
 [dependencies]
 nl-input = { path = "../nl-input" }
+nl-settings = { path = "../nl-settings" }
 nl-surface = { path = "../nl-surface" }
 
 [build-dependencies]

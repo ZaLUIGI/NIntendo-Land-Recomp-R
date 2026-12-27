@@ -11,6 +11,8 @@ use crate::sdl::{self, Handle};
 use crate::targets::Targets;
 use crate::textures::Cache;
 use crate::title::window_title;
+use nl_settings::Settings;
+use std::path::Path;
 
 /// Names a texture across the C boundary; zero is no texture.
 pub type TextureId = u64;
@@ -67,6 +69,7 @@ pub struct Renderer {
     pub screens: Screens,
     pub audio: Audio,
     pub input: Input,
+    pub settings: Settings,
     pub frame: u64,
     pub has_d24: bool,
     /// The attachments of the open render pass.
@@ -114,6 +117,11 @@ impl Renderer {
             )?
         };
         let has_d24 = gpu.supports(sdl::FORMAT_D24S8, sdl::USAGE_DEPTH_TARGET);
+        let settings = load_settings();
+        let screens = Screens::new(gpu, config.windows.then_some(title.as_str()))?;
+        if config.windows {
+            screens.apply_display(gpu, &settings.display);
+        }
         let mut renderer = Self {
             gpu,
             batch: Batch::new(gpu)?,
@@ -121,9 +129,10 @@ impl Renderer {
             cache: Cache::default(),
             targets: Targets::default(),
             pipelines,
-            screens: Screens::new(gpu, config.windows.then_some(title.as_str()))?,
+            screens,
             audio: Audio::silent(),
             input: Input::default(),
+            settings,
             frame: 1,
             has_d24,
             pass_key: Vec::new(),
@@ -139,6 +148,7 @@ impl Renderer {
     fn open_controls_and_sound(&mut self) {
         unsafe { sdl::SDL_InitSubSystem(sdl::INIT_GAMEPAD) };
         self.audio = Audio::open();
+        self.audio.set_volume(self.settings.audio.master_volume);
     }
 
     pub fn create_texture(&mut self, shape: &TextureShape) -> Result<TextureId, String> {
@@ -179,4 +189,11 @@ impl Store {
     fn textures(self) -> impl Iterator<Item = Texture> {
         self.slots.into_iter().flatten()
     }
+}
+
+fn load_settings() -> Settings {
+    if let Some(path) = std::env::var_os("NL_SETTINGS_PATH") {
+        return Settings::load(Path::new(&path)).unwrap_or_default();
+    }
+    Settings::load(Path::new("settings.toml")).unwrap_or_default()
 }

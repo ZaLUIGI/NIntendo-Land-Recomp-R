@@ -512,6 +512,11 @@ pub struct TextureSamplerBinding {
 
 pub type AssertionHandler = unsafe extern "C" fn(*const c_void, *mut c_void) -> i32;
 
+pub const SWAPCHAIN_SDR: i32 = 0;
+pub const PRESENT_VSYNC: i32 = 0;
+pub const PRESENT_IMMEDIATE: i32 = 1;
+pub const PRESENT_MAILBOX: i32 = 2;
+
 #[cfg_attr(windows, link(name = "SDL3", kind = "raw-dylib"))]
 #[cfg_attr(not(windows), link(name = "SDL3"))]
 unsafe extern "C" {
@@ -523,6 +528,7 @@ unsafe extern "C" {
     pub fn SDL_PollEvent(event: *mut [u64; 16]) -> bool;
     pub fn SDL_GetWindowID(window: Handle) -> u32;
     pub fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32) -> bool;
+    pub fn SDL_SetWindowFullscreen(window: Handle, fullscreen: bool) -> bool;
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
     pub fn SDL_GetGamepadID(gamepad: Handle) -> u32;
     pub fn SDL_CloseGamepad(gamepad: Handle);
@@ -542,6 +548,17 @@ unsafe extern "C" {
     pub fn SDL_DestroyGPUDevice(device: Handle);
     pub fn SDL_ClaimWindowForGPUDevice(device: Handle, window: Handle) -> bool;
     pub fn SDL_ReleaseWindowFromGPUDevice(device: Handle, window: Handle);
+    pub fn SDL_WindowSupportsGPUPresentMode(
+        device: Handle,
+        window: Handle,
+        present_mode: i32,
+    ) -> bool;
+    pub fn SDL_SetGPUSwapchainParameters(
+        device: Handle,
+        window: Handle,
+        composition: i32,
+        present_mode: i32,
+    ) -> bool;
     pub fn SDL_GPUTextureSupportsFormat(device: Handle, format: i32, kind: i32, usage: u32)
     -> bool;
 

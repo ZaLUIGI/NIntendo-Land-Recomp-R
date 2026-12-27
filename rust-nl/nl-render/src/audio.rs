@@ -37,11 +37,27 @@ impl Resampler {
     }
 }
 
+/// Scales signed 16-bit PCM samples by a 0..=100 percentage.
+pub fn apply_volume(samples: &mut [i16], percent: u32) {
+    let gain = percent.min(100) as i32;
+    if gain == 100 {
+        return;
+    }
+    if gain == 0 {
+        samples.fill(0);
+        return;
+    }
+    for sample in samples {
+        *sample = ((i32::from(*sample) * gain) / 100) as i16;
+    }
+}
+
 /// Silent when there is no device to open.
 pub struct Audio {
     stream: sdl::Handle,
     resampler: Resampler,
     converted: Vec<i16>,
+    volume: u32,
 }
 
 impl Audio {
@@ -50,7 +66,12 @@ impl Audio {
             stream: null_mut(),
             resampler: Resampler::default(),
             converted: Vec::new(),
+            volume: 100,
         }
+    }
+
+    pub fn set_volume(&mut self, percent: u32) {
+        self.volume = percent.min(100);
     }
 
     pub fn open() -> Self {
@@ -90,6 +111,7 @@ impl Audio {
             self.converted.resize(CUSHION_FRAMES * CHANNELS, 0);
         }
         self.resampler.convert(samples, rate, &mut self.converted);
+        apply_volume(&mut self.converted, self.volume);
         if queued < MOST_QUEUED {
             let bytes = std::mem::size_of_val(self.converted.as_slice()) as i32;
             unsafe {
@@ -134,5 +156,18 @@ mod tests {
             resampler.convert(&[0; 96 * 2], 32_000, &mut out);
         }
         assert_eq!(out.len(), 144_000 * 2);
+    }
+
+    #[test]
+    fn volume_scales_and_mutes_cleanly() {
+        let mut samples = [1000, -1000, 200, -200];
+        apply_volume(&mut samples, 100);
+        assert_eq!(samples, [1000, -1000, 200, -200]);
+
+        apply_volume(&mut samples, 50);
+        assert_eq!(samples, [500, -500, 100, -100]);
+
+        apply_volume(&mut samples, 0);
+        assert_eq!(samples, [0, 0, 0, 0]);
     }
 }
