@@ -95,6 +95,30 @@ pub fn lfd(cpu: &mut Cpu, memory: &mut Memory, t: usize, a: usize, displacement:
     cpu.next();
 }
 
+#[inline]
+pub fn lfdu(cpu: &mut Cpu, memory: &mut Memory, t: usize, a: usize, displacement: i32) {
+    check_update(cpu, a, None);
+    let address = cpu.address(a, displacement);
+    cpu.fpr[t][0] = memory.read64(address, cpu.pc);
+    cpu.gpr[a] = address;
+    cpu.next();
+}
+
+#[inline]
+pub fn lfdx(cpu: &mut Cpu, memory: &mut Memory, t: usize, a: usize, b: usize) {
+    cpu.fpr[t][0] = memory.read64(cpu.indexed(a, b), cpu.pc);
+    cpu.next();
+}
+
+#[inline]
+pub fn lfdux(cpu: &mut Cpu, memory: &mut Memory, t: usize, a: usize, b: usize) {
+    check_update(cpu, a, None);
+    let address = cpu.indexed(a, b);
+    cpu.fpr[t][0] = memory.read64(address, cpu.pc);
+    cpu.gpr[a] = address;
+    cpu.next();
+}
+
 /// Loads register `t` and all after it.
 #[inline]
 pub fn lmw(cpu: &mut Cpu, memory: &mut Memory, t: usize, a: usize, displacement: i32) {

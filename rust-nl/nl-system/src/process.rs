@@ -43,10 +43,16 @@ pub fn title() -> Module<bool> {
 }
 
 pub fn applications() -> Module<()> {
-    let calls = &[Call::<()> {
-        symbol: "_SYSGetSystemApplicationTitleId",
-        run: system_title,
-    }];
+    let calls = &[
+        Call::<()> {
+            symbol: "_SYSGetSystemApplicationTitleId",
+            run: system_title,
+        },
+        Call::<()> {
+            symbol: "_SYSGetMiiStudioArgs",
+            run: mii_studio_args,
+        },
+    ];
     Module::new("sysapp", calls)
 }
 
@@ -152,6 +158,14 @@ fn register_driver(drivers: &mut Drivers, guest: &mut Guest) -> Result<(), Fault
     if !drivers.insert((module, driver)) {
         let reason = format!("driver {} is already registered", driver as i32);
         return Err(guest.memory.refuse(&reason, interface, NlAccess::Read));
+    }
+    guest.answer(0)
+}
+
+/// Zeroes the 36-byte Mii Studio launch args for a standalone launch.
+fn mii_studio_args(_: &mut (), guest: &mut Guest) -> Result<(), Fault> {
+    if guest.gpr[3] != 0 {
+        guest.memory.write(guest.gpr[3], &[0u8; 0x24])?;
     }
     guest.answer(0)
 }

@@ -92,7 +92,14 @@ fn surface_slices(dim: u32, depth: u32) -> u32 {
 
 pub fn calc_surface_size_and_alignment(memory: &mut dyn Memory, address: u32) -> Result<(), Fault> {
     let descriptor = read_surface_shape(memory, address)?;
-    let layout = match new_surface(&descriptor) {
+    let (base_descriptor, sample_scale) = if (1..=3).contains(&descriptor.aa) {
+        let mut base = descriptor;
+        base.aa = 0;
+        (base, 1u32 << descriptor.aa)
+    } else {
+        (descriptor, 1u32)
+    };
+    let mut layout = match new_surface(&base_descriptor) {
         Ok(layout) => layout,
         Err(error) => {
             let message = format!(
@@ -112,6 +119,17 @@ pub fn calc_surface_size_and_alignment(memory: &mut dyn Memory, address: u32) ->
             return Err(refuse(memory, &message, address, NlAccess::Read));
         }
     };
+    if sample_scale > 1 {
+        let Some(scaled_size) = layout.image_size.checked_mul(sample_scale) else {
+            return Err(refuse(
+                memory,
+                "GX2 multisampled surface size overflows",
+                address,
+                NlAccess::Read,
+            ));
+        };
+        layout.image_size = scaled_size;
+    }
 
     memory.check(address, SURFACE_BYTES as u32, NlAccess::Write)?;
     write_be32(memory, address.wrapping_add(0x10), layout.mip_levels)?;
@@ -181,7 +199,7 @@ pub fn init_depth_buffer_regs(memory: &mut dyn Memory, address: u32) -> Result<(
         _ => (0, 0, 0),
     };
     let slices = surface_slices(surface.dim, surface.depth);
-    if depth_format == 0 || surface.aa != 0 || view_mip != 0 || num_slices == 0 || slices == 0 {
+    if depth_format == 0 || surface.aa > 3 || view_mip != 0 || num_slices == 0 || slices == 0 {
         return Err(refuse(
             memory,
             "unsupported GX2 depth buffer layout",
@@ -189,7 +207,9 @@ pub fn init_depth_buffer_regs(memory: &mut dyn Memory, address: u32) -> Result<(
             NlAccess::Read,
         ));
     }
-    let layout = new_surface(&surface).map_err(|_| {
+    let mut base_surface = surface;
+    base_surface.aa = 0;
+    let layout = new_surface(&base_surface).map_err(|_| {
         refuse(
             memory,
             "unsupported GX2 depth buffer layout",
@@ -266,7 +286,7 @@ pub fn init_color_buffer_regs(memory: &mut dyn Memory, address: u32) -> Result<(
         ));
     };
     let slices = surface_slices(surface.dim, surface.depth);
-    if surface.aa != 0 || view_mip >= surface.mip_levels.max(1) || num_slices == 0 || slices == 0 {
+    if surface.aa > 3 || view_mip >= surface.mip_levels.max(1) || num_slices == 0 || slices == 0 {
         return Err(refuse(
             memory,
             "unsupported GX2 color buffer layout",
@@ -276,6 +296,7 @@ pub fn init_color_buffer_regs(memory: &mut dyn Memory, address: u32) -> Result<(
     }
 
     let mut level_surface = surface;
+    level_surface.aa = 0;
     if view_mip != 0 {
         level_surface.width = (surface.width >> view_mip).max(1);
         if surface.dim != 0 && surface.dim != 4 {

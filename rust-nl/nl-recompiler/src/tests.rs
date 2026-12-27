@@ -154,7 +154,7 @@ fn unknown_forms_are_refused() {
     for word in [
         0,
         word(10, 1, 7, 0),
-        word(51, 3, 4, 0),
+        word(62, 3, 4, 0),
         word(56, 3, 4, 1 << 12),
         registers(31, [3, 7, 8, 0], 0) | 1,
         registers(31, [3, 7, 1, 0], 26),

@@ -89,6 +89,16 @@ pub fn subfze(cpu: &mut Cpu, t: usize, a: usize, overflow: bool, record: bool) {
 }
 
 #[inline]
+pub fn subfme(cpu: &mut Cpu, t: usize, a: usize, overflow: bool, record: bool) {
+    let (value, carry) = (cpu.gpr[a], cpu.carry());
+    if overflow {
+        cpu.set_overflow(!carry && value == i32::MAX as u32);
+    }
+    let wide = u64::from(!value) + u64::from(carry) + u64::from(u32::MAX);
+    set_with_carry(cpu, t, wide, record);
+}
+
+#[inline]
 pub fn neg(cpu: &mut Cpu, t: usize, a: usize, record: bool) {
     cpu.finish(t, cpu.gpr[a].wrapping_neg(), record);
 }

@@ -68,6 +68,21 @@ pub fn stfdu(cpu: &mut Cpu, memory: &mut Memory, s: usize, a: usize, displacemen
 }
 
 #[inline]
+pub fn stfdx(cpu: &mut Cpu, memory: &mut Memory, s: usize, a: usize, b: usize) {
+    memory.write64(cpu.indexed(a, b), cpu.fpr[s][0], cpu.pc);
+    cpu.next();
+}
+
+#[inline]
+pub fn stfdux(cpu: &mut Cpu, memory: &mut Memory, s: usize, a: usize, b: usize) {
+    check_update(cpu, a, None);
+    let address = cpu.indexed(a, b);
+    memory.write64(address, cpu.fpr[s][0], cpu.pc);
+    cpu.gpr[a] = address;
+    cpu.next();
+}
+
+#[inline]
 pub fn stfiwx(cpu: &mut Cpu, memory: &mut Memory, s: usize, a: usize, b: usize) {
     memory.write32(cpu.indexed(a, b), cpu.fpr[s][0] as u32, cpu.pc);
     cpu.next();

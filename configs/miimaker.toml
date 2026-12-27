@@ -1,0 +1,18 @@
+# Mii Maker (Wii U, USA), title version 50. The executable is
+# code/ffl_app.rpx; the values below match nwiiu-analyze output.
+project_name = "Mii Maker"
+target_prefix = "miimaker"
+rust_core = true
+
+[target]
+product_code = "WUP-N-HAAE"
+name = "Mii Maker (USA)"
+title_id = "000500101004a100"
+title_version = 50
+sha256 = "01d11bb4a7d96a270a3f806445f40fa2a0674eb10a8ffde7de58806fd0c92d65"
+entry_point = 0x0218E8F0
+
+[port]
+fullscreen = false
+gamepad_window = true
+controllers = "gamepad-and-remotes"

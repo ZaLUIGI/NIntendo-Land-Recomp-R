@@ -143,6 +143,8 @@ fn extended(i: Instruction) -> Option<String> {
         712 => of_carry("subfze", true),
         202 => of_carry("addze", false),
         714 => of_carry("addze", true),
+        232 => of_carry("subfme", false),
+        744 => of_carry("subfme", true),
         24 => logic("slw"),
         28 => logic("and_"),
         60 => logic("andc"),
@@ -198,10 +200,14 @@ fn indexed(i: Instruction) -> Option<String> {
         534 => "lwbrx",
         535 => "lfsx",
         567 if a != 0 => "lfsux",
+        599 => "lfdx",
+        631 if a != 0 => "lfdux",
         597 if string_fits(t, a, b) => "lswi",
         662 => "stwbrx",
         663 => "stfsx",
         695 if a != 0 => "stfsux",
+        727 => "stfdx",
+        759 if a != 0 => "stfdux",
         725 => "stswi",
         983 => "stfiwx",
         _ => return None,
@@ -223,7 +229,7 @@ fn string_fits(t: u32, a: u32, bytes: u32) -> bool {
 fn displaced(i: Instruction) -> Result<Option<String>, Refusal> {
     const NAMES: [&str; 24] = [
         "lwz", "lwzu", "lbz", "lbzu", "stw", "stwu", "stb", "stbu", "lhz", "lhzu", "lha", "lhau",
-        "sth", "sthu", "lmw", "stmw", "lfs", "lfsu", "lfd", "", "stfs", "stfsu", "stfd", "stfdu",
+        "sth", "sthu", "lmw", "stmw", "lfs", "lfsu", "lfd", "lfdu", "stfs", "stfsu", "stfd", "stfdu",
     ];
     const FIRST_FLOAT: u32 = 48;
 

@@ -16,6 +16,7 @@ mod registers;
 mod report;
 #[cfg(test)]
 mod tests;
+mod uds;
 mod zlib;
 
 use std::ffi::c_void;
@@ -69,6 +70,7 @@ fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
         Box::new(process::title()),
         Box::new(registers::library()),
         Box::new(report::library()),
+        Box::new(uds::library()),
         Box::new(zlib::library()),
     ]
 }
