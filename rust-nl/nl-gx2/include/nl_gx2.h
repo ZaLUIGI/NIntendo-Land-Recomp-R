@@ -487,6 +487,74 @@ bool nl_gx2_copy_scan_buffer(const NlConsole *console,
                              size_t len,
                              bool *copied);
 
+uint32_t nl_gx2_gpu_version(void);
+
+uint32_t nl_gx2_calc_gs_ring_buffer_size(uint32_t ring_item_size);
+
+/**
+ * # Safety
+ * `console` and `out` must be valid.
+ */
+bool nl_gx2_calc_fetch_shader_size_ex(NlConsole *console,
+                                      uint32_t attribs,
+                                      uint32_t shader_type,
+                                      uint32_t *out);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_shader_struct(NlConsole *console, uint32_t kind, uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_sampler_binding(NlConsole *console,
+                                     bool pixel,
+                                     uint32_t id,
+                                     uint32_t descriptor);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_blend_target(NlConsole *console, uint32_t target);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_render_target(NlConsole *console, uint32_t target, uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_depth_buffer(NlConsole *console, uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_scan_target(NlConsole *console, uint32_t target);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_validate_context_state(NlConsole *console, uint32_t address);
+
+/**
+ * # Safety
+ * `console` must be valid.
+ */
+bool nl_gx2_write_scan_size_outputs(NlConsole *console,
+                                    uint32_t out_size,
+                                    uint32_t out_alignment,
+                                    uint32_t size,
+                                    uint32_t alignment);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

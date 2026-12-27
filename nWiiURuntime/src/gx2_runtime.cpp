@@ -28,7 +28,6 @@ constexpr uint32_t kDisplayListReplayScratchSize = 0x10000000;
 constexpr uint32_t kColorBufferSize = 0x9C;
 constexpr uint32_t kTextureSize = 0x9C;
 constexpr uint32_t kScanTargetTv = 1;
-constexpr uint32_t kScanTargetDrc = 4;
 constexpr uint32_t kDepthBufferSize = 0xAC;
 
 NlScanTarget as_scan_target(const Gx2ScanBufferState& scan) {
@@ -639,10 +638,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2SetContextState",
         [this](CPUContext& cpu, GuestMemory& memory) {
             const uint32_t next = cpu.gpr[3];
-            if (next != 0) {
-                memory.validate_range(next, 0xA100, cpu.pc,
-                                      MemoryAccess::read);
-            }
+            with_gx2(memory, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_context_state(console, next);
+            });
             const uint32_t prev = state_.context_state_address;
             if (next != prev) {
                 copy_context_fields(state_, context_snapshots_[prev]);
@@ -793,24 +791,27 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetVertexShader",
         [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], 0x134, cpu.pc,
-                                   MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_shader_struct(console, 0, cpu.gpr[3]);
+            });
             state_.vertex_shader_address = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2SetPixelShader",
         [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], 0xE8, cpu.pc,
-                                   MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_shader_struct(console, 1, cpu.gpr[3]);
+            });
             state_.pixel_shader_address = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2SetFetchShader",
         [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], 0x20, cpu.pc,
-                                   MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_shader_struct(console, 2, cpu.gpr[3]);
+            });
             state_.fetch_shader_address = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
@@ -818,14 +819,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2SetPixelSampler",
         [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t id = cpu.gpr[4];
-            if (id >= state_.pixel_sampler_addresses.size()) {
-                throw GuestFault("invalid GX2 pixel sampler id", id, 4,
-                                 cpu.pc, MemoryAccess::read);
-            }
-            memory_.validate_range(cpu.gpr[3], 0x0C, cpu.pc,
-                                   MemoryAccess::read);
             with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_gx2_bindings_set_sampler(bindings_.get(), console,
+                return nl_gx2_validate_sampler_binding(console, true, id,
+                                                       cpu.gpr[3]) &&
+                       nl_gx2_bindings_set_sampler(bindings_.get(), console,
                                                    true, id, cpu.gpr[3]);
             });
             state_.pixel_sampler_addresses[id] = cpu.gpr[3];
@@ -835,14 +832,10 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2SetVertexSampler",
         [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t id = cpu.gpr[4];
-            if (id >= state_.vertex_sampler_addresses.size()) {
-                throw GuestFault("invalid GX2 vertex sampler id", id, 4,
-                                 cpu.pc, MemoryAccess::read);
-            }
-            memory_.validate_range(cpu.gpr[3], 0x0C, cpu.pc,
-                                   MemoryAccess::read);
             with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_gx2_bindings_set_sampler(bindings_.get(), console,
+                return nl_gx2_validate_sampler_binding(console, false, id,
+                                                       cpu.gpr[3]) &&
+                       nl_gx2_bindings_set_sampler(bindings_.get(), console,
                                                    false, id, cpu.gpr[3]);
             });
             state_.vertex_sampler_addresses[id] = cpu.gpr[3];
@@ -950,28 +943,26 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "gx2", "GX2CalcTVSize", [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[6], 4, cpu.pc,
-                                   MemoryAccess::write);
-            memory_.validate_range(cpu.gpr[7], 4, cpu.pc,
-                                   MemoryAccess::write);
             const NlScanBuffer layout = scan_buffer(
                 nl_tv_scan_buffer, "GX2CalcTVSize", cpu.gpr[3],
                 cpu.gpr[4], cpu.gpr[5], cpu.pc);
-            write_be32(memory_, cpu.gpr[6], layout.size, cpu.pc);
-            write_be32(memory_, cpu.gpr[7], layout.alignment, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_write_scan_size_outputs(
+                    console, cpu.gpr[6], cpu.gpr[7], layout.size,
+                    layout.alignment);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2CalcDRCSize", [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[6], 4, cpu.pc,
-                                   MemoryAccess::write);
-            memory_.validate_range(cpu.gpr[7], 4, cpu.pc,
-                                   MemoryAccess::write);
             const NlScanBuffer layout = scan_buffer(
                 nl_gamepad_scan_buffer, "GX2CalcDRCSize", cpu.gpr[3],
                 cpu.gpr[4], cpu.gpr[5], cpu.pc);
-            write_be32(memory_, cpu.gpr[6], layout.size, cpu.pc);
-            write_be32(memory_, cpu.gpr[7], layout.alignment, cpu.pc);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_write_scan_size_outputs(
+                    console, cpu.gpr[6], cpu.gpr[7], layout.size,
+                    layout.alignment);
+            });
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1023,12 +1014,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2CopyColorBufferToScanBuffer",
         [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t target = cpu.gpr[4];
-            if (target != 1 && target != 4) {
-                throw GuestFault("invalid GX2 scan target", target, 4, cpu.pc,
-                                 MemoryAccess::read);
-            }
             with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
-                return nl_gx2_mark_color_buffer_copied(console, cpu.gpr[3]);
+                return nl_gx2_validate_scan_target(console, target) &&
+                       nl_gx2_mark_color_buffer_copied(console, cpu.gpr[3]);
             });
             if (!gpu_surfaces_) {
                 copy_color_buffer_to_scan(cpu.gpr[3],
@@ -1044,10 +1032,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2GetLastFrame", [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t target = cpu.gpr[3];
-            if (target != kScanTargetTv && target != kScanTargetDrc) {
-                throw GuestFault("invalid GX2 scan target", target, 4, cpu.pc,
-                                 MemoryAccess::read);
-            }
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_scan_target(console, target);
+            });
             const auto& scan = target == kScanTargetTv
                                    ? state_.tv_scan_buffer
                                    : state_.drc_scan_buffer;
@@ -1077,9 +1064,7 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2TempGetGPUVersion",
         [](CPUContext& cpu, GuestMemory&) {
-            // Decaf gx2_temp.cpp: GX2TempGetGPUVersion() returns literal 2
-            // (GPU7/Latte revision). WUT gx2/temp.h: no args, no out pointer.
-            cpu.gpr[3] = 2;
+            cpu.gpr[3] = nl_gx2_gpu_version();
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1106,17 +1091,13 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         });
     runtime.register_handler(
         "gx2", "GX2CalcFetchShaderSizeEx",
-        [](CPUContext& cpu, GuestMemory&) {
-            // Pure sizing calculator: attribs=r3, type=r4, mode=r5. No guest
-            // memory access. Only the NoTessellation path is reached by the
-            // title; tessellated fetch shaders are unimplemented and must
-            // fault loudly rather than return an unverified size.
-            const uint32_t type = cpu.gpr[4];
-            if (type != 0) {
-                throw GuestFault("unsupported GX2 tessellated fetch-shader type",
-                                 type, 4, cpu.pc, MemoryAccess::read);
-            }
-            cpu.gpr[3] = nl_gx2_calc_fetch_shader_size(cpu.gpr[3]);
+        [this](CPUContext& cpu, GuestMemory&) {
+            uint32_t size = 0;
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_calc_fetch_shader_size_ex(console, cpu.gpr[3],
+                                                        cpu.gpr[4], &size);
+            });
+            cpu.gpr[3] = size;
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1170,17 +1151,13 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2CalcGeometryShaderInputRingBufferSize",
         [](CPUContext& cpu, GuestMemory&) {
-            // Decaf gx2_shaders.cpp: returns ringItemSize * 16384 (uint32_t).
-            // Pure calculator, no guest memory access.
-            cpu.gpr[3] = cpu.gpr[3] * 16384u;
+            cpu.gpr[3] = nl_gx2_calc_gs_ring_buffer_size(cpu.gpr[3]);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
         "gx2", "GX2CalcGeometryShaderOutputRingBufferSize",
         [](CPUContext& cpu, GuestMemory&) {
-            // Decaf gx2_shaders.cpp: returns ringItemSize * 16384 (uint32_t),
-            // identical to the input ring calculator. No guest memory access.
-            cpu.gpr[3] = cpu.gpr[3] * 16384u;
+            cpu.gpr[3] = nl_gx2_calc_gs_ring_buffer_size(cpu.gpr[3]);
             return HleAction::return_to_lr;
         });
     runtime.register_handler(
@@ -1388,10 +1365,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         "gx2", "GX2SetBlendControl",
         [this](CPUContext& cpu, GuestMemory&) {
             const auto args = integer_arguments<8>(cpu, memory_);
-            if (args[0] >= state_.blend_controls.size()) {
-                throw GuestFault("invalid GX2 render target", args[0], 4,
-                                 cpu.pc, MemoryAccess::read);
-            }
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_blend_target(console, args[0]);
+            });
             state_.blend_controls[args[0]] = {true, args};
             return HleAction::return_to_lr;
         });
@@ -1406,8 +1382,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
     runtime.register_handler(
         "gx2", "GX2SetDepthBuffer",
         [this](CPUContext& cpu, GuestMemory&) {
-            memory_.validate_range(cpu.gpr[3], kDepthBufferSize, cpu.pc,
-                                   MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_depth_buffer(console, cpu.gpr[3]);
+            });
             state_.depth_buffer_address = cpu.gpr[3];
             return HleAction::return_to_lr;
         });
@@ -1485,12 +1462,9 @@ void Gx2Runtime::register_handlers(CafeRuntime& runtime) {
         [this](CPUContext& cpu, GuestMemory&) {
             const uint32_t address = cpu.gpr[3];
             const uint32_t target = cpu.gpr[4];
-            if (target >= state_.color_buffers.size()) {
-                throw GuestFault("invalid GX2 render target", target, 4,
-                                 cpu.pc, MemoryAccess::read);
-            }
-            memory_.validate_range(address, kColorBufferSize, cpu.pc,
-                                   MemoryAccess::read);
+            with_gx2(memory_, cpu.pc, [&](NlConsole* console) {
+                return nl_gx2_validate_render_target(console, target, address);
+            });
             state_.color_buffers[target] = {true, {address, target}};
             return HleAction::return_to_lr;
         };

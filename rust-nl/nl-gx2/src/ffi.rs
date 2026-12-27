@@ -722,3 +722,125 @@ pub unsafe extern "C" fn nl_gx2_copy_scan_buffer(
         Err(_) => false,
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_gx2_gpu_version() -> u32 {
+    state::gpu_version()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn nl_gx2_calc_gs_ring_buffer_size(ring_item_size: u32) -> u32 {
+    state::calc_gs_ring_buffer_size(ring_item_size)
+}
+
+/// # Safety
+/// `console` and `out` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_calc_fetch_shader_size_ex(
+    console: *mut NlConsole,
+    attribs: u32,
+    shader_type: u32,
+    out: *mut u32,
+) -> bool {
+    match state::calc_fetch_shader_size_ex(unsafe { &mut *console }, attribs, shader_type) {
+        Ok(size) => {
+            unsafe { out.write(size) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_shader_struct(
+    console: *mut NlConsole,
+    kind: u32,
+    address: u32,
+) -> bool {
+    state::validate_shader_struct(unsafe { &mut *console }, kind, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_sampler_binding(
+    console: *mut NlConsole,
+    pixel: bool,
+    id: u32,
+    descriptor: u32,
+) -> bool {
+    state::validate_sampler_binding(unsafe { &mut *console }, pixel, id, descriptor).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_blend_target(
+    console: *mut NlConsole,
+    target: u32,
+) -> bool {
+    state::validate_blend_target(unsafe { &mut *console }, target).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_render_target(
+    console: *mut NlConsole,
+    target: u32,
+    address: u32,
+) -> bool {
+    state::validate_render_target(unsafe { &mut *console }, target, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_depth_buffer(
+    console: *mut NlConsole,
+    address: u32,
+) -> bool {
+    state::validate_depth_buffer(unsafe { &mut *console }, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_scan_target(
+    console: *mut NlConsole,
+    target: u32,
+) -> bool {
+    state::validate_scan_target(unsafe { &mut *console }, target).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_validate_context_state(
+    console: *mut NlConsole,
+    address: u32,
+) -> bool {
+    state::validate_context_state(unsafe { &mut *console }, address).is_ok()
+}
+
+/// # Safety
+/// `console` must be valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nl_gx2_write_scan_size_outputs(
+    console: *mut NlConsole,
+    out_size: u32,
+    out_alignment: u32,
+    size: u32,
+    alignment: u32,
+) -> bool {
+    state::write_scan_size_outputs(
+        unsafe { &mut *console },
+        out_size,
+        out_alignment,
+        size,
+        alignment,
+    )
+    .is_ok()
+}

@@ -8,6 +8,18 @@ use nl_guest::{Fault, Memory, NlAccess};
 pub const UNIFORM_REG_COUNT: usize = 1024;
 pub const UNIFORM_BLOCK_COUNT: usize = 16;
 pub const ATTRIB_BUFFER_COUNT: usize = 16;
+pub const RENDER_TARGET_COUNT: usize = 8;
+pub const SAMPLER_ID_COUNT: usize = 18;
+
+const VERTEX_SHADER_BYTES: u32 = 0x134;
+const PIXEL_SHADER_BYTES: u32 = 0xE8;
+const FETCH_SHADER_BYTES: u32 = 0x20;
+const SAMPLER_STRUCT_BYTES: u32 = 0x0C;
+const CONTEXT_STATE_BYTES: u32 = 0xA100;
+const SCAN_TARGET_TV: u32 = 1;
+const SCAN_TARGET_DRC: u32 = 4;
+const GPU_VERSION_LATTE: u32 = 2;
+const GS_RING_ITEM_SCALE: u32 = 16384;
 
 const COLOR_AUX_SIZE_OFFSET: u32 = 0x84;
 const COLOR_AUX_DEFAULT: u32 = 0x800;
@@ -258,6 +270,126 @@ pub fn shader_stack_entries(memory: &dyn Memory, shader: u32) -> Result<u32, Fau
     Ok((read_be32(memory, shader)? >> 8) & 0xFF)
 }
 
+pub const fn gpu_version() -> u32 {
+    GPU_VERSION_LATTE
+}
+
+pub const fn calc_gs_ring_buffer_size(ring_item_size: u32) -> u32 {
+    ring_item_size.wrapping_mul(GS_RING_ITEM_SCALE)
+}
+
+pub fn calc_fetch_shader_size_ex(
+    memory: &mut dyn Memory,
+    attribs: u32,
+    shader_type: u32,
+) -> Result<u32, Fault> {
+    if shader_type != 0 {
+        return Err(refuse(
+            memory,
+            "unsupported GX2 tessellated fetch-shader type",
+            shader_type,
+            NlAccess::Read,
+        ));
+    }
+    Ok(crate::fetch_shader::calc_fetch_shader_size(attribs))
+}
+
+/// Validates a shader struct pointer (`kind`: 0 = vertex, 1 = pixel, 2 = fetch).
+pub fn validate_shader_struct(
+    memory: &mut dyn Memory,
+    kind: u32,
+    address: u32,
+) -> Result<(), Fault> {
+    let size = match kind {
+        0 => VERTEX_SHADER_BYTES,
+        1 => PIXEL_SHADER_BYTES,
+        2 => FETCH_SHADER_BYTES,
+        _ => {
+            return Err(refuse(
+                memory,
+                "invalid GX2 shader kind",
+                kind,
+                NlAccess::Read,
+            ));
+        }
+    };
+    memory.check(address, size, NlAccess::Read)
+}
+
+pub fn validate_sampler_binding(
+    memory: &mut dyn Memory,
+    pixel: bool,
+    id: u32,
+    descriptor: u32,
+) -> Result<(), Fault> {
+    if id as usize >= SAMPLER_ID_COUNT {
+        let reason = if pixel {
+            "invalid GX2 pixel sampler id"
+        } else {
+            "invalid GX2 vertex sampler id"
+        };
+        return Err(refuse(memory, reason, id, NlAccess::Read));
+    }
+    memory.check(descriptor, SAMPLER_STRUCT_BYTES, NlAccess::Read)
+}
+
+pub fn validate_blend_target(memory: &mut dyn Memory, target: u32) -> Result<(), Fault> {
+    if target as usize >= RENDER_TARGET_COUNT {
+        return Err(refuse(
+            memory,
+            "invalid GX2 render target",
+            target,
+            NlAccess::Read,
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_render_target(
+    memory: &mut dyn Memory,
+    target: u32,
+    address: u32,
+) -> Result<(), Fault> {
+    validate_blend_target(memory, target)?;
+    memory.check(address, COLOR_BUFFER_BYTES, NlAccess::Read)
+}
+
+pub fn validate_depth_buffer(memory: &mut dyn Memory, address: u32) -> Result<(), Fault> {
+    memory.check(address, DEPTH_BUFFER_BYTES, NlAccess::Read)
+}
+
+pub fn validate_scan_target(memory: &mut dyn Memory, target: u32) -> Result<(), Fault> {
+    if target != SCAN_TARGET_TV && target != SCAN_TARGET_DRC {
+        return Err(refuse(
+            memory,
+            "invalid GX2 scan target",
+            target,
+            NlAccess::Read,
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_context_state(memory: &mut dyn Memory, address: u32) -> Result<(), Fault> {
+    if address == 0 {
+        return Ok(());
+    }
+    memory.check(address, CONTEXT_STATE_BYTES, NlAccess::Read)
+}
+
+pub fn write_scan_size_outputs(
+    memory: &mut dyn Memory,
+    out_size: u32,
+    out_alignment: u32,
+    size: u32,
+    alignment: u32,
+) -> Result<(), Fault> {
+    memory.check(out_size, 4, NlAccess::Write)?;
+    memory.check(out_alignment, 4, NlAccess::Write)?;
+    write_be32(memory, out_size, size)?;
+    write_be32(memory, out_alignment, alignment)
+}
+
 pub fn copy_scan_buffer(
     memory: &dyn Memory,
     scan: &NlScanTarget,
@@ -388,5 +520,34 @@ mod tests {
             out,
             [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         );
+    }
+
+    #[test]
+    fn calculators_and_validators_match_gx2_limits() {
+        let mut ram = Ram(vec![0; 0x200]);
+        assert_eq!(gpu_version(), 2);
+        assert_eq!(calc_gs_ring_buffer_size(3), 49152);
+        assert_eq!(
+            calc_fetch_shader_size_ex(&mut ram, 4, 0).unwrap(),
+            crate::fetch_shader::calc_fetch_shader_size(4)
+        );
+        assert!(calc_fetch_shader_size_ex(&mut ram, 4, 1).is_err());
+
+        assert!(validate_shader_struct(&mut ram, 2, BASE).is_ok());
+        assert!(validate_shader_struct(&mut ram, 0, BASE + 0x100).is_err());
+        assert!(validate_sampler_binding(&mut ram, true, 17, BASE).is_ok());
+        assert!(validate_sampler_binding(&mut ram, false, 18, BASE).is_err());
+        assert!(validate_render_target(&mut ram, 0, BASE).is_ok());
+        assert!(validate_render_target(&mut ram, 8, BASE).is_err());
+        assert!(validate_depth_buffer(&mut ram, BASE).is_ok());
+        assert!(validate_scan_target(&mut ram, 1).is_ok());
+        assert!(validate_scan_target(&mut ram, 4).is_ok());
+        assert!(validate_scan_target(&mut ram, 2).is_err());
+        assert!(validate_context_state(&mut ram, 0).is_ok());
+        assert!(validate_context_state(&mut ram, BASE).is_err());
+
+        write_scan_size_outputs(&mut ram, BASE, BASE + 4, 0x1000, 0x200).unwrap();
+        assert_eq!(read_be32(&ram, BASE).unwrap(), 0x1000);
+        assert_eq!(read_be32(&ram, BASE + 4).unwrap(), 0x200);
     }
 }
