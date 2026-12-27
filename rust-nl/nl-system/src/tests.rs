@@ -265,6 +265,13 @@ fn system_titles_are_the_american_ones() {
     assert_eq!(game.gpr[4], 0x1004_A100);
     assert_eq!(game.call(&mut applications, symbol, &[12]), Ok(0));
     assert_eq!(game.gpr[4], 0);
+    for exit_symbol in [
+        "SYSLaunchMenu",
+        "SYSRelaunchTitle",
+        "_SYSReturnToCallerWithStandardResult",
+    ] {
+        assert_eq!(game.call(&mut applications, exit_symbol, &[0]), Ok(0));
+    }
 }
 
 #[test]

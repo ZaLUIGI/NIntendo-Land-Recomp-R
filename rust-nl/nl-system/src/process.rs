@@ -52,6 +52,18 @@ pub fn applications() -> Module<()> {
             symbol: "_SYSGetMiiStudioArgs",
             run: mii_studio_args,
         },
+        Call::<()> {
+            symbol: "SYSLaunchMenu",
+            run: |_, guest| guest.answer(0),
+        },
+        Call::<()> {
+            symbol: "SYSRelaunchTitle",
+            run: |_, guest| guest.answer(0),
+        },
+        Call::<()> {
+            symbol: "_SYSReturnToCallerWithStandardResult",
+            run: |_, guest| guest.answer(0),
+        },
     ];
     Module::new("sysapp", calls)
 }
