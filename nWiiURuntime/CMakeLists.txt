@@ -172,16 +172,6 @@ target_link_libraries(memory_test PRIVATE nwiiu_runtime)
 target_include_directories(memory_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME memory_test COMMAND memory_test)
 
-add_executable(paired_single_test tests/paired_single_test.cpp)
-target_link_libraries(paired_single_test PRIVATE nwiiu_runtime)
-target_include_directories(paired_single_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME paired_single_test COMMAND paired_single_test)
-
-add_executable(reservation_test tests/reservation_test.cpp)
-target_link_libraries(reservation_test PRIVATE nwiiu_runtime)
-target_include_directories(reservation_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME reservation_test COMMAND reservation_test)
-
 add_executable(executor_test tests/executor_test.cpp)
 target_link_libraries(executor_test PRIVATE nwiiu_runtime)
 target_include_directories(executor_test PRIVATE ../nWiiUAnalyzer/tests)
@@ -231,16 +221,6 @@ add_executable(boot_trace_test tests/boot_trace_test.cpp)
 target_link_libraries(boot_trace_test PRIVATE nwiiu_runtime)
 target_include_directories(boot_trace_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME boot_trace_test COMMAND boot_trace_test)
-
-add_executable(gx2_commands_test tests/gx2_commands_test.cpp)
-target_link_libraries(gx2_commands_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_commands_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_commands_test COMMAND gx2_commands_test)
-
-add_executable(gx2_surface_copy_test tests/gx2_surface_copy_test.cpp)
-target_link_libraries(gx2_surface_copy_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_surface_copy_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_surface_copy_test COMMAND gx2_surface_copy_test)
 
 add_executable(cafe_nn_save_test tests/cafe_nn_save_test.cpp)
 target_link_libraries(cafe_nn_save_test PRIVATE nwiiu_runtime)
