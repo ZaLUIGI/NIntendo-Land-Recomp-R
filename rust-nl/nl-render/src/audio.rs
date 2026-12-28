@@ -58,6 +58,7 @@ pub struct Audio {
     resampler: Resampler,
     converted: Vec<i16>,
     volume: u32,
+    muted: bool,
 }
 
 impl Audio {
@@ -67,11 +68,16 @@ impl Audio {
             resampler: Resampler::default(),
             converted: Vec::new(),
             volume: 100,
+            muted: false,
         }
     }
 
     pub fn set_volume(&mut self, percent: u32) {
         self.volume = percent.min(100);
+    }
+
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
     }
 
     pub fn open() -> Self {
@@ -111,7 +117,8 @@ impl Audio {
             self.converted.resize(CUSHION_FRAMES * CHANNELS, 0);
         }
         self.resampler.convert(samples, rate, &mut self.converted);
-        apply_volume(&mut self.converted, self.volume);
+        let effective_volume = if self.muted { 0 } else { self.volume };
+        apply_volume(&mut self.converted, effective_volume);
         if queued < MOST_QUEUED {
             let bytes = std::mem::size_of_val(self.converted.as_slice()) as i32;
             unsafe {

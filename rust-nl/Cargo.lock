@@ -361,6 +361,7 @@ dependencies = [
  "nl-kernel",
  "nl-machine",
  "nl-ppc",
+ "nl-settings",
  "nl-sound",
  "nl-system",
 ]

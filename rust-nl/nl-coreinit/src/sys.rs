@@ -11,7 +11,7 @@ const SETTING_SIZE: u32 = 0x54;
 const LANGUAGE_KEY: &[u8] = b"cafe.language\0";
 const COUNTRY_KEY: &[u8] = b"cafe.cntry_reg\0";
 const PARENTAL_PREFIX: &[u8] = b"p_acct1.";
-const LANGUAGE_ENGLISH: u32 = 1;
+pub(crate) const LANGUAGE_ENGLISH: u32 = 1;
 const COUNTRY_UNITED_STATES: u32 = 49;
 
 const OS_CONTEXT_TAG: u64 = 0x4F53_436F_6E74_7874;
@@ -108,6 +108,7 @@ pub fn uc_read_sys_config(
     handle: u32,
     count: u32,
     settings: u32,
+    language: u32,
 ) -> Result<u32, Fault> {
     if handle != 1 {
         return Ok(u32::MAX);
@@ -144,7 +145,7 @@ pub fn uc_read_sys_config(
         let output = read_u32(memory, setting.wrapping_add(0x50))?;
         write_u32(memory, setting, 0x48, 0)?;
         if is_language {
-            write_u32(memory, output, 0, LANGUAGE_ENGLISH)?;
+            write_u32(memory, output, 0, language)?;
         } else if is_country {
             write_u32(memory, output, 0, COUNTRY_UNITED_STATES)?;
         } else {
@@ -533,8 +534,13 @@ mod tests {
         write_u32(&mut ram, s1, 0x44, 1).unwrap();
         write_u32(&mut ram, s1, 0x4C, 1).unwrap();
         write_u32(&mut ram, s1, 0x50, out1).unwrap();
-        assert_eq!(uc_read_sys_config(&mut ram, 1, 2, BASE).unwrap(), 0);
+        assert_eq!(
+            uc_read_sys_config(&mut ram, 1, 2, BASE, LANGUAGE_ENGLISH).unwrap(),
+            0
+        );
         assert_eq!(read_u32(&ram, out0).unwrap(), LANGUAGE_ENGLISH);
+        assert_eq!(uc_read_sys_config(&mut ram, 1, 2, BASE, 2).unwrap(), 0);
+        assert_eq!(read_u32(&ram, out0).unwrap(), 2);
         assert_eq!(read_u8(&ram, out1).unwrap(), 0);
     }
 

@@ -50,9 +50,15 @@ pub const CALLS: &[Call<Shared>] = &[
     Call::answers_zero("UCClose"),
     Call {
         symbol: "UCReadSysConfig",
-        run: |_, guest| {
-            let status =
-                sys::uc_read_sys_config(guest.memory, guest.gpr[3], guest.gpr[4], guest.gpr[5])?;
+        run: |state, guest| {
+            let language = state.borrow().language;
+            let status = sys::uc_read_sys_config(
+                guest.memory,
+                guest.gpr[3],
+                guest.gpr[4],
+                guest.gpr[5],
+                language,
+            )?;
             guest.answer(status)
         },
     },

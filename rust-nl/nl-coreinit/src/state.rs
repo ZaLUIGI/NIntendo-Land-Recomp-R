@@ -56,6 +56,8 @@ pub struct Coreinit {
     pub exit_thread: Option<u32>,
     /// Where the title imported `_iob`, or zero.
     pub iob_alias: u32,
+    /// Value returned for `cafe.language` in `UCReadSysConfig`.
+    pub language: u32,
 }
 
 impl Default for Coreinit {
@@ -74,6 +76,7 @@ impl Default for Coreinit {
             font_address: 0,
             exit_thread: None,
             iob_alias: 0,
+            language: crate::sys::LANGUAGE_ENGLISH,
         }
     }
 }

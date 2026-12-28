@@ -50,6 +50,10 @@ impl NlCoreinit {
         NlFontStatus::Loaded
     }
 
+    pub fn set_language(&self, language: u32) {
+        self.0.borrow_mut().language = language;
+    }
+
     pub fn ticks(&self) -> u64 {
         self.0.borrow().ticks
     }

@@ -7,7 +7,7 @@ use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
 use crate::targets::ViewKey;
-use nl_settings::{DisplaySettings, FpsCounter, VsyncMode, WindowMode};
+use nl_settings::{BackgroundMode, DisplaySettings, FpsCounter, VsyncMode, WindowMode};
 use std::ffi::CString;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -32,6 +32,7 @@ struct Screen {
 pub struct Screens {
     screens: [Screen; 2],
     hidden: bool,
+    focused_windows: u32,
     base_title: String,
     fps_started: Instant,
     fps_frames: u32,
@@ -71,6 +72,7 @@ impl Screens {
         Ok(Self {
             screens,
             hidden,
+            focused_windows: 0b11,
             base_title: title.unwrap_or_default().to_owned(),
             fps_started: Instant::now(),
             fps_frames: 0,
@@ -162,6 +164,16 @@ impl Renderer {
     /// False once a window has been asked to close.
     pub fn pump_events(&mut self) -> bool {
         let screen = self.screens.screens[1];
+        let tv_id = if self.screens.screens[0].window.is_null() {
+            0
+        } else {
+            unsafe { sdl::SDL_GetWindowID(self.screens.screens[0].window) }
+        };
+        let pad_id = if screen.window.is_null() {
+            0
+        } else {
+            unsafe { sdl::SDL_GetWindowID(screen.window) }
+        };
         let picture = self
             .store
             .get(screen.picture)
@@ -174,8 +186,33 @@ impl Renderer {
         };
         let mut event: Event = unsafe { std::mem::zeroed() };
         let mut open = true;
-        while unsafe { sdl::SDL_PollEvent((&raw mut event).cast()) } {
-            open &= self.input.handle(&event, touch);
+        loop {
+            while unsafe { sdl::SDL_PollEvent((&raw mut event).cast()) } {
+                let head: sdl::EventHead = event.read();
+                let bit = if head.id == tv_id && tv_id != 0 {
+                    0b01
+                } else if head.id == pad_id && pad_id != 0 {
+                    0b10
+                } else {
+                    0
+                };
+                if bit != 0 {
+                    match head.kind {
+                        sdl::EVENT_WINDOW_FOCUS_GAINED => self.screens.focused_windows |= bit,
+                        sdl::EVENT_WINDOW_FOCUS_LOST => self.screens.focused_windows &= !bit,
+                        _ => {}
+                    }
+                }
+                open &= self.input.handle(&event, touch);
+            }
+            let bg = !self.screens.hidden && self.screens.focused_windows == 0;
+            let mode = self.settings.game.background_mode;
+            self.audio.set_muted(bg && mode == BackgroundMode::Mute);
+            if open && bg && mode == BackgroundMode::Pause {
+                std::thread::sleep(Duration::from_millis(16));
+                continue;
+            }
+            break;
         }
         open
     }

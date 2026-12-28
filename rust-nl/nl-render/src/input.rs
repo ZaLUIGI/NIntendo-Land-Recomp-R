@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 pub struct Event([u8; 128]);
 
 impl Event {
-    fn read<T: Copy>(&self) -> T {
+    pub(crate) fn read<T: Copy>(&self) -> T {
         const { assert!(size_of::<T>() <= size_of::<Event>()) };
         // Only the plain event structs are asked for, and all fit.
         unsafe { std::ptr::read((self as *const Self).cast()) }

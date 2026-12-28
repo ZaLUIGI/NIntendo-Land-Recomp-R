@@ -323,6 +323,17 @@ impl Title {
             import_address(&core.imports, b"OSExitThread"),
             import_address(&core.imports, b"_iob"),
         );
+        let settings = std::env::var_os("NL_SETTINGS_PATH")
+            .map(|path| nl_settings::Settings::load(Path::new(&path)))
+            .unwrap_or_else(|| nl_settings::Settings::load(Path::new("settings.toml")))
+            .unwrap_or_default();
+        let language = match settings.game.language {
+            nl_settings::Language::Auto | nl_settings::Language::En => 1,
+            nl_settings::Language::Fr => 2,
+            nl_settings::Language::Es => 5,
+            nl_settings::Language::Pt => 9,
+        };
+        core.coreinit.set_language(language);
         for library in core.coreinit.libraries() {
             core.handlers.add_library(library, &gx2)?;
         }

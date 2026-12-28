@@ -23,5 +23,6 @@ nl-gx2 = { path = "../nl-gx2" }
 nl-kernel = { path = "../nl-kernel" }
 nl-machine = { path = "../nl-machine" }
 nl-ppc = { path = "../nl-ppc" }
+nl-settings = { path = "../nl-settings" }
 nl-sound = { path = "../nl-sound" }
 nl-system = { path = "../nl-system" }

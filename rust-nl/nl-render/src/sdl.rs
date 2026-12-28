@@ -14,6 +14,7 @@ pub const ASSERTION_IGNORE: i32 = 3;
 
 pub const INIT_AUDIO: u32 = 0x10;
 pub const INIT_GAMEPAD: u32 = 0x2000;
+pub const EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20E;
 pub const EVENT_WINDOW_FOCUS_LOST: u32 = 0x20F;
 pub const EVENT_KEY_DOWN: u32 = 0x300;
 pub const EVENT_KEY_UP: u32 = 0x301;
