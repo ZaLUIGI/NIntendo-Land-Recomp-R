@@ -24,6 +24,13 @@ file(TO_CMAKE_PATH "${nl_rust_sysroot}/bin/rustc${CMAKE_EXECUTABLE_SUFFIX}" nl_r
 set(NWIIU_RUSTC "${nl_rustc}" CACHE INTERNAL "Compiler for recompiled code")
 set(NWIIU_PPC_LIBRARY "${nl_ppc_library}" CACHE INTERNAL "Instructions for recompiled code")
 
+# The program refuses to start on a processor without these instructions.
+set(nl_code_flags -C opt-level=3 -C codegen-units=1)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64)$")
+    list(APPEND nl_code_flags -C target-cpu=x86-64-v3)
+endif()
+set(NWIIU_CODE_FLAGS "${nl_code_flags}" CACHE INTERNAL "Compiler flags for recompiled code")
+
 # Compiles files of recompiled code and gives their objects to `target`. The
 # functions they share come with the runtime.
 function(nwiiu_add_recompiled_code target)
@@ -34,7 +41,7 @@ function(nwiiu_add_recompiled_code target)
         add_custom_command(OUTPUT "${object}"
             COMMAND "${NWIIU_RUSTC}" --edition 2024 --crate-type lib
                 --crate-name "${name}" --emit "obj=${object}"
-                -C opt-level=3 -C codegen-units=1
+                ${NWIIU_CODE_FLAGS}
                 --extern "nl_ppc=${NWIIU_PPC_LIBRARY}" "${source}"
             DEPENDS "${source}" "${NWIIU_PPC_LIBRARY}"
             COMMENT "Building recompiled code ${name}"

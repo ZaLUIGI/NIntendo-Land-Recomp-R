@@ -10,22 +10,12 @@ const SIGN: u64 = 1 << 63;
 /// is not a number.
 #[inline]
 pub(crate) fn widen(word: u32) -> u64 {
-    let sign = u64::from(word >> 31) << 63;
-    let exponent = u64::from(word >> 23) & 0xFF;
-    let fraction = u64::from(word & 0x007F_FFFF);
-    let (exponent, fraction) = match (exponent, fraction) {
-        (0, 0) => (0, 0),
-        (0, _) => {
-            let shift = fraction.leading_zeros() - 40;
-            (
-                1023 - 126 - u64::from(shift),
-                fraction << shift & 0x007F_FFFF,
-            )
-        }
-        (0xFF, _) => (0x7FF, fraction),
-        _ => (exponent + (1023 - 127), fraction),
-    };
-    sign | exponent << 52 | fraction << 29
+    let single = f32::from_bits(word);
+    if single.is_nan() {
+        let sign = u64::from(word >> 31) << 63;
+        return sign | 0x7FF << 52 | u64::from(word & 0x007F_FFFF) << 29;
+    }
+    f64::from(single).to_bits()
 }
 
 /// The single that a store writes, which cuts off what does not fit.

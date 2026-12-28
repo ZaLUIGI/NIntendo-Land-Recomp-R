@@ -137,8 +137,8 @@ fn blocks_carry_the_relocated_words_and_check_them() {
         "0x02000004: 0x4E800020",
         "0x0200000C: 0x3D80C001",
         "0x02000010: 0x818CA908",
-        "0x02000000 if cpu.may_run(memory, 0x02000000, 1, &[(0x02000000, 0x60000000)])",
-        "0x0200000C if cpu.may_run(memory, 0x0200000C, 2, \
+        "0x02000000 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x02000000, 1, &[(0x02000000, 0x60000000)]))",
+        "0x0200000C if cpu.has_time(2) && (original || cpu.may_run(flat, 0x0200000C, 2, \
          &[(0x0200000C, 0x3D80C001), (0x02000010, 0x818CA908)])",
         "(0x02000000, 1),",
         "(0x02000004, 1),",
@@ -259,7 +259,7 @@ fn a_moved_branch_reaches_its_own_block_only() {
         &shard,
         "relocated_target(memory, 0x02000000, 0x48000000, 0x03000000)",
     );
-    assert_has(&shard, "may_run(memory, 0x02000000, 1, &[])");
+    assert_has(&shard, "may_run(flat, 0x02000000, 1, &[])");
     assert_has(&shard, "0x02000004: 0x60000000");
 }
 

@@ -52,12 +52,14 @@ pub fn shard(index: usize, blocks: &[Block]) -> Result<String, String> {
     let mut cases = String::new();
     let mut entries = String::new();
     let mut refusals = String::new();
+    let mut range = (u32::MAX, 0);
     for block in blocks {
         let start = block.start;
         match block.code() {
+            // Naming the address again lets the compiler work out the next one.
             Ok(code) => {
                 functions += &format!(
-                    "\nfn block_{start:08x}(cpu: &mut Cpu, memory: &mut Memory) {{\n{code}}}\n"
+                    "\nfn block_{start:08x}(cpu: &mut Cpu, memory: &mut FlatMemory) {{\n    cpu.pc = 0x{start:08X};\n{code}}}\n"
                 );
             }
             Err(reason) => {
@@ -67,6 +69,7 @@ pub fn shard(index: usize, blocks: &[Block]) -> Result<String, String> {
         }
         let count = block.instructions.len();
         entries += &format!("        (0x{start:08X}, {count}),\n");
+        range = (range.0.min(start), range.1.max(start + 4 * count as u32));
         cases += &case(block);
         if block.hooked {
             hooks += &format!(
@@ -78,6 +81,7 @@ pub fn shard(index: usize, blocks: &[Block]) -> Result<String, String> {
     if !refusals.is_empty() {
         return Err(refusals);
     }
+    let (first, end) = range;
     Ok(format!(
         "// Few blocks use both parameters.
 #![allow(unused_variables)]
@@ -86,7 +90,9 @@ use nl_ppc::*;
 {hooks}{functions}
 #[unsafe(no_mangle)]
 extern \"C-unwind\" fn dispatch_recompiled_blocks_{index:04}(cpu: &mut Cpu, memory: &mut Memory) {{
-    while cpu.may_go_on() {{
+    let flat = &mut memory.flat(cpu);
+    let original = cpu.runs_original(0x{first:08X}, 0x{end:08X});
+    loop {{
         match cpu.pc {{
 {cases}            _ => return,
         }}
@@ -116,14 +122,14 @@ fn case(block: &Block) -> String {
         format!(
             "{{
                 if !HOOK_{start:08X}.run(cpu, memory) {{
-                    block_{start:08x}(cpu, memory);
+                    block_{start:08x}(cpu, flat);
                 }}
             }}"
         )
     } else {
-        format!("block_{start:08x}(cpu, memory),")
+        format!("block_{start:08x}(cpu, flat),")
     };
     format!(
-        "            0x{start:08X} if cpu.may_run(memory, 0x{start:08X}, {count}, &[{words}]) => {run}\n"
+        "            0x{start:08X} if cpu.has_time({count}) && (original || cpu.may_run(flat, 0x{start:08X}, {count}, &[{words}])) => {run}\n"
     )
 }

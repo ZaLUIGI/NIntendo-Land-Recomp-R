@@ -235,6 +235,11 @@ impl Natives {
         Ok(())
     }
 
+    /// Whether a patch sits from `start` up to `end`.
+    pub fn has_patch(&self, start: u32, end: u32) -> bool {
+        self.patched.range(start..end).next().is_some()
+    }
+
     /// The block at `address` and how many instructions it stands for.
     #[inline]
     pub fn find(&self, address: u32) -> Option<(NlThunk, u64)> {

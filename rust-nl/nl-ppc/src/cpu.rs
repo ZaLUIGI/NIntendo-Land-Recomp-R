@@ -1,7 +1,7 @@
 //! The state of one processor core.
 
 use crate::host::{self, Executor};
-use crate::{Memory, range_has_patch};
+use crate::{Ram, range_has_patch};
 
 const SUMMARY_OVERFLOW: u32 = 1 << 31;
 const OVERFLOW: u32 = 1 << 30;
@@ -37,31 +37,33 @@ impl Cpu {
         self.instruction_count += 1;
     }
 
-    /// Whether the scheduler's turn has not come yet and the next instruction
-    /// is still the original one.
+    /// Whether `count` instructions fit in before the scheduler's turn comes.
     #[inline]
-    pub fn may_go_on(&self) -> bool {
-        self.instruction_count < self.native_instruction_endpoint
-            && !self
-                .native_executor
-                .is_some_and(|executor| host::nl_ppc_is_patched(executor, self.pc))
+    pub fn has_time(&self, count: u32) -> bool {
+        self.instruction_count + u64::from(count) <= self.native_instruction_endpoint
     }
 
-    /// Whether the block of `count` instructions at `start` may run. `words`
-    /// are addresses with the instructions that must be there: without an
-    /// executor another program loaded the code, and may have changed it.
+    /// Whether all code from `start` up to `end` is what was recompiled.
+    /// Without an executor another program loaded it, and may have changed it.
     #[inline]
-    pub fn may_run(&self, memory: &Memory, start: u32, count: u32, words: &[(u32, u32)]) -> bool {
-        let time = self
-            .native_instruction_endpoint
-            .wrapping_sub(self.instruction_count);
-        let unchanged = || {
-            self.native_executor.is_some()
-                || words
-                    .iter()
-                    .all(|&(address, word)| memory.read32(address, address) == word)
+    pub fn runs_original(&self, start: u32, end: u32) -> bool {
+        self.native_executor
+            .is_some_and(|executor| !host::nl_ppc_has_patch(executor, start, end))
+            && !range_has_patch(start, (end - start) / 4)
+    }
+
+    /// Whether the block of `count` instructions at `start` may run where
+    /// some code was changed. `words` are addresses with the instructions that
+    /// must be there.
+    #[cold]
+    pub fn may_run(&self, memory: &impl Ram, start: u32, count: u32, words: &[(u32, u32)]) -> bool {
+        let unchanged = match self.native_executor {
+            Some(executor) => !host::nl_ppc_has_patch(executor, start, start + 4),
+            None => words
+                .iter()
+                .all(|&(address, word)| memory.read32(address, address) == word),
         };
-        !range_has_patch(start, count) && unchanged() && u64::from(count) <= time
+        unchanged && !range_has_patch(start, count)
     }
 
     #[inline]

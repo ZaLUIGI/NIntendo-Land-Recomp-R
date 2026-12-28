@@ -46,7 +46,7 @@ host_access!(nl_ppc_read64, nl_ppc_write64, u64);
 extern "C-unwind" fn nl_ppc_check(_: &Memory, _: u32, _: u32, _: u32, _: Access) {}
 
 #[unsafe(no_mangle)]
-extern "C-unwind" fn nl_ppc_is_patched(_: &Executor, _: u32) -> bool {
+extern "C-unwind" fn nl_ppc_has_patch(_: &Executor, _: u32, _: u32) -> bool {
     false
 }
 

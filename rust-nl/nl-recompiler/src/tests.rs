@@ -286,8 +286,11 @@ fn moved_branches_checks_and_hooks_reach_the_source() {
     for part in [
         "relocated_target(memory, 0x00001004, 0x48000001, 0x03000000), true);",
         "static HOOK_00001000: Hook = Hook::new(0x00001000, || Hook::find(0x00001000));",
-        "0x00001000 if cpu.may_run(memory, 0x00001000, 2, &[(0x00001000, 0x60000000)]) => {",
+        "let original = cpu.runs_original(0x00001000, 0x00001008);",
+        "0x00001000 if cpu.has_time(2) && (original || ",
+        "cpu.may_run(flat, 0x00001000, 2, &[(0x00001000, 0x60000000)])) => {",
         "if !HOOK_00001000.run(cpu, memory) {",
+        "block_00001000(cpu, flat);",
         "fn dispatch_recompiled_blocks_0012(",
         "fn register_recompiled_blocks_0012(",
         "(0x00001000, 2),",

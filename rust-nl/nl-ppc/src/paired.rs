@@ -4,7 +4,7 @@
 use crate::estimate::inverse_square_root;
 use crate::float::{factor, narrow, widen};
 use crate::load::check_update;
-use crate::{Access, Cpu, Memory, host};
+use crate::{Access, Cpu, Ram, host};
 
 const SIGN: u64 = 1 << 63;
 
@@ -196,7 +196,7 @@ impl Packing {
     }
 
     #[inline]
-    fn read(self, cpu: &Cpu, memory: &Memory, address: u32) -> u64 {
+    fn read(self, cpu: &Cpu, memory: &impl Ram, address: u32) -> u64 {
         let value = match self {
             Self::Single => return widen(memory.read32(address, cpu.pc)),
             Self::U8 => f64::from(memory.read8(address, cpu.pc)),
@@ -208,7 +208,7 @@ impl Packing {
     }
 
     #[inline]
-    fn write(self, cpu: &Cpu, memory: &mut Memory, address: u32, bits: u64) {
+    fn write(self, cpu: &Cpu, memory: &mut impl Ram, address: u32, bits: u64) {
         let value = f64::from_bits(bits) as f32;
         match self {
             Self::Single => memory.write32(address, narrow(bits), cpu.pc),
@@ -224,7 +224,7 @@ impl Packing {
 #[inline]
 pub fn psq_l(
     cpu: &mut Cpu,
-    memory: &mut Memory,
+    memory: &mut impl Ram,
     t: usize,
     a: usize,
     single: bool,
@@ -247,7 +247,7 @@ pub fn psq_l(
 #[inline]
 pub fn psq_st(
     cpu: &mut Cpu,
-    memory: &mut Memory,
+    memory: &mut impl Ram,
     s: usize,
     a: usize,
     single: bool,
@@ -268,7 +268,7 @@ pub fn psq_st(
 #[inline]
 pub fn psq_lu(
     cpu: &mut Cpu,
-    memory: &mut Memory,
+    memory: &mut impl Ram,
     t: usize,
     a: usize,
     single: bool,
@@ -284,7 +284,7 @@ pub fn psq_lu(
 #[inline]
 pub fn psq_stu(
     cpu: &mut Cpu,
-    memory: &mut Memory,
+    memory: &mut impl Ram,
     s: usize,
     a: usize,
     single: bool,

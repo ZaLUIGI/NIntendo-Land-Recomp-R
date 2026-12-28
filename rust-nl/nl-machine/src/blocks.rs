@@ -51,9 +51,9 @@ extern "C-unwind" fn nl_ppc_check(
 }
 
 #[unsafe(no_mangle)]
-extern "C-unwind" fn nl_ppc_is_patched(executor: *const NlExecutor, address: u32) -> bool {
+extern "C-unwind" fn nl_ppc_has_patch(executor: *const NlExecutor, start: u32, end: u32) -> bool {
     // SAFETY: the executor put itself into the processor state.
-    unsafe { (*(*executor).state).is_patched(address) }
+    unsafe { (*(*executor).state).natives.has_patch(start, end) }
 }
 
 #[unsafe(no_mangle)]

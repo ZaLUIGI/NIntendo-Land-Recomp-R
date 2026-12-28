@@ -202,6 +202,8 @@ typedef struct NlPermissions {
 extern "C" {
 #endif // __cplusplus
 
+bool nl_ppc_has_patch(const struct NlExecutor *executor, uint32_t start, uint32_t end);
+
 /**
  * # Safety
  * `executor` must be writable.

@@ -79,6 +79,8 @@ and `NL_PLAYERS`.
 
 - Windows (x64), Visual Studio 2022 C++ Build Tools, LLVM/Clang, CMake 3.20+,
   Ninja, Git, Vulkan SDK, and Rust (stable).
+- A processor with AVX2 to run recompiled code (Intel Haswell, AMD Excavator or
+  later).
 - [vcpkg](https://github.com/microsoft/vcpkg) with `x64-windows` packages
   (`zlib`, `sdl3`, `pkgconf`, and `openssl` if building Cemu host tools).
 - No copyrighted game files, keys, or generated dumps are stored in this repo.

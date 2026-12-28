@@ -1,6 +1,6 @@
 //! Branches, traps and the instructions on condition bits.
 
-use crate::{Access, Cpu, Memory, host};
+use crate::{Access, Cpu, Ram, host};
 
 const IGNORE_CONDITION: u32 = 0x10;
 const CONDITION_WANTED: u32 = 0x08;
@@ -67,7 +67,7 @@ pub fn bcctr(cpu: &mut Cpu, options: u32, bit: usize, link: bool) {
 /// The target of the branch at `address`, which a loader may have changed from
 /// the `original` instruction. `fallback` is the target of the original.
 #[inline]
-pub fn relocated_target(memory: &Memory, address: u32, original: u32, fallback: u32) -> u32 {
+pub fn relocated_target(memory: &impl Ram, address: u32, original: u32, fallback: u32) -> u32 {
     let current = memory.read32(address, address);
     let (mask, sign) = match original >> 26 {
         16 => (0xFFFC, 0x8000),

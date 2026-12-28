@@ -10,7 +10,7 @@ use nl_ppc::Cpu;
 const CODE: u32 = 0x1000;
 const DATA: u32 = 0x10000;
 const DATA_SIZE: u32 = 0x1000;
-const UNMAPPED: u32 = 0x3000_0000;
+const UNALIGNED: u32 = DATA + 2;
 const BASE_REG: usize = 4;
 const HISTORY: usize = 32;
 
@@ -436,10 +436,10 @@ fn fixture_words() -> Vec<u32> {
         .collect()
 }
 
-fn check_matches_interpreter(words: &[u32], flat: bool) {
+fn check_matches_interpreter(words: &[u32], paged: bool) {
     let mut rng = Rng(1);
-    let mut interpreted = Ram::new(words, flat);
-    let mut recompiled = Ram::new(words, flat);
+    let mut interpreted = Ram::new(words, !paged);
+    let mut recompiled = Ram::new(words, true);
     let mut exec = Exec::new();
     let mut data = vec![0u8; DATA_SIZE as usize];
     for round in 0..40 {
@@ -456,9 +456,6 @@ fn check_matches_interpreter(words: &[u32], flat: bool) {
                 expected.cpu.reservation_address =
                     expected.cpu.gpr[BASE_REG].wrapping_add(expected.cpu.gpr[BASE_REG + 1]);
                 expected.cpu.reservation_value = interpreted.read32(expected.cpu.reservation_address);
-            }
-            if !flat && round % 8 == 7 {
-                expected.cpu.gpr[BASE_REG] = UNMAPPED;
             }
             let mut actual = clone_context(&expected);
             actual.cpu.native_instruction_endpoint = actual.cpu.instruction_count + 1;
@@ -483,7 +480,7 @@ fn check_matches_interpreter(words: &[u32], flat: bool) {
             .err()
             .map(|payload| *payload.downcast::<FaultInfo>().expect("FaultInfo payload"));
 
-            let name = format!("{pc:08X} ({word:08X}) flat={flat}:");
+            let name = format!("{pc:08X} ({word:08X}) paged={paged}:");
             assert_eq!(expected_fault, actual_fault, "{name} fault");
             check_same_cpu(&expected.cpu, &actual.cpu, &name);
         }
@@ -492,7 +489,7 @@ fn check_matches_interpreter(words: &[u32], flat: bool) {
 }
 
 fn check_waits_for_turn(words: &[u32]) {
-    let mut ram = Ram::new(words, false);
+    let mut ram = Ram::new(words, true);
     let mut ctx = new_context();
     ctx.cpu.pc = CODE;
     unsafe { dispatch_recompiled_blocks_0000(&mut ctx, &mut ram.0) };
@@ -503,12 +500,12 @@ fn check_waits_for_turn(words: &[u32]) {
 }
 
 fn check_executor_reports_fault(words: &[u32]) {
-    const LOAD_WORD: u32 = 0x8384_0010;
-    let load_idx = words.iter().position(|&w| w == LOAD_WORD).expect("load word");
-    let mut ram = Ram::new(words, false);
+    const LOAD_RESERVED: u32 = 0x7C64_2828;
+    let load_idx = words.iter().position(|&w| w == LOAD_RESERVED).expect("load word");
+    let mut ram = Ram::new(words, true);
     let mut ctx = new_context();
     ctx.cpu.pc = CODE + (load_idx as u32) * 4;
-    ctx.cpu.gpr[BASE_REG] = UNMAPPED;
+    ctx.cpu.gpr[BASE_REG] = UNALIGNED;
     let mut exec = Exec::new();
     unsafe { register_recompiled_blocks_0000(&mut exec.0) };
     let mut fault = NlFault::default();
@@ -525,7 +522,7 @@ fn check_executor_reports_fault(words: &[u32]) {
     };
     assert_eq!(end, 5); // NL_SLICE_END_THREW
     let recorded = LAST_FAULT.with(|slot| slot.borrow_mut().take()).expect("recorded fault");
-    assert_eq!(recorded.address, UNMAPPED + 0x10);
+    assert_eq!(recorded.address, UNALIGNED);
     assert_eq!(recorded.width, 4);
     assert_eq!(recorded.access, 0);
     assert_eq!(ctx.cpu.instruction_count, 1);

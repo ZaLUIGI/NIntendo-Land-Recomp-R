@@ -139,8 +139,25 @@ fn run_in_windows(title: &mut Title, options: &Options) -> Result<(ExecutionStop
     Ok((stop, closed))
 }
 
+/// Recompiled code uses the instructions of the `x86-64-v3` level.
+fn check_processor() -> Result<(), Failure> {
+    #[cfg(target_arch = "x86_64")]
+    if !(is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("bmi2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("lzcnt")
+        && is_x86_feature_detected!("movbe"))
+    {
+        return Err(Failure::Error(
+            "this program needs a processor with AVX2".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn run_title(profile: &Profile, shards: &[RegisterShard]) -> Result<i32, Failure> {
     let options = parse_options(std::env::args_os().skip(1)).map_err(Failure::Error)?;
+    check_processor()?;
     let mut title = load(profile, &options, shards)?;
     let mut output = io::stdout().lock();
     let (stop, closed) = if options.window {

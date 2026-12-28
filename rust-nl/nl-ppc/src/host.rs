@@ -1,5 +1,4 @@
-//! What the runtime provides to recompiled code. `rust_blocks.cpp` defines
-//! these functions.
+//! What the runtime provides to recompiled code.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::LazyLock;
@@ -26,7 +25,7 @@ unsafe extern "C-unwind" {
     pub safe fn nl_ppc_write64(memory: &mut Memory, address: u32, value: u64, pc: u32);
     pub safe fn nl_ppc_check(memory: &Memory, address: u32, size: u32, pc: u32, access: Access);
 
-    pub safe fn nl_ppc_is_patched(executor: &Executor, address: u32) -> bool;
+    pub safe fn nl_ppc_has_patch(executor: &Executor, start: u32, end: u32) -> bool;
     pub safe fn nl_ppc_register(executor: &mut Executor, address: u32, count: u64, thunk: Thunk);
     /// Comes with the recompiled title, whose profile names the hooks.
     safe fn nl_recompiled_hook(address: u32) -> Option<Thunk>;

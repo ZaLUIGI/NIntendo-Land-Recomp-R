@@ -125,12 +125,12 @@ unsafe extern "C-unwind" fn call_blocks(
         let context = cpu.cast::<Context>();
         let dispatch = nl_executor_dispatch(executor);
         let ran = guarded(|| {
+            cpu.byte_add(EXECUTOR_OFFSET)
+                .cast::<*const NlExecutor>()
+                .write(executor);
             loop {
                 let entry = (*context).cpu.pc;
                 *last_entry = entry;
-                cpu.byte_add(EXECUTOR_OFFSET)
-                    .cast::<*const NlExecutor>()
-                    .write(executor);
                 thunk(cpu, memory);
                 match next_block(executor, dispatch, context, endpoint, entry) {
                     Some(next) => thunk = next,

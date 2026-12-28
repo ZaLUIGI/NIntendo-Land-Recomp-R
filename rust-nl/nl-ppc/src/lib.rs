@@ -23,7 +23,7 @@ pub use float::*;
 pub use host::{Executor, Hook, Thunk};
 pub use integer::*;
 pub use load::*;
-pub use memory::{Access, Memory};
+pub use memory::{Access, FlatMemory, Memory, Ram};
 pub use paired::*;
 pub use patches::{nl_ppc_set_patches, range_has_patch};
 pub use store::*;
