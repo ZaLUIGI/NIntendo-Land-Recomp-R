@@ -116,7 +116,7 @@ fn a_fitting_profile_gives_the_project_and_its_summary() {
     assert_eq!(text(&output.stderr), "");
     assert_eq!(output.status.code(), Some(0));
     let expected = format!(
-        "Title: fixture title\nRPX: {}\nTargets: wwhd-native, wwhd-module\n\
+        "Title: fixture title\nRPX: {}\nTargets: wwhd-native\n\
          Blocks: 6\nInstructions: 6\nShards: 1\n",
         sha256(&build_rpx())
     );

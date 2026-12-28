@@ -128,18 +128,3 @@ pub const HELPER_SHADERS: HelperShaders<'static> = HelperShaders {
     block_fragment: BLOCK_FRAGMENT.as_bytes(),
     empty_fragment: EMPTY_FRAGMENT.as_bytes(),
 };
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_runtime_has_the_same_shaders() {
-        let header =
-            include_str!("../../../nWiiURuntime/src/gx2_helper_shaders.h").replace("\r\n", "\n");
-        for source in [SWIZZLE_VERTEX, SWIZZLE_FRAGMENT, BLOCK_FRAGMENT] {
-            assert!(header.contains(&format!("R\"({source})\"")));
-        }
-        assert!(header.contains(&format!("\"{}\"", EMPTY_FRAGMENT.escape_default())));
-    }
-}

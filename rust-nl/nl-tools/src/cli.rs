@@ -188,7 +188,7 @@ fn recompile(
     };
     let prefix = config.target_prefix();
     let rest = format!(
-        "\nRPX: {}\nTargets: {prefix}-native, {prefix}-module\n\
+        "\nRPX: {}\nTargets: {prefix}-native\n\
          Blocks: {}\nInstructions: {}\nShards: {}\n",
         image.sha256, summary.block_count, summary.instruction_count, summary.shard_count
     );

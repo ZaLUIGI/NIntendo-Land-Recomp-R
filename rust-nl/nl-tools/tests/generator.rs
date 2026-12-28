@@ -90,14 +90,7 @@ fn assert_has(text: &str, expected: &str) {
     assert!(text.contains(expected), "missing: {expected}");
 }
 
-const FILES: [&str; 6] = [
-    "block_0000.rs",
-    "registry.cpp",
-    "main.rs",
-    "registry.rs",
-    "module.cpp",
-    "program.cmake",
-];
+const FILES: [&str; 4] = ["block_0000.rs", "main.rs", "registry.rs", "program.cmake"];
 
 fn relocated_project(directory: &Path) -> ProjectSummary {
     let mut image = image_of(&[
@@ -155,18 +148,10 @@ fn blocks_carry_the_relocated_words_and_check_them() {
 }
 
 #[test]
-fn the_project_has_a_program_a_module_and_cmake_targets() {
+fn the_project_has_a_program_and_cmake_targets() {
     let root = TempDir::new();
     let directory = root.path().join("project");
     relocated_project(&directory);
-    let registry = read(&directory.join("registry.cpp"));
-    for expected in [
-        "register_recompiled_blocks_0000(executor);",
-        "void register_recompiled_blocks(",
-        "find_recompiled_block",
-    ] {
-        assert_has(&registry, expected);
-    }
     let program = read(&directory.join("main.rs"));
     for expected in [
         "mod registry;",
@@ -184,34 +169,13 @@ fn the_project_has_a_program_a_module_and_cmake_targets() {
     ] {
         assert_has(&shards, expected);
     }
-    let module = read(&directory.join("module.cpp"));
-    for expected in [
-        "0x0005000010143600ULL,\n    0u,\n    0u,\n",
-        "} catch (const std::exception&) {\n        from_runtime(runtime_cpu, *cpu);\n        \
-         return NWIIU_STATIC_RESULT_FAULT;\n",
-        "std::copy(source.gpr.begin(), source.gpr.end(), result.gpr);",
-        "result.pc = source.pc;\n    result.fpscr = source.fpscr;\n    \
-         result.reservation_address = source.reservation_address;\n    \
-         result.reservation_value = source.reservation_value;\n    \
-         result.reservation_valid = source.reservation_valid;\n    \
-         result.instruction_count = source.instruction_count;",
-    ] {
-        assert_has(&module, expected);
-    }
-    // The fault handler reads the processor state made before the try block.
-    let state = module.find("    auto runtime_cpu = to_runtime(*cpu, instruction_limit);");
-    assert!(state.unwrap() < module.find("    try {").unwrap());
     let cmake = read(&directory.join("program.cmake"));
     for expected in [
         "nwiiu_add_title_program(wwhd-native wwhd-code\n",
         "nwiiu_add_recompiled_code(wwhd-code\n",
         "${CMAKE_CURRENT_LIST_DIR}/block_0000.rs",
-        "${CMAKE_CURRENT_LIST_DIR}/registry.cpp",
         "${CMAKE_CURRENT_LIST_DIR}/main.rs",
         "${CMAKE_CURRENT_LIST_DIR}/registry.rs",
-        "add_library(wwhd-module SHARED",
-        "OUTPUT_NAME wwhd-module",
-        "${CMAKE_CURRENT_LIST_DIR}/module.cpp",
     ] {
         assert_has(&cmake, expected);
     }
@@ -241,13 +205,8 @@ fn a_profile_names_the_targets_and_gates_the_program() {
 
     let cmake = read(&directory.join("program.cmake"));
     assert_has(&cmake, "nwiiu_add_title_program(splatoon-2-native");
-    assert_has(&cmake, "add_library(splatoon-2-module SHARED");
-    assert_has(&cmake, "add_library(splatoon-2-recompiled OBJECT");
+    assert_has(&cmake, "nwiiu_add_recompiled_code(splatoon-2-code");
     assert!(!cmake.contains("wwhd"));
-    assert_has(
-        &read(&directory.join("module.cpp")),
-        "0x00050000101C0000ULL",
-    );
 
     let program = read(&directory.join("main.rs"));
     assert_has(&program, "product_code: b\"WUP-P-AAAA\",");
@@ -256,17 +215,9 @@ fn a_profile_names_the_targets_and_gates_the_program() {
     assert_has(&program, "(0x02000000, b\"Yaz0Decode\"),");
     assert_has(&program, "(0x02000010, 0x02000020),");
 
-    assert_has(
-        &read(&directory.join("registry.cpp")),
-        "{0x02000000, \"Yaz0Decode\"},",
-    );
     let shard = read(&directory.join("block_0000.rs"));
     assert_has(&shard, "Hook::new(0x02000000, || Hook::find(0x02000000));");
     assert_has(&shard, "if !HOOK_02000000.run(cpu, memory) {");
-    assert_has(
-        &read(&directory.join("module.cpp")),
-        "return recompiled_hooks_resolved() ? &kModule : nullptr;",
-    );
 }
 
 fn hooked(address: u32, name: &str) -> GameConfig {

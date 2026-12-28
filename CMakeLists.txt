@@ -14,16 +14,6 @@ enable_testing()
 add_subdirectory(nWiiURuntime)
 add_subdirectory(nWiiURecomp)
 
-# Studio clones raylib, ImGui and four more projects at configure time, so a
-# build of the CLIs would otherwise need the network — and recompile_cli_test,
-# which configures this tree from scratch, would pay for it on every run.
-# It is also the only component that does not build today: its sources came
-# from NWiiRecomp and still include that project's headers.
-option(NWIIU_BUILD_STUDIO "Build the nWiiUStudio GUI (needs network at configure time)" OFF)
-if(NWIIU_BUILD_STUDIO)
-    add_subdirectory(nWiiUStudio)
-endif()
-
 if(DEFINED NWIIU_GENERATED_PROGRAM
    AND NOT NWIIU_GENERATED_PROGRAM STREQUAL "")
     if(NOT IS_ABSOLUTE "${NWIIU_GENERATED_PROGRAM}")

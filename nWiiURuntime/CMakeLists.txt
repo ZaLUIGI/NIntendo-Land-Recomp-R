@@ -49,25 +49,15 @@ endfunction()
 
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
-    # The renderer test compares the Rust declarations with SDL's headers.
     find_package(SDL3 3.2 REQUIRED CONFIG)
-    add_executable(gx2_render_test tests/gx2_render_test.cpp)
-    add_dependencies(gx2_render_test nl_core_build)
-    target_link_libraries(gx2_render_test PRIVATE "${nl_core_library}"
-        PkgConfig::SHADERC SDL3::SDL3)
-    if(WIN32)
-        target_link_libraries(gx2_render_test PRIVATE
-            kernel32 ntdll userenv ws2_32 dbghelp synchronization)
-    else()
-        target_link_libraries(gx2_render_test PRIVATE ${CMAKE_DL_LIBS} pthread m)
-    endif()
-    target_include_directories(gx2_render_test PRIVATE ../nWiiUAnalyzer/tests tests
-        "${nl_workspace}/nl-draw/include"
-        "${nl_workspace}/nl-render/include"
-        "${nl_workspace}/nl-shader/include"
-        "${nl_workspace}/nl-surface/include")
-    add_test(NAME gx2_render_test COMMAND gx2_render_test)
-    set_tests_properties(gx2_render_test PROPERTIES SKIP_RETURN_CODE 77)
+    add_test(NAME gx2_render_test
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}"
+            "LIB=$<TARGET_LINKER_FILE_DIR:SDL3::SDL3>"
+            "PATH=$<TARGET_FILE_DIR:SDL3::SDL3>\;$ENV{PATH}"
+            "${CARGO}" test --release --package nl-draw --test render_smoke
+        WORKING_DIRECTORY "${nl_workspace}")
+    set_tests_properties(gx2_render_test PROPERTIES RUN_SERIAL TRUE)
 endif()
 
 # What a recompiled program is made with: Rust from its main function on.
