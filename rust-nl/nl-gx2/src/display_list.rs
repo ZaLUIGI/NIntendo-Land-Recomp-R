@@ -11,6 +11,11 @@ use nl_guest::{Fault, Memory, NlAccess};
 
 const REPLAY_SCRATCH_BASE: u32 = 0x5000_0000;
 const REPLAY_SCRATCH_SIZE: u32 = 0x1000_0000;
+/// The graphics state points into the arena after a call, so lists in use
+/// leave one half for the other well before it is written again.
+const REPLAY_HALF: u32 = REPLAY_SCRATCH_SIZE / 2;
+const REPLAY_MOVING_ROOM: u32 = REPLAY_HALF / 4;
+/// Room at the start of a half for a command's stack arguments.
 const REPLAY_START_CURSOR: u32 = 0x1000;
 const COMMAND_TOKEN_SIZE: u32 = 4;
 const STACK_ARGUMENT_OFFSET: u32 = 8;
@@ -120,6 +125,8 @@ pub struct DisplayLists {
     built_at: HashMap<u32, u32>,
     copied_by_contents: HashMap<u64, Vec<u32>>,
     next_id: u32,
+    /// The start of the half that is being filled, and the end of what is.
+    replay_half: u32,
     replay_cursor: u32,
     recording: [Vec<RecordedCommand>; 3],
     recording_stack: [Vec<Vec<RecordedCommand>>; 3],
@@ -138,7 +145,8 @@ impl DisplayLists {
             built_at: HashMap::new(),
             copied_by_contents: HashMap::new(),
             next_id: FIRST_LIST_ID,
-            replay_cursor: REPLAY_START_CURSOR,
+            replay_half: REPLAY_SCRATCH_BASE,
+            replay_cursor: REPLAY_SCRATCH_BASE + REPLAY_START_CURSOR,
             recording: std::array::from_fn(|_| Vec::new()),
             recording_stack: std::array::from_fn(|_| Vec::new()),
         }
@@ -301,7 +309,7 @@ impl DisplayLists {
     }
 
     fn reserve_replay_data(&mut self, id: u32, memory: &mut dyn Memory) -> Result<(), Fault> {
-        let list = self.lists.get_mut(&id).expect("list id is valid");
+        let list = self.lists.get(&id).expect("list id is valid");
         let mut required = 0u64;
         for command in list.commands.iter() {
             if !command.data.is_empty() {
@@ -309,23 +317,46 @@ impl DisplayLists {
                 required += command.data.len() as u64;
             }
         }
-        if required <= u64::from(list.replay_capacity) {
+        let end = self.replay_half + REPLAY_HALF;
+        let moves = end - self.replay_cursor < REPLAY_MOVING_ROOM
+            && !(self.replay_half..end).contains(&list.replay_address);
+        if required == 0 || (required <= u64::from(list.replay_capacity) && !moves) {
             return Ok(());
         }
-        self.replay_cursor = (self.replay_cursor + 15) & !15;
-        if required > u64::from(REPLAY_SCRATCH_SIZE.saturating_sub(self.replay_cursor)) {
+        if required > u64::from(REPLAY_HALF - REPLAY_START_CURSOR) {
             return Err(refuse(
                 memory,
-                "GX2 display list replay arena exhausted",
-                REPLAY_SCRATCH_BASE.wrapping_add(self.replay_cursor),
+                "GX2 display list data is too large",
+                list.address,
                 NlAccess::Write,
             ));
         }
-        list.replay_address = REPLAY_SCRATCH_BASE.wrapping_add(self.replay_cursor);
+        let mut start = (self.replay_cursor + 15) & !15;
+        if u64::from(start) + required > u64::from(end) {
+            self.start_other_half();
+            start = self.replay_cursor;
+        }
+        self.replay_cursor = start + required as u32;
+        let list = self.lists.get_mut(&id).expect("list id is valid");
+        list.replay_address = start;
         list.replay_capacity = required as u32;
         list.data_written = false;
-        self.replay_cursor += list.replay_capacity;
         Ok(())
+    }
+
+    fn start_other_half(&mut self) {
+        self.replay_half = if self.replay_half == REPLAY_SCRATCH_BASE {
+            REPLAY_SCRATCH_BASE + REPLAY_HALF
+        } else {
+            REPLAY_SCRATCH_BASE
+        };
+        self.replay_cursor = self.replay_half + REPLAY_START_CURSOR;
+        let half = self.replay_half..self.replay_half + REPLAY_HALF;
+        for list in self.lists.values_mut() {
+            if half.contains(&list.replay_address) {
+                list.replay_capacity = 0;
+            }
+        }
     }
 
     /// Looks up the list copied to `address` and books room for its data.
@@ -472,6 +503,23 @@ mod tests {
         assert_ne!(a, b);
         let c = store.store(BASE, 4, Rc::new([sample_command(8, &[4])]));
         assert_eq!(a, c, "identical copied contents reuse existing id");
+    }
+
+    #[test]
+    fn new_lists_never_run_out_of_room_or_overwrite_one_in_use() {
+        let mut ram = Ram(Vec::new());
+        let mut store = DisplayLists::new();
+        let in_use = store.store(BASE, 4, Rc::new([sample_command(1, &[1; 64])]));
+        let large: Rc<[_]> = Rc::new([sample_command(2, &vec![2; 0x40_0000])]);
+        for index in 1..200 {
+            store.reserve_replay_data(in_use, &mut ram).unwrap();
+            let kept = store.lists[&in_use].replay_address;
+            let id = store.store(BASE + 4 * index, 4, Rc::clone(&large));
+            store.reserve_replay_data(id, &mut ram).unwrap();
+            let new = &store.lists[&id];
+            let taken = new.replay_address..new.replay_address + new.replay_capacity;
+            assert!(!taken.contains(&kept), "{kept:#x} in {taken:#x?}");
+        }
     }
 
     #[test]
