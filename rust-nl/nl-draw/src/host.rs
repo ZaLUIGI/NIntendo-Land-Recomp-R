@@ -11,7 +11,6 @@ use nl_input::HostInput;
 use crate::capture::{Capture, Captured};
 use crate::display::Display;
 use crate::events::{Action, action};
-use crate::pace::Pace;
 use crate::sound::SoundClock;
 use crate::worker::Worker;
 
@@ -31,7 +30,6 @@ pub struct Host {
     pub input: Arc<Mutex<HostInput>>,
     /// Frames the game has finished.
     pub frames: Cell<u64>,
-    pace: RefCell<Pace>,
     clock: RefCell<SoundClock>,
     sound: Option<Box<dyn SoundSource>>,
     windows: Arc<Windows>,
@@ -54,7 +52,6 @@ impl Host {
             worker,
             input,
             frames: Cell::new(0),
-            pace: RefCell::default(),
             clock: RefCell::new(SoundClock::start()),
             sound,
             windows: Arc::default(),
@@ -115,8 +112,6 @@ impl Host {
         if let Err(reason) = self.play_sound() {
             self.worker.run(move |display, _| display.skip(&reason));
         }
-        let refreshes = gx2.borrow().state.swap_interval;
-        self.pace.borrow_mut().wait(refreshes);
     }
 
     /// `targets` are the addresses of the descriptions `work` reads.

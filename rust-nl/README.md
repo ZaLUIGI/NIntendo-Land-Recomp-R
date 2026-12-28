@@ -119,11 +119,10 @@ is found by there.
 `nl-draw` is the display behind the game's GX2 calls. `nl-gx2` tells it of
 each event, and it copies the graphics state and hands the draw to a thread of
 its own, so the game goes on while its picture is drawn. `GX2DrawDone` waits for
-that thread, and a swap waits for the console's 60 Hz screen. It finds the shaders
-the game points at in the pack, reads the indices, vertices, textures and
-uniform blocks from the game's memory, makes lists out of strips, fans and
-quads, works out blending, depth and targets from the GX2 state, and gives the
-work to `nl-render`. It also handles clears, copies and scan-out, paces the
+that thread. It finds the shaders the game points at in the pack, reads the
+indices, vertices, textures and uniform blocks from the game's memory, makes
+lists out of strips, fans and quads, works out blending, depth and targets from
+the GX2 state, and gives the work to `nl-render`. It also handles clears, copies and scan-out, paces the
 sound and counts what had to be left out.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks

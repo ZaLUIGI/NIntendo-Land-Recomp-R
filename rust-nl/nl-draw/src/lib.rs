@@ -12,7 +12,6 @@ mod guest;
 mod guest_shader;
 mod helper_shaders;
 mod host;
-mod pace;
 mod primitives;
 mod shaders;
 mod sound;
