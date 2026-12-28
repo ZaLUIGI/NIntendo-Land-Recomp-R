@@ -368,6 +368,9 @@ impl Machine {
     pub fn start_turn(&mut self, now: &mut u64) -> Option<Turn> {
         loop {
             self.wake_elapsed(*now);
+            self.round.interrupting = self
+                .active
+                .map_or(0, |(index, _)| self.threads[index].address);
             let before = self.round.clone();
             let next = self.round.next(&self.threads, 0);
             let (index, callback) = match self.startable_callback(next.is_some()) {

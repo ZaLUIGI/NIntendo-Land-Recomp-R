@@ -13,6 +13,9 @@ pub struct Round {
     pub core: usize,
     /// A thread just woken for another core, or 0. It goes ahead of the round.
     pub woken: u32,
+    /// The thread that runs a callback, or 0. Callbacks interrupt the console's
+    /// threads, so it goes ahead of its core's others.
+    pub interrupting: u32,
     /// The thread each core ran in this round.
     turns: [u32; CORES],
     done: [bool; CORES],
@@ -84,7 +87,10 @@ impl Round {
                     && owner.is_none_or(|owner| owner == thread.address)
                     && !ran_elsewhere(thread.address)
             })
-            .min_by_key(|(_, thread)| (thread.priority, thread.ready_order))
+            .min_by_key(|(_, thread)| {
+                let waits_for_callback = thread.address != self.interrupting;
+                (waits_for_callback, thread.priority, thread.ready_order)
+            })
             .map(|(index, _)| index)
     }
 }

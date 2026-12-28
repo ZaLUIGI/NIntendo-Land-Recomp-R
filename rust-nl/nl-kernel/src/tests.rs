@@ -382,3 +382,19 @@ fn an_alarm_that_falls_behind_calls_its_handler_once() {
     machine.end_turn(true);
     assert_eq!(machine.start_turn(&mut now), turn(1));
 }
+
+#[test]
+fn a_thread_that_runs_a_callback_goes_ahead_of_its_core() {
+    let (mut machine, mut now) = (machine(2), 0);
+    machine.start_turn(&mut now);
+    machine.queue_callback(HANDLER, 7, false);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(2, 7, 0, false));
+    machine.add(3, 4, NL_MAIN_THREAD_AFFINITY);
+    machine.resume(3);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn(2));
+    machine.end_callback();
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn(3));
+}
