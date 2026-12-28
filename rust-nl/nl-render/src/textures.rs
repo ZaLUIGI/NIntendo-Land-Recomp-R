@@ -180,6 +180,23 @@ impl Renderer {
         texture
     }
 
+    /// Remembers a texture that failed to decode before upload, without
+    /// attempting to create a GPU texture from empty levels.
+    pub fn cache_failed_texture(&mut self, key: &NlTextureKey) {
+        let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
+        let cached = Cached {
+            texture: 0,
+            hash,
+            image_size,
+            mip_size,
+            checked: self.frame,
+            dirty: false,
+        };
+        if let Some(old) = self.cache.entries.insert(*key, cached) {
+            self.release_texture(old.texture);
+        }
+    }
+
     unsafe fn make_texture(
         &mut self,
         key: &NlTextureKey,

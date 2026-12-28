@@ -262,6 +262,8 @@ pub struct AudioSettings {
     pub master_volume: u32,
     pub music_volume: u32,
     pub effects_volume: u32,
+    /// Preferred playback device name, or empty for the system default.
+    pub output_device: String,
 }
 
 impl Default for AudioSettings {
@@ -270,6 +272,7 @@ impl Default for AudioSettings {
             master_volume: 100,
             music_volume: 80,
             effects_volume: 100,
+            output_device: String::new(),
         }
     }
 }
@@ -444,6 +447,9 @@ impl Settings {
                         settings.audio.effects_volume = v;
                     }
                 }
+                ("audio", "output_device") => {
+                    settings.audio.output_device = value.to_owned();
+                }
                 ("controls", "vibration") => {
                     if let Some(v) = parse_bool(value) {
                         settings.controls.vibration = v;
@@ -549,6 +555,11 @@ impl Settings {
         let _ = writeln!(out, "master_volume = {}", self.audio.master_volume);
         let _ = writeln!(out, "music_volume = {}", self.audio.music_volume);
         let _ = writeln!(out, "effects_volume = {}", self.audio.effects_volume);
+        let _ = writeln!(
+            out,
+            "output_device = \"{}\"",
+            self.audio.output_device.replace(['\\', '"'], "")
+        );
 
         let _ = writeln!(out, "\n[controls]");
         let _ = writeln!(out, "vibration = {}", self.controls.vibration);
@@ -702,5 +713,13 @@ pointer_speed = 1
         assert_eq!(GamepadLayout::Window.next(), GamepadLayout::Corner);
         assert_eq!(GamepadLayout::Corner.next(), GamepadLayout::Swap);
         assert_eq!(GamepadLayout::Swap.next(), GamepadLayout::Window);
+    }
+
+    #[test]
+    fn audio_output_device_round_trips() {
+        let mut settings = Settings::default();
+        settings.audio.output_device = "Headphones".to_owned();
+        let parsed = Settings::parse(&settings.format());
+        assert_eq!(parsed.audio.output_device, "Headphones");
     }
 }

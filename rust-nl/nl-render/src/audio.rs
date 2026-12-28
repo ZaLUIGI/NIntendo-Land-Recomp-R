@@ -81,6 +81,12 @@ impl Audio {
     }
 
     pub fn open() -> Self {
+        Self::open_device("")
+    }
+
+    /// Opens the matching playback device name (case-insensitive exact or
+    /// substring), falling back to the system default when empty or missing.
+    pub fn open_device(preferred: &str) -> Self {
         let mut audio = Self::silent();
         let spec = sdl::AudioSpec {
             format: sdl::AUDIO_S16,
@@ -91,12 +97,8 @@ impl Audio {
             if !sdl::SDL_InitSubSystem(sdl::INIT_AUDIO) {
                 return audio;
             }
-            let stream = sdl::SDL_OpenAudioDeviceStream(
-                sdl::DEFAULT_PLAYBACK,
-                &spec,
-                null_mut(),
-                null_mut(),
-            );
+            let device = find_playback_device(preferred).unwrap_or(sdl::DEFAULT_PLAYBACK);
+            let stream = sdl::SDL_OpenAudioDeviceStream(device, &spec, null_mut(), null_mut());
             if !stream.is_null() && sdl::SDL_ResumeAudioStreamDevice(stream) {
                 audio.stream = stream;
             } else if !stream.is_null() {
@@ -133,6 +135,51 @@ impl Audio {
             self.stream = null_mut();
         }
     }
+}
+
+/// Picks a matching playback device id from SDL's enumerated device names.
+pub fn match_device_name(devices: &[(u32, String)], preferred: &str) -> Option<u32> {
+    let needle = preferred.trim().to_ascii_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some(&(id, _)) = devices
+        .iter()
+        .find(|(_, name)| name.to_ascii_lowercase() == needle)
+    {
+        return Some(id);
+    }
+    devices
+        .iter()
+        .find(|(_, name)| name.to_ascii_lowercase().contains(&needle))
+        .map(|&(id, _)| id)
+}
+
+unsafe fn find_playback_device(preferred: &str) -> Option<u32> {
+    if preferred.trim().is_empty() {
+        return None;
+    }
+    let mut count = 0i32;
+    let ids = unsafe { sdl::SDL_GetAudioPlaybackDevices(&mut count) };
+    if ids.is_null() || count <= 0 {
+        if !ids.is_null() {
+            unsafe { sdl::SDL_free(ids.cast()) };
+        }
+        return None;
+    }
+    let mut devices = Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        let id = unsafe { *ids.add(i) };
+        let name = unsafe { sdl::SDL_GetAudioDeviceName(id) };
+        if !name.is_null() {
+            let text = unsafe { std::ffi::CStr::from_ptr(name) }
+                .to_string_lossy()
+                .into_owned();
+            devices.push((id, text));
+        }
+    }
+    unsafe { sdl::SDL_free(ids.cast()) };
+    match_device_name(&devices, preferred)
 }
 
 #[cfg(test)]
@@ -176,5 +223,21 @@ mod tests {
 
         apply_volume(&mut samples, 0);
         assert_eq!(samples, [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn matches_output_device_names_cleanly() {
+        let devices = vec![
+            (1, "Speakers (Realtek)".to_owned()),
+            (2, "Headphones (USB Audio)".to_owned()),
+            (3, "Headphones (USB Audio) Pro".to_owned()),
+        ];
+        assert_eq!(match_device_name(&devices, ""), None);
+        assert_eq!(
+            match_device_name(&devices, "headphones (usb audio)"),
+            Some(2)
+        );
+        assert_eq!(match_device_name(&devices, "realtek"), Some(1));
+        assert_eq!(match_device_name(&devices, "hdmi"), None);
     }
 }

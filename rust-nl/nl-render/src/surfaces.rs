@@ -16,21 +16,26 @@ impl Renderer {
         image: &[u8],
         mips: &[u8],
     ) -> (TextureId, Result<(), String>) {
-        let texture = decode(surface, image, mips);
-        let levels = texture.as_ref().map_or(Vec::new(), |t| levels_read(t, key));
+        let texture = match decode(surface, image, mips) {
+            Ok(texture) => texture,
+            Err(why) => {
+                self.cache_failed_texture(key);
+                return (0, Err(why));
+            }
+        };
+        let levels = levels_read(&texture, key);
         let data = NlTextureData {
-            format: texture.as_ref().map_or(0, |t| t.format as u32),
+            format: texture.format as u32,
             levels: levels.as_ptr(),
             level_count: levels.len() as u32,
-            layers: match &texture {
-                Ok(texture) if !levels.is_empty() => {
-                    layers_read(key, &texture.levels[key.first_mip as usize])
-                }
-                _ => 1,
+            layers: if !levels.is_empty() {
+                layers_read(key, &texture.levels[key.first_mip as usize])
+            } else {
+                1
             },
         };
         let handle = unsafe { self.upload_texture(key, &data) };
-        (handle, texture.map(drop))
+        (handle, Ok(()))
     }
 }
 

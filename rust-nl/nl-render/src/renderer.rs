@@ -147,7 +147,7 @@ impl Renderer {
     /// A PC without a gamepad or a sound device still plays.
     fn open_controls_and_sound(&mut self) {
         unsafe { sdl::SDL_InitSubSystem(sdl::INIT_GAMEPAD) };
-        self.audio = Audio::open();
+        self.audio = Audio::open_device(&self.settings.audio.output_device);
         self.audio.set_volume(self.settings.audio.master_volume);
     }
 
