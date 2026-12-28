@@ -35,3 +35,7 @@ controllers = "gamepad-and-remotes"
 "02AD144C" = "02AD19E4"
 # The calls that send and receive its messages.
 "02B4C5EC" = "02B4C690"
+# Voice pool update checks a voice handle before updating it, while voice
+# teardown frees and clears that handle without locking the pool mutex.
+"02AF6854" = "02AF6870"
+"02AF4EB8" = "02AF4ED0"
