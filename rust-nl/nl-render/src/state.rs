@@ -47,8 +47,12 @@ pub enum Blocks {
     Bc3,
 }
 
-/// The blocks of a GX2 texture format and what they unpack to.
-pub fn drawn_blocks(format: u32) -> Option<(Blocks, i32)> {
+/// The blocks of a GX2 texture format and what they unpack to, when the
+/// buffer at its address holds them as texels.
+pub fn drawn_blocks(format: u32, buffer_format: i32) -> Option<(Blocks, i32)> {
+    if buffer_format != sdl::FORMAT_RGBA32F {
+        return None;
+    }
     match format {
         0x031 => Some((Blocks::Bc1, sdl::FORMAT_RGBA8)),
         0x431 => Some((Blocks::Bc1, sdl::FORMAT_RGBA8_SRGB)),

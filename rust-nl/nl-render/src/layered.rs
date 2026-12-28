@@ -6,7 +6,7 @@ use crate::api::{NlTextureKey, NlTextureLevel};
 use crate::gpu::{TextureShape, View};
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl;
-use crate::state::{color_format, swizzled_format};
+use crate::state::{color_format, drawn_blocks, swizzled_format};
 use crate::targets::Target;
 use crate::textures::view_of;
 
@@ -66,6 +66,8 @@ impl Renderer {
     pub fn composed_texture(&mut self, key: &NlTextureKey) -> Option<TextureId> {
         let levels = self.drawn_levels(key)?;
         let written = levels.iter().flatten().map(|target| target.written).max()?;
+        let drawn_format = self.store.get(levels[0][0].texture)?.format;
+        let unpacked = drawn_blocks(key.format, drawn_format);
         let mut existing = self.targets.composed.get(key).copied();
         if let Some((texture, at)) = existing {
             if at == written {
@@ -81,7 +83,9 @@ impl Renderer {
             Some((texture, _)) => texture,
             None => self
                 .create_texture(&TextureShape {
-                    format: color_format(key.format)?,
+                    format: unpacked
+                        .map(|(_, format)| format)
+                        .or(color_format(key.format))?,
                     usage: sdl::USAGE_SAMPLER | sdl::USAGE_COLOR_TARGET,
                     width: (key.width >> key.first_mip).max(1),
                     height: (key.height >> key.first_mip).max(1),
@@ -94,8 +98,14 @@ impl Renderer {
         for (level, slices) in (0..).zip(&levels) {
             for (layer, target) in (0..).zip(slices) {
                 let place = Place { level, layer };
-                self.swizzle_level(target.texture, 0, texture, place, key.select)
-                    .ok()?;
+                let drawn = target.texture;
+                match unpacked {
+                    Some((blocks, _)) => {
+                        self.unpack_blocks(drawn, blocks, texture, place, key.select)
+                    }
+                    None => self.swizzle_level(drawn, 0, texture, place, key.select),
+                }
+                .ok()?;
             }
         }
         Some(texture)

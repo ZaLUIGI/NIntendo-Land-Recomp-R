@@ -333,6 +333,43 @@ fn check_drawn_blocks(
     assert_eq!(at(9, 7), [170, 85, 0]);
 }
 
+fn check_drawn_blocks_fill_a_cube(renderer: &mut Renderer) {
+    let green_and_red = [0x0000_FFFF, 0, 0x07E0_F800, 0xAAAA_5555].map(f32::from_bits);
+    let mut image = screen_buffer();
+    image.address = 0xD000;
+    image.format = 0x122;
+    for (mip, side) in [(0, 2), (1, 1)] {
+        for slice in 0..6 {
+            image = NlImage {
+                mip,
+                slice,
+                width: side,
+                height: side,
+                ..image
+            };
+            renderer.clear_color(&image, green_and_red).unwrap();
+        }
+    }
+    let key = NlTextureKey {
+        image: image.address,
+        format: 0x033,
+        width: 8,
+        height: 8,
+        depth: 6,
+        mip_count: 2,
+        select: [0, 1, 2, 3],
+        kind: 2,
+        ..NlTextureKey::default()
+    };
+    let cube = renderer.find_texture(&key);
+    assert!(cube.state == NlTextureState::Ready && cube.handle != 0);
+    let mut pixels = vec![0u8; 8 * 8 * 4];
+    renderer.read_texture(cube.handle, &mut pixels).unwrap();
+    let at = |x: usize, y: usize| &pixels[(y * 8 + x) * 4..][..4];
+    assert_eq!(at(1, 4), [0, 255, 0, 255]);
+    assert_eq!(at(1, 7), [170, 85, 0, 255]);
+}
+
 #[test]
 fn headless_renderer_draws_and_unpacks_surfaces() {
     let shaders = build_shaders();
@@ -382,6 +419,7 @@ fn headless_renderer_draws_and_unpacks_surfaces() {
         0x031,
         [0xF800, 0x07E0, 0x5555, 0xAAAA],
     );
+    check_drawn_blocks_fill_a_cube(&mut renderer);
 }
 
 #[test]

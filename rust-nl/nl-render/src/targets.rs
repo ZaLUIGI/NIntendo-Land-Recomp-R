@@ -2,7 +2,7 @@
 //! format and size of the guest surface.
 
 use crate::api::{NlImage, NlTextureKey};
-use crate::convert::differ_in_srgb;
+use crate::convert::{FIRST, differ_in_srgb};
 use crate::fast_hash::FastMap;
 use crate::gpu::{TextureShape, View};
 use crate::renderer::{Renderer, Texture, TextureId};
@@ -314,7 +314,7 @@ impl Renderer {
         if key.kind == KIND_DEPTH_COMPARE {
             return Some(0);
         }
-        let unpacked = drawn_blocks(key.format).filter(|_| source.format == sdl::FORMAT_RGBA32F);
+        let unpacked = drawn_blocks(key.format, source.format);
         let view = ViewKey {
             source: target.texture,
             format: unpacked
@@ -356,7 +356,7 @@ impl Renderer {
             })?,
         };
         if let Some(blocks) = key.blocks {
-            self.unpack_blocks(key.source, blocks, texture, key.select)?;
+            self.unpack_blocks(key.source, blocks, texture, FIRST, key.select)?;
         } else {
             self.convert(key.source, texture, key.select)?;
         }

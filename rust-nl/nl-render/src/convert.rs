@@ -22,7 +22,7 @@ const LEVEL_SAMPLER: NlSampler = NlSampler {
     lod_bias: 0.0,
 };
 
-const FIRST: Place = Place { level: 0, layer: 0 };
+pub const FIRST: Place = Place { level: 0, layer: 0 };
 
 /// Whether one is the plain and the other the sRGB form of the same bytes.
 pub fn differ_in_srgb(a: &Texture, b: &Texture) -> bool {
@@ -166,15 +166,16 @@ impl Renderer {
         self.fill_level((source, source_level), None, destination, place, select)
     }
 
-    /// Draws `destination` from the blocks in `source`'s texels.
+    /// Draws one level of `destination` from the blocks in `source`'s texels.
     pub fn unpack_blocks(
         &mut self,
         source: TextureId,
         blocks: Blocks,
         destination: TextureId,
+        place: Place,
         select: [u8; 4],
     ) -> Result<(), String> {
-        self.fill_level((source, 0), Some(blocks), destination, FIRST, select)
+        self.fill_level((source, 0), Some(blocks), destination, place, select)
     }
 
     fn fill_level(
