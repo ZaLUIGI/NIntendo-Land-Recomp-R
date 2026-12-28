@@ -44,6 +44,9 @@ const KEYS: [(u32, Control); 27] = [
     (43, Control::Button(MINUS)),   // tab
 ];
 
+/// R turns the GamePad onto its side and back.
+const TURN_SIDEWAYS: u32 = 21;
+
 /// SDL gamepad buttons, placed as the GamePad places its own.
 const PAD_BUTTONS: [(u8, u32); 15] = [
     (0, B), // south
@@ -152,6 +155,10 @@ impl HostInput {
         }
     }
     pub fn key(&mut self, scancode: u32, down: bool) {
+        // A key held down repeats.
+        if scancode == TURN_SIDEWAYS && down && !self.keys.down.contains(&scancode) {
+            self.motion.turn_sideways();
+        }
         self.keys.set(scancode, down);
     }
 
@@ -379,6 +386,24 @@ mod tests {
         let mut input = HostInput::default();
         input.touch_down(0.25, 0.25);
         assert_eq!(input.sample().touch(), Some((1024, 3072)));
+    }
+
+    #[test]
+    fn a_key_held_down_turns_the_gamepad_once() {
+        let mut input = HostInput::default();
+        let flat = input.sample();
+        input.key(TURN_SIDEWAYS, true);
+        input.key(TURN_SIDEWAYS, true);
+        for _ in 0..60 {
+            input.sample();
+        }
+        assert!(input.sample() != flat);
+        input.key(TURN_SIDEWAYS, false);
+        input.key(TURN_SIDEWAYS, true);
+        for _ in 0..200 {
+            input.sample();
+        }
+        assert!(input.motion.read().acceleration[1] < -0.99);
     }
 
     #[test]

@@ -21,6 +21,9 @@ const STEADY: f32 = 0.2;
 /// A longer silence is a pause of the sensor, not a turn.
 const MAX_STEP: f32 = 0.1;
 
+/// How far a GamePad held on its side leans back, as in a player's hands.
+const SIDE_TILT: f32 = PI / 4.0;
+
 type Vector = [f32; 3];
 
 const UP: Vector = [0.0, 1.0, 0.0];
@@ -149,6 +152,10 @@ pub struct Motion {
     /// and reached so far.
     wanted: (f32, f32),
     reached: (f32, f32),
+    /// Held on its side with the right edge up, and how much of that turn is
+    /// done.
+    sideways: bool,
+    side_share: f32,
     pad: Rotation,
     levelled: bool,
     last_turn: Option<u64>,
@@ -168,6 +175,8 @@ impl Default for Motion {
             dragging: false,
             wanted: (0.0, 0.0),
             reached: (0.0, 0.0),
+            sideways: false,
+            side_share: 0.0,
             pad: Rotation::default(),
             levelled: false,
             last_turn: None,
@@ -226,6 +235,10 @@ impl Motion {
         self.wanted = (0.0, 0.0);
     }
 
+    pub fn turn_sideways(&mut self) {
+        self.sideways = !self.sideways;
+    }
+
     /// A gyroscope reading in radians a second, taken at `time` nanoseconds.
     pub fn pad_turning(&mut self, rate: Vector, time: u64) {
         if !self.tilt_to_steer {
@@ -271,9 +284,12 @@ impl Motion {
     pub fn read(&mut self) -> MotionReading {
         self.reached.0 += (self.wanted.0 - self.reached.0) * FOLLOW;
         self.reached.1 += (self.wanted.1 - self.reached.1) * FOLLOW;
+        let share = f32::from(u8::from(self.sideways));
+        self.side_share += (share - self.side_share) * FOLLOW;
         let yaw = Rotation::about([0.0, self.reached.0, 0.0]);
-        let pitch = Rotation::about([self.reached.1, 0.0, 0.0]);
-        let pose = yaw.then(pitch).then(self.pad);
+        let pitch = Rotation::about([self.reached.1 + SIDE_TILT * self.side_share, 0.0, 0.0]);
+        let side = Rotation::about([0.0, PI / 2.0 * self.side_share, 0.0]);
+        let pose = yaw.then(pitch).then(side).then(self.pad);
 
         let [x, y, z] = self.last_pose.inverse().then(pose).turn();
         self.last_pose = pose;
@@ -368,6 +384,20 @@ mod tests {
         motion.drag_start();
         motion.drag(300.0, 0.0);
         close(settle(&mut motion).direction[2], [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn held_on_its_side_the_right_edge_is_up() {
+        let mut motion = Motion::default();
+        motion.turn_sideways();
+        let half = 0.5f32.sqrt();
+        close(settle(&mut motion).acceleration, [half, -half, 0.0]);
+        motion.drag_start();
+        motion.drag(0.0, -150.0);
+        close(settle(&mut motion).acceleration, [1.0, 0.0, 0.0]);
+        motion.drag_end();
+        motion.turn_sideways();
+        close(settle(&mut motion).acceleration, [0.0, -1.0, 0.0]);
     }
 
     #[test]
