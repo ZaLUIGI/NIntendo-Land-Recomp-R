@@ -105,7 +105,8 @@ pub fn convert_into(
     let identity = input.select == [0, 1, 2, 3];
     let stride = stride as usize;
     let base_offset = input.offset as usize;
-    let end_check = layout.bytes;
+    let size = layout.bytes;
+    let unit = whole_unit(&layout).max(group);
 
     // Fast path for 32-bit components (float32 / uint32 / sint32) with no scaling.
     let raw_32 = (layout.is_float || input.num_format == NUMBER_INTEGER)
@@ -120,15 +121,15 @@ pub fn convert_into(
         let mut off = base_offset;
         for dst in out.iter_mut() {
             let mut c = [0u32; 4];
-            if let Some(s) = stream.get(off..off + end_check) {
-                if be {
-                    for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
-                        *slot = u32::from_be_bytes(*chunk);
-                    }
-                } else {
-                    for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
-                        *slot = u32::from_le_bytes(*chunk);
-                    }
+            let s = element(stream, off, size, unit);
+            let s = &s[..size];
+            if be {
+                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
+                    *slot = u32::from_be_bytes(*chunk);
+                }
+            } else {
+                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
+                    *slot = u32::from_le_bytes(*chunk);
                 }
             }
             *dst = if identity {
@@ -148,15 +149,15 @@ pub fn convert_into(
         let mut off = base_offset;
         for dst in out.iter_mut() {
             let mut c = [0u32; 4];
-            if let Some(s) = stream.get(off..off + end_check) {
-                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
-                    let raw = if be {
-                        u16::from_be_bytes(*chunk)
-                    } else {
-                        u16::from_le_bytes(*chunk)
-                    };
-                    *slot = f16_to_f32_bits(raw);
-                }
+            let s = element(stream, off, size, unit);
+            let s = &s[..size];
+            for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
+                let raw = if be {
+                    u16::from_be_bytes(*chunk)
+                } else {
+                    u16::from_le_bytes(*chunk)
+                };
+                *slot = f16_to_f32_bits(raw);
             }
             *dst = if identity {
                 c
@@ -173,15 +174,13 @@ pub fn convert_into(
         let conv8 = make_scaler(8, input);
         let mut off = base_offset;
         for dst in out.iter_mut() {
-            let mut c = [0u32; 4];
-            if let Some(s) = stream.get(off..off + 4) {
-                c = [
-                    conv8(u32::from(s[0])),
-                    conv8(u32::from(s[1])),
-                    conv8(u32::from(s[2])),
-                    conv8(u32::from(s[3])),
-                ];
-            }
+            let s = element(stream, off, size, unit);
+            let c = [
+                conv8(u32::from(s[0])),
+                conv8(u32::from(s[1])),
+                conv8(u32::from(s[2])),
+                conv8(u32::from(s[3])),
+            ];
             *dst = if identity {
                 c
             } else {
@@ -199,20 +198,18 @@ pub fn convert_into(
         let conv2 = make_scaler(2, input);
         let mut off = base_offset;
         for dst in out.iter_mut() {
-            let mut c = [0u32; 4];
-            if let Some(s) = stream.get(off..off + 4) {
-                let raw = if be {
-                    u32::from_be_bytes([s[0], s[1], s[2], s[3]])
-                } else {
-                    u32::from_le_bytes([s[0], s[1], s[2], s[3]])
-                };
-                c = [
-                    conv10(raw & 0x3FF),
-                    conv10((raw >> 10) & 0x3FF),
-                    conv10((raw >> 20) & 0x3FF),
-                    conv2((raw >> 30) & 0x3),
-                ];
-            }
+            let s = element(stream, off, size, unit);
+            let raw = if be {
+                u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+            } else {
+                u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+            };
+            let c = [
+                conv10(raw & 0x3FF),
+                conv10((raw >> 10) & 0x3FF),
+                conv10((raw >> 20) & 0x3FF),
+                conv2((raw >> 30) & 0x3),
+            ];
             *dst = if identity {
                 c
             } else {
@@ -231,15 +228,15 @@ pub fn convert_into(
         let mut off = base_offset;
         for dst in out.iter_mut() {
             let mut c = [0u32; 4];
-            if let Some(s) = stream.get(off..off + end_check) {
-                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
-                    let raw = if be {
-                        u16::from_be_bytes(*chunk)
-                    } else {
-                        u16::from_le_bytes(*chunk)
-                    };
-                    *slot = conv16(u32::from(raw));
-                }
+            let s = element(stream, off, size, unit);
+            let s = &s[..size];
+            for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
+                let raw = if be {
+                    u16::from_be_bytes(*chunk)
+                } else {
+                    u16::from_le_bytes(*chunk)
+                };
+                *slot = conv16(u32::from(raw));
             }
             *dst = if identity {
                 c
@@ -253,20 +250,40 @@ pub fn convert_into(
 
     let mut off = base_offset;
     for dst in out.iter_mut() {
-        let mut element = [0; LARGEST_ELEMENT];
-        let bytes = &mut element[..layout.bytes];
-        if let Some(stored) = stream.get(off..off + layout.bytes) {
-            bytes.copy_from_slice(stored);
-        }
+        let mut bytes = element(stream, off, size, unit);
         if group != 1 {
-            for swapped in bytes.chunks_exact_mut(group) {
+            for swapped in bytes[..size].chunks_exact_mut(group) {
                 swapped.reverse();
             }
         }
-        *dst = select(&layout, input, u128::from_le_bytes(element), one);
+        *dst = select(&layout, input, u128::from_le_bytes(bytes), one);
         off = off.wrapping_add(stride);
     }
     Ok(())
+}
+
+/// The bytes that only make sense together.
+fn whole_unit(layout: &Layout) -> usize {
+    let width = layout.bits[0];
+    if width.is_multiple_of(8) && layout.bits.iter().all(|&bits| bits == width) {
+        width as usize / 8
+    } else {
+        layout.bytes
+    }
+}
+
+/// The element at `at`, with zeros for what lies past the end of the stream.
+#[inline]
+fn element(stream: &[u8], at: usize, size: usize, unit: usize) -> [u8; LARGEST_ELEMENT] {
+    let mut element = [0; LARGEST_ELEMENT];
+    let rest = stream.get(at..).unwrap_or_default();
+    let stored = if rest.len() >= size {
+        size
+    } else {
+        rest.len() - rest.len() % unit
+    };
+    element[..stored].copy_from_slice(&rest[..stored]);
+    element
 }
 
 #[inline]
@@ -518,6 +535,29 @@ mod tests {
         let words = convert(&short, &stream, 4, 3).unwrap();
         let firsts: Vec<_> = words.iter().step_by(4).copied().collect();
         assert_eq!(firsts, [11, 12, 0]);
+    }
+
+    #[test]
+    fn an_element_cut_off_by_the_end_keeps_the_components_that_fit() {
+        let corners: [f32; 12] = [
+            -0.5, 0.5, 0.0, -0.5, -0.5, 0.0, 0.5, -0.5, 0.0, 0.5, 0.5, 0.0,
+        ];
+        let stream = bytes(&corners.map(f32::to_be_bytes));
+        let four = NlVertexInput {
+            endian: SWAP_FOURS,
+            ..input()
+        };
+        let words = convert(&four, &stream, 12, 4).unwrap();
+        let last: Vec<_> = words[12..].iter().map(|&w| f32::from_bits(w)).collect();
+        assert_eq!(last, [0.5, 0.5, 0.0, 0.0]);
+
+        let cut = |format, stream: &[u8]| {
+            let input = attribute(format, NUMBER_INTEGER, false);
+            convert(&input, stream, 8, 1).unwrap()
+        };
+        assert_eq!(cut(0x1A, &[1, 2, 3]), [1, 2, 3, 0]);
+        assert_eq!(cut(0x1F, &[1, 0, 2, 0, 3]), [1, 2, 0, 0]);
+        assert_eq!(cut(0x19, &[1, 2, 3]), [0; 4]);
     }
 
     #[test]
