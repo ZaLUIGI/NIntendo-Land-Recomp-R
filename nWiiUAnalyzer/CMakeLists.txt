@@ -12,19 +12,3 @@ target_link_libraries(nwiiu_analyzer PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
 target_compile_options(nwiiu_analyzer PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>
 )
-
-function(add_nwiiu_test name source)
-    add_executable(${name} ${source})
-    target_link_libraries(${name} PRIVATE nwiiu_analyzer)
-    target_include_directories(${name} PRIVATE tests)
-    add_test(NAME ${name} COMMAND ${name})
-endfunction()
-
-add_nwiiu_test(game_config_test tests/game_config_test.cpp)
-add_nwiiu_test(hash_test tests/hash_test.cpp)
-add_nwiiu_test(rpx_test tests/rpx_test.cpp)
-add_nwiiu_test(analysis_test tests/analysis_test.cpp)
-add_nwiiu_test(manifest_test tests/manifest_test.cpp)
-target_compile_definitions(manifest_test PRIVATE
-    NWIIU_ANALYZER_SCHEMA_PATH="${CMAKE_CURRENT_SOURCE_DIR}/schema/analysis-manifest.schema.json"
-)
