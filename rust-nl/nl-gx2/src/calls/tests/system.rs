@@ -1,8 +1,12 @@
 //! Timing, buffer swaps and cache invalidation.
 
-use nl_guest::{Fault, NlAccess};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use nl_guest::{Fault, Memory, NlAccess};
 
 use super::{DATA, Title, Watched};
+use crate::runtime::{Event, Listener, Shared, Subscriber};
 
 const CPU_AND_SHADER: u32 = 0x48;
 
@@ -123,4 +127,44 @@ fn invalidating_an_unmapped_buffer_is_refused() {
         (DATA, 0x270, NlAccess::Read)
     );
     assert!(!title.state(|state| state.last_invalidate.valid));
+}
+
+/// A display that is always behind: it keeps what it was asked for.
+#[derive(Default)]
+struct Behind {
+    stamps: RefCell<Vec<(u32, u64)>>,
+    waits: Cell<u32>,
+}
+
+impl Listener for Behind {
+    fn event(&self, _: &Shared, _: &dyn Memory, _: Event) {}
+
+    fn finish(&self) {
+        self.waits.set(self.waits.get() + 1);
+    }
+
+    fn stamp(&self, address: u32, cycle: u64) -> bool {
+        self.stamps.borrow_mut().push((address, cycle));
+        true
+    }
+}
+
+#[test]
+fn a_cycle_stays_in_the_future_until_the_display_gets_there() {
+    let mut title = Title::new();
+    title.game.clock.ticks = 5;
+    let display = Rc::new(Behind::default());
+    title.calls.0.borrow_mut().events = Some(Subscriber::Listener(display.clone()));
+    title.call("GX2SampleBottomGPUCycle", &[DATA]).unwrap();
+    assert_eq!(title.words(DATA), [u32::MAX; 2]);
+    assert_eq!(*display.stamps.borrow(), [(DATA, 5)]);
+}
+
+#[test]
+fn draw_done_waits_for_the_display() {
+    let mut title = Title::new();
+    let display = Rc::new(Behind::default());
+    title.calls.0.borrow_mut().events = Some(Subscriber::Listener(display.clone()));
+    assert_eq!(title.call("GX2DrawDone", &[]), Ok(1));
+    assert_eq!(display.waits.get(), 1);
 }

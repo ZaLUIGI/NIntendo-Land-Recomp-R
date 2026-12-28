@@ -13,7 +13,6 @@ mod test_guest;
 pub use native::{nl_native_frame_tick, nl_native_gamepad_read, nl_native_remote_read};
 
 use nl_coreinit as _;
-use nl_draw as _;
 use nl_files as _;
 use nl_guest as _;
 use nl_gx2 as _;

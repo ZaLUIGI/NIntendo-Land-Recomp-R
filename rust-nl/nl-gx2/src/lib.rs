@@ -18,7 +18,7 @@ mod surface_copy;
 mod texture;
 mod trace;
 
-pub use bindings::StageBindings;
+pub use bindings::{BindingState, StageBindings};
 pub use commands::is_gx2_gpu_command;
 pub use display_list::Replayed;
 pub use ffi::NlGx2;

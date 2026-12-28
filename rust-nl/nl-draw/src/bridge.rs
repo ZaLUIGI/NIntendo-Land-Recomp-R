@@ -1,6 +1,7 @@
 //! The display of a title, taking over its GX2 events while it lives.
 
 use std::rc::Rc;
+use std::sync::PoisonError;
 
 use nl_gx2::{Shared, Subscriber};
 use nl_render::api::{NlRenderConfig, NlSpirv};
@@ -9,13 +10,14 @@ use nl_shader::{ShaderStage, compile_renderer_shader};
 use crate::display::Display;
 use crate::helper_shaders::HelperShaders;
 use crate::host::{Host, SoundSource};
+use crate::worker::{SharedMemory, Worker};
 
-pub struct DisplayOptions<'a> {
+pub struct DisplayOptions {
     /// The path of the translated shaders.
-    pub shader_pack: &'a [u8],
+    pub shader_pack: Vec<u8>,
     /// The folder of the title, whose metadata names the windows.
-    pub title_root: &'a [u8],
-    pub program_name: &'a [u8],
+    pub title_root: Vec<u8>,
+    pub program_name: Vec<u8>,
     pub windows: bool,
     pub debug: bool,
 }
@@ -52,7 +54,7 @@ fn create_display(options: &DisplayOptions, shaders: &HelperShaders) -> Result<D
         block_fragment: spirv(&block),
         empty_fragment: spirv(&empty),
     };
-    let path = std::str::from_utf8(options.shader_pack)
+    let path = std::str::from_utf8(&options.shader_pack)
         .map_err(|_| "cannot load the shader pack: its path is not UTF-8")?;
     // SAFETY: every pointer of the config is into a live slice or vector.
     unsafe { Display::new(path, &render) }
@@ -62,13 +64,14 @@ impl Bridge {
     /// `sound` is played only with windows.
     pub fn new(
         gx2: &Shared,
-        options: &DisplayOptions,
-        shaders: &HelperShaders,
+        options: DisplayOptions,
+        shaders: &'static HelperShaders,
+        memory: SharedMemory,
         sound: Option<Box<dyn SoundSource>>,
     ) -> Result<Self, String> {
-        let display = create_display(options, shaders)?;
         let sound = sound.filter(|_| options.windows);
-        let host = Rc::new(Host::new(display, sound));
+        let worker = Worker::start(move || create_display(&options, shaders), memory)?;
+        let host = Rc::new(Host::new(worker, sound)?);
         let mut state = gx2.borrow_mut();
         state.events = Some(Subscriber::Listener(host.clone()));
         state.gpu_surfaces = true;
@@ -82,29 +85,42 @@ impl Bridge {
     /// Plays the sound that is due and takes the windows' events. False once a
     /// window was closed.
     pub fn pump_events(&self) -> bool {
-        self.host.play_sound().is_err() || self.host.display.borrow_mut().renderer.pump_events()
+        self.host.play_sound().is_err() || self.host.pump_events()
     }
 
     pub fn read_gamepad(&self, sample: &mut [u8]) {
-        let held = self.host.display.borrow_mut().renderer.input.host.sample();
+        let input = self.host.input.lock();
+        let held = input.unwrap_or_else(PoisonError::into_inner).sample();
         sample.copy_from_slice(&held.0);
     }
 
     pub fn screen_size(&self, screen: usize) -> Option<(u32, u32)> {
-        self.host.display.borrow().renderer.screen_size(screen)
+        let size = move |display: &mut Display| display.renderer.screen_size(screen);
+        self.host.worker.ask(size).flatten()
     }
 
     pub fn read_screen(&self, screen: usize, out: &mut [u8]) -> bool {
-        let mut display = self.host.display.borrow_mut();
-        display.renderer.read_screen(screen, out).is_ok()
+        let mut pixels = vec![0; out.len()];
+        let read = self.host.worker.ask(move |display| {
+            let read = display.renderer.read_screen(screen, &mut pixels);
+            read.is_ok().then_some(pixels)
+        });
+        match read.flatten() {
+            Some(pixels) => {
+                out.copy_from_slice(&pixels);
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn frame_count(&self) -> u64 {
-        self.host.display.borrow().frame_count()
+        self.host.frames.get()
     }
 
     pub fn summary(&self) -> String {
-        self.host.display.borrow().summary()
+        let summary = self.host.worker.ask(|display| display.summary());
+        summary.unwrap_or_default()
     }
 }
 

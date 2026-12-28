@@ -9,6 +9,8 @@ use crate::state;
 
 const BUS_CLOCK_SPEED: u64 = 248_625_000;
 const VSYNC_TICKS: u64 = BUS_CLOCK_SPEED / 60;
+/// What a cycle reads as until the graphics chip gets there.
+const NOT_REACHED: u64 = u64::MAX;
 
 pub const CALLS: &[Call<Shared>] = &[
     Call {
@@ -34,6 +36,10 @@ pub const CALLS: &[Call<Shared>] = &[
         symbol: "GX2DrawDone",
         run: |shared, guest| {
             flush(&mut state_mut(shared));
+            let listener = shared.borrow().listener();
+            if let Some(listener) = listener {
+                listener.finish();
+            }
             guest.answer(1)
         },
     },
@@ -91,14 +97,22 @@ fn init(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
 }
 
 /// The title retires parts of its command ring once the sampled cycle is in
-/// the past, so report the current time.
-fn sample_gpu_cycle(_: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
+/// the past, so it stays in the future until the drawing up to here is done.
+fn sample_gpu_cycle(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     let cycle = if guest.console.scheduled() {
         guest.console.ticks()
     } else {
         1
     };
-    guest.memory.write(guest.gpr[3], &cycle.to_be_bytes())
+    let address = guest.gpr[3];
+    let listener = shared.borrow().listener();
+    if let Some(listener) = listener {
+        guest.memory.write(address, &NOT_REACHED.to_be_bytes())?;
+        if listener.stamp(address, cycle) {
+            return Ok(());
+        }
+    }
+    guest.memory.write(address, &cycle.to_be_bytes())
 }
 
 fn flush(state: &mut NlGx2State) {

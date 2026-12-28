@@ -187,7 +187,6 @@ dependencies = [
 name = "nl-draw"
 version = "0.1.0"
 dependencies = [
- "cbindgen",
  "nl-guest",
  "nl-gx2",
  "nl-input",
@@ -202,7 +201,6 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-coreinit",
- "nl-draw",
  "nl-files",
  "nl-guest",
  "nl-gx2",

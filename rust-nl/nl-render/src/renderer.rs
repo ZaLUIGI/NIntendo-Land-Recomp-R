@@ -124,9 +124,9 @@ impl Renderer {
         if config.windows {
             screens.apply_display(gpu, &settings.display);
         }
-        let mut input = Input::default();
+        let input = Input::default();
         let c = &settings.controls;
-        input.host.apply_settings(nl_input::InputSettings {
+        input.host().apply_settings(nl_input::InputSettings {
             swap_a_b: c.swap_a_b,
             pointer_speed: c.pointer_speed,
             pointer_invert_y: c.pointer_invert_y,

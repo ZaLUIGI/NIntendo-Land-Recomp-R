@@ -5,10 +5,12 @@ use std::ffi::c_void;
 use std::path::Path;
 
 use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, SoundSource};
-use nl_guest::Library;
+use nl_guest::{Fault, Library, Memory, NlAccess};
+use nl_machine::MemoryState;
 use nl_sound::NL_SOUND_FRAME_SAMPLES;
 use nl_system::{NlGamepad, NlMiiSource, system_libraries};
 
+use crate::calls::access_of;
 use crate::fault::Failure;
 use crate::title::{Core, Title};
 
@@ -35,6 +37,48 @@ unsafe extern "C" fn read_gamepad(core: *mut c_void, sample: *mut u8) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// The game's memory for the display's thread. The game may write to it
+/// meanwhile, as it may while the console's graphics chip reads.
+struct DisplayMemory(*const MemoryState);
+
+// SAFETY: the memory's mappings are complete before the display opens, and the
+// title drops the display, which ends its thread, before the memory.
+unsafe impl Send for DisplayMemory {}
+
+impl DisplayMemory {
+    fn state(&self) -> &MemoryState {
+        // SAFETY: as above.
+        unsafe { &*self.0 }
+    }
+}
+
+impl Memory for DisplayMemory {
+    fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
+        let read = self.state().read_bytes(address, bytes, 0);
+        read.map_err(|_| Fault)
+    }
+
+    fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Fault> {
+        let written = self.state().write_bytes(address, bytes, 0);
+        written.map_err(|_| Fault)
+    }
+
+    fn check(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        let checked = self
+            .state()
+            .validate_range(address, length, 0, access_of(access));
+        checked.map_err(|_| Fault)
+    }
+
+    fn refuse(&mut self, _: &str, _: u32, _: NlAccess) -> Fault {
+        Fault
+    }
+
+    fn slice(&self, address: u32, length: usize) -> Option<&[u8]> {
+        self.state().read_slice(address, length, 0)
     }
 }
 
@@ -100,15 +144,16 @@ impl Title {
         program_name: &[u8],
     ) -> Result<(), Failure> {
         let options = DisplayOptions {
-            shader_pack: shader_pack.as_os_str().as_encoded_bytes(),
-            title_root: title_root.as_os_str().as_encoded_bytes(),
-            program_name,
+            shader_pack: shader_pack.as_os_str().as_encoded_bytes().to_owned(),
+            title_root: title_root.as_os_str().as_encoded_bytes().to_owned(),
+            program_name: program_name.to_owned(),
             windows: true,
             debug: false,
         };
         let sound = Box::new(TitleSound(self.core_pointer()));
         let core = self.core();
-        let display = Bridge::new(&core.gx2, &options, &HELPER_SHADERS, Some(sound))
+        let memory = Box::new(DisplayMemory(core.memory()));
+        let display = Bridge::new(&core.gx2, options, &HELPER_SHADERS, memory, Some(sound))
             .map_err(Failure::Error)?;
         *core.display.borrow_mut() = Some(display);
         Ok(())

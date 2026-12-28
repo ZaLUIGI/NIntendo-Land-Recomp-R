@@ -29,6 +29,13 @@ pub enum Event {
 /// A listener in Rust, which may read the state while it is told.
 pub trait Listener {
     fn event(&self, gx2: &Shared, memory: &dyn Memory, event: Event);
+    /// Returns once everything the listener was told of is done.
+    fn finish(&self) {}
+    /// Writes `cycle` to `address` once everything told of so far is done.
+    /// False leaves that to the caller.
+    fn stamp(&self, _address: u32, _cycle: u64) -> bool {
+        false
+    }
 }
 
 /// Who is told about events. There is one at a time.
@@ -81,6 +88,13 @@ pub fn notify(
 }
 
 impl Gx2 {
+    pub fn listener(&self) -> Option<Rc<dyn Listener>> {
+        match &self.events {
+            Some(Subscriber::Listener(listener)) => Some(listener.clone()),
+            _ => None,
+        }
+    }
+
     pub fn register_command(&mut self, symbol: &str) -> u32 {
         self.shapes.push(CommandShape::of(symbol));
         self.shapes.len() as u32

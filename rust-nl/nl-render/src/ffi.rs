@@ -69,7 +69,7 @@ pub unsafe extern "C" fn nl_render_pump_events(renderer: *mut Renderer) -> bool 
 /// `renderer` must be valid and `sample` writable for 0xAC bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_render_read_gamepad(renderer: *mut Renderer, sample: *mut u8) {
-    let held = unsafe { (*renderer).input.host.sample() };
+    let held = unsafe { (*renderer).input.host().sample() };
     unsafe { std::ptr::copy_nonoverlapping(held.0.as_ptr(), sample, held.0.len()) };
 }
 

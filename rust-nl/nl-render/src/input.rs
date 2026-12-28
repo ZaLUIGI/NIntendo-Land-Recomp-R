@@ -4,6 +4,7 @@ use crate::screen::{letterbox, pip_rect};
 use crate::sdl::{self, Handle};
 use nl_input::HostInput;
 use std::ptr::null_mut;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// An SDL event, read through whichever struct its kind names.
 #[repr(C, align(8))]
@@ -18,14 +19,15 @@ impl Event {
 }
 
 pub struct Input {
-    pub host: HostInput,
+    /// Read by the game while the windows fill it.
+    pub host: Arc<Mutex<HostInput>>,
     pad: Handle,
 }
 
 impl Default for Input {
     fn default() -> Self {
         Self {
-            host: HostInput::default(),
+            host: Arc::default(),
             pad: null_mut(),
         }
     }
@@ -70,24 +72,28 @@ impl TouchScreen {
 }
 
 impl Input {
+    pub fn host(&self) -> MutexGuard<'_, HostInput> {
+        self.host.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// False when the event asks for the game to close.
     pub fn handle(&mut self, event: &Event, screen: TouchScreen) -> bool {
         let head: sdl::EventHead = event.read();
         match head.kind {
             sdl::EVENT_QUIT | sdl::EVENT_WINDOW_CLOSE_REQUESTED => return false,
-            sdl::EVENT_WINDOW_FOCUS_LOST => self.host.release_all(),
+            sdl::EVENT_WINDOW_FOCUS_LOST => self.host().release_all(),
             sdl::EVENT_KEY_DOWN | sdl::EVENT_KEY_UP => {
                 let key: sdl::KeyboardEvent = event.read();
-                self.host.key(key.scancode, key.down);
+                self.host().key(key.scancode, key.down);
             }
             sdl::EVENT_MOUSE_BUTTON_DOWN | sdl::EVENT_MOUSE_BUTTON_UP => {
                 self.click(&event.read(), screen);
             }
             sdl::EVENT_MOUSE_MOTION => {
                 let motion: sdl::MouseMotionEvent = event.read();
-                self.host.motion.drag(motion.xrel, motion.yrel);
+                self.host().motion.drag(motion.xrel, motion.yrel);
                 if let Some((x, y)) = screen.point(head.id, motion.x, motion.y) {
-                    self.host.touch_move(x, y);
+                    self.host().touch_move(x, y);
                 }
             }
             _ => self.handle_gamepad(head, event),
@@ -98,9 +104,9 @@ impl Input {
     fn click(&mut self, click: &sdl::MouseButtonEvent, screen: TouchScreen) {
         if click.button == sdl::MOUSE_BUTTON_RIGHT {
             if click.down {
-                self.host.motion.drag_start();
+                self.host().motion.drag_start();
             } else {
-                self.host.motion.drag_end();
+                self.host().motion.drag_end();
             }
             return;
         }
@@ -108,9 +114,9 @@ impl Input {
             return;
         }
         if !click.down {
-            self.host.touch_up();
+            self.host().touch_up();
         } else if let Some((x, y)) = screen.point(click.head.id, click.x, click.y) {
-            self.host.touch_down(x, y);
+            self.host().touch_down(x, y);
         }
     }
 
@@ -127,19 +133,19 @@ impl Input {
             }
             sdl::EVENT_GAMEPAD_REMOVED if ours => {
                 self.release();
-                self.host.pad_removed();
+                self.host().pad_removed();
             }
             sdl::EVENT_GAMEPAD_BUTTON_DOWN | sdl::EVENT_GAMEPAD_BUTTON_UP if ours => {
                 let button: sdl::GamepadButtonEvent = event.read();
-                self.host.pad_button(button.button, button.down);
+                self.host().pad_button(button.button, button.down);
             }
             sdl::EVENT_GAMEPAD_AXIS_MOTION if ours => {
                 let axis: sdl::GamepadAxisEvent = event.read();
-                self.host.pad_axis(axis.axis, axis.value);
+                self.host().pad_axis(axis.axis, axis.value);
             }
             sdl::EVENT_GAMEPAD_SENSOR_UPDATE if ours => {
                 let reading: sdl::GamepadSensorEvent = event.read();
-                let motion = &mut self.host.motion;
+                let motion = &mut self.host().motion;
                 match reading.sensor {
                     sdl::SENSOR_ACCELEROMETER => motion.pad_acceleration(reading.data),
                     sdl::SENSOR_GYROSCOPE => {

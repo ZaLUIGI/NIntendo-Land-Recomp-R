@@ -2,7 +2,7 @@
 
 use std::array::from_fn;
 
-use nl_gx2::{Event, Gx2, NlGx2Scalar, NlGx2State};
+use nl_gx2::{BindingState, Event, Gx2, NlGx2Scalar, NlGx2State};
 
 use crate::state::{NlAttributeBuffer, NlDrawState, NlStageState, NlUniformBlock};
 
@@ -58,9 +58,37 @@ pub fn action(state: &NlGx2State, event: Event) -> Option<Action> {
     })
 }
 
-/// What a draw reads. The pointers lead into `gx2`.
-pub fn draw_state(gx2: &Gx2) -> NlDrawState {
-    let (state, bindings) = (&gx2.state, &gx2.bindings);
+/// The graphics state as it was at a draw.
+pub struct DrawCopy {
+    state: NlGx2State,
+    bindings: BindingState,
+}
+
+impl DrawCopy {
+    pub fn of(gx2: &Gx2) -> Self {
+        Self {
+            state: gx2.state,
+            bindings: gx2.bindings.current().clone(),
+        }
+    }
+
+    pub fn set(&mut self, gx2: &Gx2) {
+        self.state.clone_from(&gx2.state);
+        self.bindings.clone_from(gx2.bindings.current());
+    }
+
+    /// The addresses of the colour and depth buffers that are set.
+    pub fn targets(&self) -> impl Iterator<Item = u32> + '_ {
+        let colors = self.state.color_buffers.iter();
+        let colors = colors.filter(|call| call.valid).map(|call| call.args[0]);
+        let depth = self.state.depth_buffer_address;
+        colors.chain((depth != 0).then_some(depth))
+    }
+}
+
+/// What a draw reads. The pointers lead into `copy`.
+pub fn draw_state(copy: &DrawCopy) -> NlDrawState {
+    let DrawCopy { state, bindings } = copy;
     let last = &state.last_draw;
     NlDrawState {
         primitive: last.mode,
@@ -183,7 +211,8 @@ mod tests {
     fn a_call_the_game_never_made_has_no_arguments() {
         let mut gx2 = Gx2::default();
         gx2.state.viewport.set([1, 2, 3, 4, 5, 6]);
-        let draw = draw_state(&gx2);
+        let copy = DrawCopy::of(&gx2);
+        let draw = draw_state(&copy);
         assert!(!draw.viewport.is_null());
         assert!(draw.scissor.is_null());
         assert!(!draw.polygon_offset.is_null());
@@ -201,13 +230,13 @@ mod tests {
         bindings.set_sampler(&ram, false, 0, BASE + 0x100).unwrap();
         bindings.set_sampler(&ram, true, 0, BASE).unwrap();
         gx2.state.fetch_shader_address = 7;
-        let draw = draw_state(&gx2);
+        let copy = DrawCopy::of(&gx2);
+        let draw = draw_state(&copy);
         assert_eq!(draw.fetch_shader, 7);
         // SAFETY: the pointers lead into the state above.
         let first = |bytes: *const u8| unsafe { *bytes };
         let textures = [draw.vertex, draw.pixel].map(|stage| first(stage.texture_bytes));
         assert_eq!(textures, [1, 2]);
-        let draw = draw_state(&gx2);
         let samplers = [draw.vertex, draw.pixel].map(|stage| first(stage.sampler_bytes));
         assert_eq!(samplers, [2, 1]);
     }

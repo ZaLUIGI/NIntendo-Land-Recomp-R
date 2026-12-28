@@ -1,13 +1,19 @@
 //! Keeps the display told of the graphics library's events, and fed with sound.
 
-use std::cell::RefCell;
-use std::ffi::c_void;
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use nl_guest::{Memory, NlText};
+use nl_guest::Memory;
 use nl_gx2::{Event, Listener, Shared};
+use nl_input::HostInput;
 
+use crate::capture::{Capture, Captured};
 use crate::display::Display;
-use crate::events::{Action, action, draw_state};
+use crate::events::{Action, action};
+use crate::pace::Pace;
+use crate::sound::SoundClock;
+use crate::worker::Worker;
 
 /// Where the TV's sound frames come from.
 pub trait SoundSource {
@@ -20,56 +26,57 @@ pub trait SoundSource {
     fn rate(&self) -> u32;
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NlSoundSource {
-    pub context: *mut c_void,
-    /// Makes one more frame. False leaves why in `reason`.
-    pub queue_frame: unsafe extern "C" fn(context: *mut c_void, reason: *mut NlText) -> bool,
-    /// Writes the oldest frame not yet taken to `samples`, if there is one.
-    pub take_frame: unsafe extern "C" fn(context: *mut c_void, samples: *mut i16) -> bool,
-    pub frame_samples: usize,
-    /// Sample pairs a second.
-    pub rate: u32,
-}
-
-impl SoundSource for NlSoundSource {
-    fn queue_frame(&self) -> Result<(), String> {
-        let mut reason = NlText::from("");
-        // SAFETY: the callbacks and their context outlive the bridge.
-        if unsafe { (self.queue_frame)(self.context, &mut reason) } {
-            return Ok(());
-        }
-        // SAFETY: the callback names a text that is still there.
-        let reason = unsafe { reason.as_str() };
-        Err(reason.unwrap_or("sound frame failed").to_owned())
-    }
-
-    fn take_frame(&self, samples: &mut [i16]) -> bool {
-        // SAFETY: `samples` has room for a frame.
-        unsafe { (self.take_frame)(self.context, samples.as_mut_ptr()) }
-    }
-
-    fn frame_samples(&self) -> usize {
-        self.frame_samples
-    }
-
-    fn rate(&self) -> u32 {
-        self.rate
-    }
-}
-
 pub struct Host {
-    pub display: RefCell<Display>,
+    pub worker: Worker,
+    pub input: Arc<Mutex<HostInput>>,
+    /// Frames the game has finished.
+    pub frames: Cell<u64>,
+    pace: RefCell<Pace>,
+    clock: RefCell<SoundClock>,
     sound: Option<Box<dyn SoundSource>>,
+    windows: Arc<Windows>,
+}
+
+/// What the display's thread says of its windows.
+#[derive(Default)]
+struct Windows {
+    closed: AtomicBool,
+    /// Set while the thread has yet to take the last events asked for.
+    asked: AtomicBool,
 }
 
 impl Host {
-    pub fn new(display: Display, sound: Option<Box<dyn SoundSource>>) -> Self {
-        Self {
-            display: RefCell::new(display),
+    pub fn new(worker: Worker, sound: Option<Box<dyn SoundSource>>) -> Result<Self, String> {
+        let input = worker
+            .ask(|display| display.renderer.input.host.clone())
+            .ok_or("the display's thread ended")?;
+        Ok(Self {
+            worker,
+            input,
+            frames: Cell::new(0),
+            pace: RefCell::default(),
+            clock: RefCell::new(SoundClock::start()),
             sound,
+            windows: Arc::default(),
+        })
+    }
+
+    /// Has the windows' events taken. False once a window was closed.
+    pub fn pump_events(&self) -> bool {
+        let windows = &self.windows;
+        if !windows.asked.swap(true, Ordering::Relaxed) {
+            let told = windows.clone();
+            let running = self.worker.run(move |display, _| {
+                told.asked.store(false, Ordering::Relaxed);
+                if !display.renderer.pump_events() {
+                    told.closed.store(true, Ordering::Relaxed);
+                }
+            });
+            if !running {
+                return false;
+            }
         }
+        !windows.closed.load(Ordering::Relaxed)
     }
 
     /// Makes the frames due by now and plays all that are ready. A failure
@@ -78,13 +85,12 @@ impl Host {
         let Some(source) = self.sound.as_deref() else {
             return Ok(());
         };
-        let due = self.display.borrow_mut().sound.frames_due();
+        let due = self.clock.borrow_mut().frames_due();
+        let rate = source.rate();
         frames(source, due, |samples| {
-            self.display
-                .borrow_mut()
-                .renderer
-                .audio
-                .play(samples, source.rate());
+            let samples = samples.to_vec();
+            self.worker
+                .run(move |display, _| display.renderer.audio.play(&samples, rate));
         })
     }
 
@@ -94,18 +100,36 @@ impl Host {
         if gx2.texture_invalidates.is_empty() {
             return;
         }
-        let mut display = self.display.borrow_mut();
-        while let Some((address, size)) = gx2.texture_invalidates.pop_front() {
-            display.renderer.invalidate_texture_range(address, size);
-        }
+        let ranges = std::mem::take(&mut gx2.texture_invalidates);
+        self.worker.run(move |display, _| {
+            for (address, size) in ranges {
+                display.renderer.invalidate_texture_range(address, size);
+            }
+        });
     }
 
     fn swap(&self, gx2: &Shared) {
         self.drain_invalidates(gx2);
-        self.display.borrow_mut().swap();
+        self.worker.run(|display, _| display.swap());
+        self.frames.set(self.frames.get() + 1);
         if let Err(reason) = self.play_sound() {
-            self.display.borrow_mut().skip(&reason);
+            self.worker.run(move |display, _| display.skip(&reason));
         }
+        let refreshes = gx2.borrow().state.swap_interval;
+        self.pace.borrow_mut().wait(refreshes);
+    }
+
+    /// `targets` are the addresses of the descriptions `work` reads.
+    fn with_targets<const N: usize>(
+        &self,
+        memory: &dyn Memory,
+        targets: [u32; N],
+        work: impl FnOnce(&mut Display, &dyn Memory) + Send + 'static,
+    ) {
+        let capture = Capture::of(memory, targets);
+        self.worker.run(move |display, memory| {
+            work(display, &Captured::new(&capture, memory));
+        });
     }
 }
 
@@ -133,26 +157,44 @@ impl Listener for Host {
                 pixel_shader,
             } => {
                 self.drain_invalidates(gx2);
-                let gx2 = gx2.borrow();
-                let state = draw_state(&gx2);
                 let shaders = (vertex_shader, pixel_shader);
-                // SAFETY: the pointers lead into the state, borrowed until the
-                // draw is done.
-                unsafe { self.display.borrow_mut().draw(memory, &state, shaders) };
+                self.worker.draw(&gx2.borrow(), memory, shaders);
             }
-            Action::ClearColor(args) => self.display.borrow_mut().clear_color(memory, args),
-            Action::ClearDepth(args) => self.display.borrow_mut().clear_depth(memory, args),
-            Action::CopySurface(args) => self.display.borrow_mut().copy_surface(memory, args),
+            Action::ClearColor(args) => {
+                self.with_targets(memory, [args[0]], move |display, memory| {
+                    display.clear_color(memory, args);
+                });
+            }
+            Action::ClearDepth(args) => {
+                self.with_targets(memory, [args[0]], move |display, memory| {
+                    display.clear_depth(memory, args);
+                });
+            }
+            Action::CopySurface(args) => {
+                self.with_targets(memory, [args[0], args[3]], move |display, memory| {
+                    display.copy_surface(memory, args);
+                });
+            }
             Action::ScanOut {
                 color_buffer,
                 screen,
                 size,
-            } => self
-                .display
-                .borrow_mut()
-                .scan_out(memory, color_buffer, screen, size),
+            } => self.with_targets(memory, [color_buffer], move |display, memory| {
+                display.scan_out(memory, color_buffer, screen, size);
+            }),
             Action::Swap => self.swap(gx2),
         }
+    }
+
+    fn finish(&self) {
+        self.worker.ask(|_| ());
+    }
+
+    fn stamp(&self, address: u32, cycle: u64) -> bool {
+        self.worker.run(move |_, memory| {
+            // The call wrote there, so it is writable.
+            let _ = memory.write(address, &cycle.to_be_bytes());
+        })
     }
 }
 
@@ -160,30 +202,34 @@ impl Listener for Host {
 mod tests {
     use super::*;
 
-    unsafe extern "C" fn fail(_: *mut c_void, reason: *mut NlText) -> bool {
-        // SAFETY: the caller passes a place for the text.
-        unsafe { reason.write("no frame".into()) };
-        false
-    }
+    /// Cannot mix a frame, and counts the frames asked of it.
+    #[derive(Default)]
+    struct Broken(Cell<u32>);
 
-    unsafe extern "C" fn take(taken: *mut c_void, _: *mut i16) -> bool {
-        // SAFETY: the context is the test's counter.
-        unsafe { *taken.cast::<u32>() += 1 };
-        false
+    impl SoundSource for Broken {
+        fn queue_frame(&self) -> Result<(), String> {
+            Err("no frame".to_owned())
+        }
+
+        fn take_frame(&self, _: &mut [i16]) -> bool {
+            self.0.set(self.0.get() + 1);
+            false
+        }
+
+        fn frame_samples(&self) -> usize {
+            2
+        }
+
+        fn rate(&self) -> u32 {
+            48_000
+        }
     }
 
     #[test]
     fn a_failed_sound_frame_takes_none() {
-        let mut taken = 0u32;
-        let source = NlSoundSource {
-            context: (&raw mut taken).cast(),
-            queue_frame: fail,
-            take_frame: take,
-            frame_samples: 2,
-            rate: 48_000,
-        };
+        let source = Broken::default();
         let made = frames(&source, 3, |_| {});
         assert_eq!(made, Err("no frame".to_owned()));
-        assert_eq!(taken, 0);
+        assert_eq!(source.0.get(), 0);
     }
 }

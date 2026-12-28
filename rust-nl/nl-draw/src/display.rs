@@ -5,7 +5,6 @@ use crate::drawer::Drawer;
 use crate::fixed::{image, read_surface};
 use crate::guest::read_words;
 use crate::shaders::ShaderCache;
-use crate::sound::SoundClock;
 use crate::state::NlDrawState;
 use crate::tally::Tally;
 use crate::textures::View;
@@ -20,7 +19,6 @@ const CLEAR_STENCIL_FLAG: u32 = 2;
 
 pub struct Display {
     pub renderer: Renderer,
-    pub sound: SoundClock,
     drawer: Drawer,
     pack: ShaderPack,
     shaders: ShaderCache,
@@ -38,7 +36,6 @@ impl Display {
             .map_err(|why| format!("cannot start the renderer: {why}"))?;
         Ok(Self {
             renderer,
-            sound: SoundClock::start(),
             drawer: Drawer::default(),
             pack,
             shaders: ShaderCache::default(),
@@ -51,13 +48,8 @@ impl Display {
         self.tally.skip(reason);
     }
 
-    /// Frames shown so far.
-    pub fn frame_count(&self) -> u64 {
-        self.frame - 1
-    }
-
     pub fn summary(&self) -> String {
-        self.tally.summary(self.frame_count())
+        self.tally.summary(self.frame - 1)
     }
 
     /// A shader address of zero means the game set none.

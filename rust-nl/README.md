@@ -117,8 +117,9 @@ writes the pack file of translated shaders too, and works out the id a program
 is found by there.
 
 `nl-draw` is the display behind the game's GX2 calls. `nl-gx2` tells it of
-each event, and it copies out of the graphics state what a draw needs, so that
-nothing stays borrowed while it reads the game's memory. It finds the shaders
+each event, and it copies the graphics state and hands the draw to a thread of
+its own, so the game goes on while its picture is drawn. `GX2DrawDone` waits for
+that thread, and a swap waits for the console's 60 Hz screen. It finds the shaders
 the game points at in the pack, reads the indices, vertices, textures and
 uniform blocks from the game's memory, makes lists out of strips, fans and
 quads, works out blending, depth and targets from the GX2 state, and gives the

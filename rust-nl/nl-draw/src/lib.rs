@@ -3,15 +3,16 @@
 //! behind it from the game's memory and hands the renderer plain work.
 
 mod bridge;
+mod capture;
 mod display;
 mod drawer;
 pub mod events;
-mod ffi;
 mod fixed;
 mod guest;
 mod guest_shader;
 mod helper_shaders;
 mod host;
+mod pace;
 mod primitives;
 mod shaders;
 mod sound;
@@ -22,8 +23,10 @@ mod tally;
 #[cfg(test)]
 mod test_game;
 mod textures;
+mod worker;
 
 pub use bridge::{Bridge, DisplayOptions};
 pub use display::Display;
 pub use helper_shaders::{HELPER_SHADERS, HelperShaders};
 pub use host::SoundSource;
+pub use worker::SharedMemory;
