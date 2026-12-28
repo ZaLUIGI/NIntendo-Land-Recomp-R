@@ -30,6 +30,7 @@ pub struct Profile {
     pub name: &'static [u8],
     pub hooks: &'static [(u32, &'static [u8])],
     pub whole_code: &'static [(u32, u32)],
+    pub sideways_remote: (u32, &'static [u32]),
 }
 
 impl Profile {
@@ -67,6 +68,7 @@ pub fn load(
         options,
         profile.hooks,
         profile.whole_code,
+        profile.sideways_remote,
         shards,
     )
 }
@@ -83,7 +85,16 @@ pub fn load_config(config: &GameConfig, options: &Options) -> Result<Title, Fail
         .iter()
         .map(|(&start, &end)| (start, end))
         .collect();
-    load_parts(config.target.clone(), options, &hooks, &whole_code, &[])
+    let sideways = &config.sideways_remote;
+    let sideways_remote = (sideways.address, sideways.values.as_slice());
+    load_parts(
+        config.target.clone(),
+        options,
+        &hooks,
+        &whole_code,
+        sideways_remote,
+        &[],
+    )
 }
 
 fn load_parts(
@@ -91,6 +102,7 @@ fn load_parts(
     options: &Options,
     hooks: &[(u32, &[u8])],
     whole_code: &[(u32, u32)],
+    sideways_remote: (u32, &[u32]),
     shards: &[RegisterShard],
 ) -> Result<Title, Failure> {
     let refused = |error: nl_analyzer::Error| Failure::Error(error.to_string());
@@ -106,6 +118,7 @@ fn load_parts(
         shared_font: options.shared_font.as_deref(),
         hooks,
         whole_code,
+        sideways_remote,
     };
     let title = Title::new(image, &config)?;
     // SAFETY: the program passes the functions of its recompiled blocks.

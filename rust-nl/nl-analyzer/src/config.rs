@@ -60,6 +60,14 @@ impl Default for PortSettings {
     }
 }
 
+/// When players hold their Wii Remotes on the side: while the word at
+/// `address` is one of `values`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SidewaysRemote {
+    pub address: u32,
+    pub values: Vec<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameConfig {
     pub project_name: Vec<u8>,
@@ -76,6 +84,7 @@ pub struct GameConfig {
     /// Start to end of code in which no thread's turn may end, for data that
     /// threads share without a lock.
     pub whole_code: BTreeMap<u32, u32>,
+    pub sideways_remote: SidewaysRemote,
     /// Links the Rust core into the runtime, which answers the `nl_*` hooks.
     pub rust_core: bool,
     pub port: PortSettings,
@@ -98,6 +107,7 @@ impl Default for GameConfig {
             symbols_csv: Vec::new(),
             hle_hooks: BTreeMap::new(),
             whole_code: BTreeMap::new(),
+            sideways_remote: SidewaysRemote::default(),
             rust_core: false,
             port: PortSettings::default(),
             blocks_per_shard: 0,
@@ -138,6 +148,7 @@ enum Table {
     Target,
     HleHooks,
     WholeCode,
+    SidewaysRemote,
     System,
     Port,
 }
@@ -263,6 +274,7 @@ impl Line {
             b"target" => Ok(Table::Target),
             b"hle_hooks" => Ok(Table::HleHooks),
             b"whole_code" => Ok(Table::WholeCode),
+            b"sideways_remote" => Ok(Table::SidewaysRemote),
             b"system" => Ok(Table::System),
             b"port" => Ok(Table::Port),
             _ => Err(self.unknown("table", &name)),
@@ -349,6 +361,26 @@ fn assign_port(port: &mut PortSettings, key: &[u8], value: &[u8], line: Line) ->
     Ok(())
 }
 
+fn assign_sideways(
+    sideways: &mut SidewaysRemote,
+    key: &[u8],
+    value: &[u8],
+    line: Line,
+) -> Result<()> {
+    match key {
+        b"address" => sideways.address = line.address(value)?,
+        b"values" => {
+            let text = line.string(value)?;
+            let values = text.split(|&byte| byte == b',');
+            sideways.values = values
+                .map(|value| line.u32(trim(value)))
+                .collect::<Result<_>>()?;
+        }
+        _ => return Err(line.unknown("[sideways_remote] key", key)),
+    }
+    Ok(())
+}
+
 fn assign(
     config: &mut GameConfig,
     table: Table,
@@ -360,6 +392,7 @@ fn assign(
         Table::Root => assign_root(config, key, value, line)?,
         Table::Target => assign_target(&mut config.target, key, value, line)?,
         Table::Port => assign_port(&mut config.port, key, value, line)?,
+        Table::SidewaysRemote => assign_sideways(&mut config.sideways_remote, key, value, line)?,
         Table::System => {
             if key != b"platform" {
                 return Err(line.unknown("[system] key", key));

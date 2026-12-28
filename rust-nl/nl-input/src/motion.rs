@@ -9,10 +9,20 @@ use std::f32::consts::{PI, TAU};
 const DRAG_SPEED: f32 = 0.3 * PI / 180.0;
 /// Far enough to look up from a GamePad held upright.
 const MAX_PITCH: f32 = 0.75 * PI;
-/// How much of the way to the mouse one read turns, so nothing jumps.
+/// How much of the way to the mouse a frame turns, so nothing jumps.
 const FOLLOW: f32 = 0.35;
+/// How far a remote turns from the middle of the TV to its edge.
+const AIM: f32 = 0.35;
+/// How much further a stick pushed all the way swings it.
+const SWING: f32 = 1.2;
+/// A remote comes back slowly, so that only the push counts as a swing.
+const SWING_BACK: f32 = 0.08;
+/// Metres from a player's elbow to the remote in the hand.
+const REACH: f32 = 0.45;
+/// The strongest pull a remote can measure, in shares of gravity.
+const STRONGEST_PULL: f32 = 3.4;
 /// The game reads the GamePad once a frame.
-const READS_PER_SECOND: f32 = 60.0;
+const FRAMES_PER_SECOND: f32 = 60.0;
 const GRAVITY: f32 = 9.80665;
 /// How strongly each reading of gravity pulls the pose upright.
 const LEVELLING: f32 = 0.02;
@@ -44,7 +54,7 @@ pub struct MotionReading {
 
 impl Default for MotionReading {
     fn default() -> Self {
-        reading(Rotation::default())
+        reading(Rotation::default(), UP)
     }
 }
 
@@ -130,11 +140,20 @@ fn length(vector: Vector) -> f32 {
     dot(vector, vector).sqrt()
 }
 
-/// A GamePad held still this way. The console counts its up axis downwards.
-fn reading(pose: Rotation) -> MotionReading {
+/// Where the hand is once the arm has swung left and up.
+fn hand_at((left, up): (f32, f32)) -> Vector {
+    let yaw = Rotation::about([0.0, left, 0.0]);
+    let pitch = Rotation::about([up, 0.0, 0.0]);
+    yaw.then(pitch).apply([0.0, 0.0, -REACH])
+}
+
+/// A controller held this way that feels this pull. The console counts its up
+/// axis downwards.
+fn reading(pose: Rotation, pull: Vector) -> MotionReading {
     let [x, y, z] = [[1.0, 0.0, 0.0], UP, [0.0, 0.0, 1.0]].map(|axis| pose.apply(axis));
     MotionReading {
-        acceleration: [x[1], -y[1], z[1]],
+        acceleration: [dot(x, pull), -dot(y, pull), dot(z, pull)]
+            .map(|part| part.clamp(-STRONGEST_PULL, STRONGEST_PULL)),
         acceleration_change: 0.0,
         turning: [0.0; 3],
         turned: [0.0; 3],
@@ -147,11 +166,19 @@ fn reading(pose: Rotation) -> MotionReading {
 }
 
 pub struct Motion {
+    reads_per_second: f32,
     dragging: bool,
     /// The mouse's turn to the left and tilt towards the player: asked for,
     /// and reached so far.
     wanted: (f32, f32),
     reached: (f32, f32),
+    /// The same for where a remote points.
+    aimed: (f32, f32),
+    swung: (f32, f32),
+    hand: Vector,
+    hand_speed: Vector,
+    /// What the remote feels: gravity, and the force of a swing.
+    pull: Vector,
     /// Held on its side with the right edge up, and how much of that turn is
     /// done.
     sideways: bool,
@@ -172,9 +199,15 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Self {
         Self {
+            reads_per_second: FRAMES_PER_SECOND,
             dragging: false,
             wanted: (0.0, 0.0),
             reached: (0.0, 0.0),
+            aimed: (0.0, 0.0),
+            swung: (0.0, 0.0),
+            hand: hand_at((0.0, 0.0)),
+            hand_speed: [0.0; 3],
+            pull: UP,
             sideways: false,
             side_share: 0.0,
             pad: Rotation::default(),
@@ -193,6 +226,18 @@ impl Default for Motion {
 }
 
 impl Motion {
+    pub fn read_at(reads_per_second: f32) -> Self {
+        Self {
+            reads_per_second,
+            ..Self::default()
+        }
+    }
+
+    /// The share of the way one read covers, for the share a frame covers.
+    fn part_of(&self, share: f32) -> f32 {
+        1.0 - (1.0 - share).powf(FRAMES_PER_SECOND / self.reads_per_second)
+    }
+
     pub fn configure(
         &mut self,
         turn_to_point: bool,
@@ -233,6 +278,33 @@ impl Motion {
     pub fn drag_end(&mut self) {
         self.dragging = false;
         self.wanted = (0.0, 0.0);
+    }
+
+    /// Turns a remote to where it points, right and down, and swings it by the
+    /// push of a stick, right and up.
+    pub fn aim(&mut self, pointer: (f32, f32), stick: (f32, f32)) {
+        self.aimed = (-pointer.0 * AIM, -pointer.1 * AIM);
+        let follow = self.part_of(if stick == (0.0, 0.0) {
+            SWING_BACK
+        } else {
+            FOLLOW
+        });
+        self.swung.0 += (-stick.0 * SWING - self.swung.0) * follow;
+        self.swung.1 += (stick.1 * SWING - self.swung.1) * follow;
+        self.feel_swing(stick != (0.0, 0.0));
+    }
+
+    fn feel_swing(&mut self, pushed: bool) {
+        let hand = hand_at(self.swung);
+        let speed = [0, 1, 2].map(|i| (hand[i] - self.hand[i]) * self.reads_per_second);
+        self.pull = UP;
+        if pushed {
+            for (i, pull) in self.pull.iter_mut().enumerate() {
+                *pull += (speed[i] - self.hand_speed[i]) * self.reads_per_second / GRAVITY;
+            }
+        }
+        self.hand = hand;
+        self.hand_speed = if pushed { speed } else { [0.0; 3] };
     }
 
     pub fn turn_sideways(&mut self) {
@@ -282,12 +354,15 @@ impl Motion {
 
     /// The motion since the last read.
     pub fn read(&mut self) -> MotionReading {
-        self.reached.0 += (self.wanted.0 - self.reached.0) * FOLLOW;
-        self.reached.1 += (self.wanted.1 - self.reached.1) * FOLLOW;
+        let follow = self.part_of(FOLLOW);
+        self.reached.0 += (self.wanted.0 - self.reached.0) * follow;
+        self.reached.1 += (self.wanted.1 - self.reached.1) * follow;
         let share = f32::from(u8::from(self.sideways));
-        self.side_share += (share - self.side_share) * FOLLOW;
-        let yaw = Rotation::about([0.0, self.reached.0, 0.0]);
-        let pitch = Rotation::about([self.reached.1 + SIDE_TILT * self.side_share, 0.0, 0.0]);
+        self.side_share += (share - self.side_share) * follow;
+        let left = self.reached.0 + self.aimed.0 + self.swung.0;
+        let up = self.reached.1 + self.aimed.1 + self.swung.1;
+        let yaw = Rotation::about([0.0, left, 0.0]);
+        let pitch = Rotation::about([up + SIDE_TILT * self.side_share, 0.0, 0.0]);
         let side = Rotation::about([0.0, PI / 2.0 * self.side_share, 0.0]);
         let pose = yaw.then(pitch).then(side).then(self.pad);
 
@@ -298,7 +373,7 @@ impl Motion {
             *total += part;
         }
 
-        let mut reading = reading(pose);
+        let mut reading = reading(pose, self.pull);
         let last = self.last_acceleration.replace(reading.acceleration);
         reading.acceleration_change = if self.shake {
             last.map_or(0.0, |last| {
@@ -307,7 +382,7 @@ impl Motion {
         } else {
             0.0
         };
-        reading.turning = step.map(|part| part * READS_PER_SECOND);
+        reading.turning = step.map(|part| part * self.reads_per_second);
         reading.turned = self.turned;
         reading
     }
@@ -353,7 +428,7 @@ mod tests {
                 [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
             ),
         ] {
-            let held = reading(Rotation::about(turn));
+            let held = reading(Rotation::about(turn), UP);
             for (row, expected) in held.direction.into_iter().zip(rows) {
                 close(row, expected);
             }
@@ -376,6 +451,47 @@ mod tests {
         let released = settle(&mut motion);
         close(released.acceleration, [0.0, -1.0, 0.0]);
         close(released.turned, [0.0; 3]);
+    }
+
+    #[test]
+    fn a_flicked_stick_swings_a_remote_and_brings_it_back_slowly() {
+        let mut motion = Motion::default();
+        let fastest = |motion: &mut Motion, stick| {
+            let turns = (0..30).map(|_| {
+                motion.aim((0.0, 0.0), stick);
+                length(motion.read().turning)
+            });
+            turns.fold(0.0, f32::max)
+        };
+        let swing = fastest(&mut motion, (1.0, 0.0));
+        let right = motion.read().direction[2];
+        assert!(right[0] < -0.9, "{right:?}");
+        let back = fastest(&mut motion, (0.0, 0.0));
+        assert!(swing > 4.0 * back, "{swing} and {back}");
+    }
+
+    #[test]
+    fn a_swing_is_felt_and_the_way_back_is_not() {
+        let mut motion = Motion::default();
+        let hardest = |motion: &mut Motion, stick| {
+            let pulls = (0..30).map(|_| {
+                motion.aim((0.0, 0.0), stick);
+                length(motion.read().acceleration)
+            });
+            pulls.fold(0.0, f32::max)
+        };
+        let swing = hardest(&mut motion, (1.0, 0.0));
+        assert!(swing > 3.0, "{swing}");
+        let back = hardest(&mut motion, (0.0, 0.0));
+        assert!((back - 1.0).abs() < 0.01, "{back}");
+    }
+
+    #[test]
+    fn a_remote_turns_to_where_it_points() {
+        let mut motion = Motion::default();
+        motion.aim((1.0, -1.0), (0.0, 0.0));
+        let [_, _, back] = motion.read().direction;
+        assert!(back[0] < -0.2 && back[1] > 0.2, "{back:?}");
     }
 
     #[test]

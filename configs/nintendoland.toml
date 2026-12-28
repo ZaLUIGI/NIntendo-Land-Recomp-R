@@ -39,3 +39,9 @@ controllers = "gamepad-and-remotes"
 # teardown frees and clears that handle without locking the pool mutex.
 "02AF6854" = "02AF6870"
 "02AF4EB8" = "02AF4ED0"
+
+[sideways_remote]
+# The class of the attraction being played, or 0 in the menus.
+address = 0x101DDC98
+# Mario Chase, Luigi's Ghost Mansion, Sweet Day
+values = "0x101631B8, 0x10162ACC, 0x1016106C"

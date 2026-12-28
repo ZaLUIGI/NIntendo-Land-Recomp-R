@@ -103,8 +103,8 @@ impl Bridge {
     }
 
     /// False if nobody holds this remote.
-    pub fn read_remote(&self, remote: usize, sample: &mut [u8]) -> bool {
-        let held = self.players().read_remote(remote);
+    pub fn read_remote(&self, remote: usize, sideways: bool, sample: &mut [u8]) -> bool {
+        let held = self.players().read_remote(remote, sideways);
         held.inspect(|held| sample.copy_from_slice(&held.0))
             .is_some()
     }

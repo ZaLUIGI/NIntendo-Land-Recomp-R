@@ -42,7 +42,8 @@ fn profile(config: &GameConfig) -> String {
              entry_point: 0x{:08X},\n    \
              name: {},\n    \
              hooks: {},\n    \
-             whole_code: {},\n\
+             whole_code: {},\n    \
+             sideways_remote: (0x{:08X}, &{:?}),\n\
          }};\n",
         bytes(&target.product_code),
         bytes(&target.title_id),
@@ -52,6 +53,8 @@ fn profile(config: &GameConfig) -> String {
         bytes(&target.name),
         list(hooks),
         list(whole_code),
+        config.sideways_remote.address,
+        config.sideways_remote.values,
     )
 }
 

@@ -10,8 +10,9 @@ use crate::remote::{RemoteSample, remote_holding, turned_sideways};
 
 /// How far a trigger or a stick is pushed before it counts as a button.
 const PRESSED: f32 = 0.5;
-/// How far a stick moves the pointer for one read, across a TV 2 wide.
-const POINTER_STEP: f32 = 0.03;
+const REMOTE_READS_PER_SECOND: f32 = 200.0;
+/// How far a stick moves the pointer in one read, across a TV 2 wide.
+const POINTER_STEP: f32 = 1.8 / REMOTE_READS_PER_SECOND;
 const DEAD_ZONE: f32 = 0.15;
 /// The touch panel's range in both directions.
 const PANEL: f32 = 4096.0;
@@ -95,12 +96,16 @@ pub struct HostInput {
 
 impl Default for HostInput {
     fn default() -> Self {
-        Self::new(Bindings::gamepad())
+        Self::new(Bindings::gamepad(), Motion::default())
     }
 }
 
 impl HostInput {
-    pub fn new(bindings: Bindings) -> Self {
+    pub fn remote() -> Self {
+        Self::new(Bindings::remote(), Motion::read_at(REMOTE_READS_PER_SECOND))
+    }
+
+    fn new(bindings: Bindings, motion: Motion) -> Self {
         Self {
             keys: Held::default(),
             pad: Held::default(),
@@ -110,7 +115,7 @@ impl HostInput {
             settings: InputSettings::default(),
             bindings,
             pointer: (0.0, 0.0),
-            motion: Motion::default(),
+            motion,
         }
     }
 
@@ -224,15 +229,20 @@ impl HostInput {
         (if positive { value } else { -value }).clamp(0.0, 1.0)
     }
 
-    /// The Wii Remote as the next read finds it.
-    pub fn remote_sample(&mut self) -> RemoteSample {
+    /// The Wii Remote as the next read finds it. Held sideways it points at
+    /// the player's hand, not at the TV.
+    pub fn remote_sample(&mut self, sideways: bool) -> RemoteSample {
         let pushed = self.read_pushed();
+        if sideways {
+            return remote_holding(turned_sideways(pushed.buttons), 0, None);
+        }
         let (x, y) = stick(pushed.point);
         self.point_at(
             self.pointer.0 + x * POINTER_STEP,
             self.pointer.1 - y * POINTER_STEP,
         );
-        remote_holding(turned_sideways(pushed.buttons), 0, Some(self.pointer))
+        self.motion.aim(self.pointer, (x, y));
+        remote_holding(pushed.buttons, 0, Some(self.pointer)).moved(&self.motion.read())
     }
 
     pub fn point_at(&mut self, x: f32, y: f32) {
@@ -455,7 +465,7 @@ mod tests {
         bindings.assign(Device::KeyboardAndMouse, "zr", "mouse back");
         bindings.assign(Device::KeyboardAndMouse, "left_stick_up", "t");
         bindings.assign(Device::Controller, "a", "left stick up");
-        let mut input = HostInput::new(bindings);
+        let mut input = HostInput::new(bindings, Motion::default());
         input.key(Input::Mouse(4), true);
         input.key(Input::Key(23), true);
         let sample = input.sample();

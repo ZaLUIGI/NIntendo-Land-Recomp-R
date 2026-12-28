@@ -82,6 +82,8 @@ pub struct TitleConfig<'a> {
     pub hooks: &'a [(u32, &'a [u8])],
     /// Ranges in which no thread's turn ends.
     pub whole_code: &'a [(u32, u32)],
+    /// A word's address, and its values while remotes are held on their side.
+    pub sideways_remote: (u32, &'a [u32]),
 }
 
 /// The executor of nl-machine, freed with the title.
@@ -122,6 +124,7 @@ pub struct Core {
     pub sound: NlSound,
     coreinit: NlCoreinit,
     memory: GuestRam,
+    sideways_remote: (u32, Vec<u32>),
     /// What ended the last call that could not say why.
     thrown: RefCell<Option<Failure>>,
     /// Why the last sound frame failed.
@@ -132,6 +135,13 @@ impl Core {
     pub fn memory(&self) -> &MemoryState {
         // SAFETY: the memory lives as long as the title.
         unsafe { nl_machine::state(&self.memory.0) }
+    }
+
+    /// Whether the game now wants the Wii Remotes held on their side.
+    pub fn wants_sideways_remote(&self) -> bool {
+        let (address, values) = &self.sideways_remote;
+        let now = self.memory().read32(*address, 0);
+        !values.is_empty() && now.is_ok_and(|now| values.contains(&now))
     }
 
     /// None while the title is put together.
@@ -261,6 +271,7 @@ impl Title {
             sound: NlSound::default(),
             coreinit: NlCoreinit::default(),
             memory,
+            sideways_remote: (config.sideways_remote.0, config.sideways_remote.1.to_vec()),
             thrown: RefCell::new(None),
             sound_failure: RefCell::new(None),
         });
@@ -677,6 +688,7 @@ mod tests {
             shared_font: None,
             hooks: &[],
             whole_code: &[],
+            sideways_remote: (0, &[]),
         };
         Title::new(image, &config).ok().unwrap()
     }

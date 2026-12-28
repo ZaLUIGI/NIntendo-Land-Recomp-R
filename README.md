@@ -206,6 +206,7 @@ to get the SHA-256 fingerprint and entry point, and fill in `[target]`:
 | `[port]` | `fullscreen`, `gamepad_window`, `controllers` |
 | `[hle_hooks]` | Guest block address to native routine hook table |
 | `[whole_code]` | Address ranges where thread turns never yield |
+| `[sideways_remote]` | `address` of a word and its `values` while Wii Remotes are held sideways |
 
 `nWiiUAnalyzer/Ghidra/ExportWiiUProfile.java` can generate a starting profile
 and symbol CSV from Ghidra with GhidraRPXLoader.

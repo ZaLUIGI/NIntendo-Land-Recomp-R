@@ -83,9 +83,8 @@ impl NlScheduler {
             let cpu = &mut (*context).cpu;
             cpu.gpr[1] = called_stack(cpu.gpr[1]);
             cpu.gpr[3] = callback.argument;
-            if callback.alarm {
-                cpu.gpr[4] = thread;
-            }
+            // A finished request tells its callback 0, for success.
+            cpu.gpr[4] = if callback.alarm { thread } else { 0 };
         }
         Ok(())
     }

@@ -708,6 +708,66 @@ fn a_connected_remote_is_found_and_read() {
     assert_eq!((missing, game.word(error)), (Ok(0), -2_i32 as u32));
 }
 
+unsafe extern "C" fn counted_reads(reads: *mut c_void, remote: u32, status: *mut u8) -> bool {
+    // SAFETY: the tests pass a cell for the context and room for a status.
+    unsafe {
+        let reads = &*reads.cast::<Cell<u32>>();
+        reads.set(reads.get() + 1);
+        status.cast::<[u8; 4]>().write(reads.get().to_be_bytes());
+    }
+    remote == 1
+}
+
+#[test]
+fn a_remote_gives_its_newest_sample_first_and_200_a_second() {
+    let reads = Cell::new(0);
+    let mut remotes = pads::remotes(NlControllers {
+        context: (&raw const reads).cast_mut().cast(),
+        has_remote: second_remote,
+        read_remote: counted_reads,
+        ..NO_CONTROLLERS
+    });
+    let mut game = Game::default();
+    let mut read = |room| game.call(&mut remotes, "KPADReadEx", &[1, BASE, room, 0]);
+    assert_eq!([read(16), read(16), read(16)], [Ok(3), Ok(3), Ok(4)]);
+    let newest_first = [0, 1, 2, 3].map(|sample| game.word(BASE + 0xF0 * sample));
+    assert_eq!(newest_first, [10, 9, 8, 7]);
+    let pressed = [0, 1, 2, 3].map(|sample| game.word(BASE + 0xF0 * sample + 4));
+    assert_eq!(pressed, newest_first.map(|held| held & !6));
+}
+
+#[test]
+fn a_remote_has_its_gyro_built_in() {
+    let held = Cell::new(0);
+    let mut remotes = pads::remotes(NlControllers {
+        context: (&raw const held).cast_mut().cast(),
+        has_remote: second_remote,
+        read_remote: second_remote_buttons,
+        ..NO_CONTROLLERS
+    });
+    let mut game = Game::default();
+    let callback = 0x0200_0000;
+    let mut ask = |remote| {
+        let found = game.call(
+            &mut remotes,
+            "WPADIsMplsAttached",
+            &[remote, BASE, callback],
+        );
+        (found, game.word(BASE), game.clock.callbacks.len())
+    };
+    assert_eq!(ask(0), (Ok(u32::MAX), 0, 0));
+    assert_eq!(ask(1), (Ok(0), 1, 1));
+    assert_eq!(game.clock.callbacks, [(callback, 1, true)]);
+
+    let mut kind_after = |symbol| {
+        game.call(&mut remotes, symbol, &[1, 5]).unwrap();
+        game.call(&mut remotes, "WPADProbe", &[1, BASE]).unwrap();
+        game.word(BASE)
+    };
+    assert_eq!(kind_after("KPADEnableMpls"), 5);
+    assert_eq!(kind_after("KPADDisableMpls"), 0);
+}
+
 #[test]
 fn touch_calibration_scales_to_gamepad_screen() {
     let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_CONTROLLERS));

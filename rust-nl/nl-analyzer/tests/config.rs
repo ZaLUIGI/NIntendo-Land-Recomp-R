@@ -97,6 +97,13 @@ fn whole_code_names_a_start_and_an_end() {
 }
 
 #[test]
+fn a_word_tells_when_remotes_are_sideways() {
+    let text = "project_name = \"x\"\n[sideways_remote]\naddress = 0x1000\nvalues = \"1, 0x4\"\n";
+    let sideways = parse(text).sideways_remote;
+    assert_eq!((sideways.address, sideways.values), (0x1000, vec![1, 4]));
+}
+
+#[test]
 fn whole_code_must_not_be_empty() {
     let text = "project_name = \"x\"\n[whole_code]\n\"1000\" = \"1000\"\n";
     assert_refused(text, "must end after its start");

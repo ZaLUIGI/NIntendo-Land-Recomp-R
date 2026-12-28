@@ -3,6 +3,7 @@
 
 use crate::buttons::{gamepad, remote};
 use crate::gamepad::GamepadSample;
+use crate::motion::MotionReading;
 
 /// Bytes in one sample, as the game's read call fills it.
 pub const REMOTE_SAMPLE_SIZE: usize = 0xF0;
@@ -12,6 +13,7 @@ const PRESSED: usize = 0x04;
 const RELEASED: usize = 0x08;
 const ACCELERATION: usize = 0x0C;
 const ACCELERATION_LENGTH: usize = 0x18;
+const ACCELERATION_CHANGE: usize = 0x1C;
 const POINTER: usize = 0x20;
 /// How level the remote is held, as a direction.
 const POINTER_LEVEL: usize = 0x34;
@@ -20,6 +22,9 @@ const DEVICE_TYPE: usize = 0x5C;
 const ERROR: usize = 0x5D;
 const POINTER_VALID: usize = 0x5E;
 const DATA_FORMAT: usize = 0x5F;
+const TURNING: usize = 0xB0;
+const TURNED: usize = 0xBC;
+const DIRECTION: usize = 0xC8;
 
 /// A plain remote with no extension.
 const DEVICE_CORE: u8 = 0;
@@ -67,6 +72,26 @@ impl RemoteSample {
         self.word(RELEASED)
     }
 
+    /// The same reading from a remote that is moved about.
+    pub fn moved(mut self, motion: &MotionReading) -> Self {
+        put_floats(&mut self, ACCELERATION, &motion.acceleration);
+        let pull = motion.acceleration.map(|part| part * part);
+        put_floats(
+            &mut self,
+            ACCELERATION_LENGTH,
+            &[pull.iter().sum::<f32>().sqrt()],
+        );
+        put_floats(
+            &mut self,
+            ACCELERATION_CHANGE,
+            &[motion.acceleration_change],
+        );
+        put_floats(&mut self, TURNING, &motion.turning);
+        put_floats(&mut self, TURNED, &motion.turned);
+        put_floats(&mut self, DIRECTION, motion.direction.as_flattened());
+        self
+    }
+
     fn word(&self, offset: usize) -> u32 {
         u32::from_be_bytes(self.0[offset..offset + 4].try_into().unwrap())
     }
@@ -109,9 +134,7 @@ pub fn remote_holding(held: u32, held_before: u32, pointer: Option<(f32, f32)>) 
     put_word(&mut sample, HELD, held);
     put_word(&mut sample, PRESSED, held & !held_before);
     put_word(&mut sample, RELEASED, held_before & !held);
-    for (axis, value) in AT_REST.into_iter().enumerate() {
-        put_word(&mut sample, ACCELERATION + 4 * axis, value.to_bits());
-    }
+    put_floats(&mut sample, ACCELERATION, &AT_REST);
     put_word(&mut sample, ACCELERATION_LENGTH, 1.0_f32.to_bits());
     sample.0[DEVICE_TYPE] = DEVICE_CORE;
     sample.0[ERROR] = NO_ERROR;
@@ -127,6 +150,12 @@ pub fn remote_holding(held: u32, held_before: u32, pointer: Option<(f32, f32)>) 
     sample
 }
 
+fn put_floats(sample: &mut RemoteSample, offset: usize, values: &[f32]) {
+    for (index, value) in values.iter().enumerate() {
+        put_word(sample, offset + 4 * index, value.to_bits());
+    }
+}
+
 fn put_word(sample: &mut RemoteSample, offset: usize, value: u32) {
     sample.0[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
 }
@@ -134,6 +163,16 @@ fn put_word(sample: &mut RemoteSample, offset: usize, value: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_remote_tells_how_hard_it_is_pulled() {
+        let motion = MotionReading {
+            acceleration: [3.0, 0.0, -4.0],
+            ..MotionReading::default()
+        };
+        let sample = remote_holding(0, 0, None).moved(&motion);
+        assert_eq!(f32::from_bits(sample.word(ACCELERATION_LENGTH)), 5.0);
+    }
 
     fn pad(held: u32) -> GamepadSample {
         let mut sample = GamepadSample::default();

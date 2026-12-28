@@ -10,7 +10,11 @@ const DEVICE_NOT_FOUND: u32 = 253;
 const READ_NO_CONTROLLER: u32 = -2_i32 as u32;
 const REMOTES: usize = 4;
 const REMOTE_STATUS_SIZE: usize = 0xF0;
+/// Titles read once a frame and get what the remote has sent since.
+const READS_PER_SECOND: u32 = 60;
+const REMOTE_SAMPLES_PER_SECOND: u32 = 200;
 const REMOTE_TYPE_OFFSET: usize = 0x5C;
+const REMOTE_WITH_MOTION: u8 = 5;
 const REMOTE_BATTERY_FULL: u32 = 4;
 const SPEAKER_VOLUME: u32 = 64;
 const UNIFIED_STATUS_SIZE: u32 = 0x44;
@@ -41,8 +45,26 @@ struct Remote {
     drift_mode: u32,
     dpd_revise: bool,
     held: u32,
-    /// As the last reading had it.
-    device_type: u8,
+    /// Whether the title asked for the readings of the gyro.
+    has_motion: bool,
+    /// The part of a sample not handed out yet, in shares of a frame's reads.
+    sample_part: u32,
+}
+
+impl Remote {
+    fn new_samples(&mut self) -> u32 {
+        let due = self.sample_part + REMOTE_SAMPLES_PER_SECOND;
+        self.sample_part = due % READS_PER_SECOND;
+        due / READS_PER_SECOND
+    }
+
+    fn device_type(&self) -> u8 {
+        if self.has_motion {
+            REMOTE_WITH_MOTION
+        } else {
+            0
+        }
+    }
 }
 
 pub struct Remotes {
@@ -61,23 +83,29 @@ impl Remotes {
             && unsafe { (self.source.has_remote)(self.source.context, remote) }
     }
 
-    /// Fills in one reading, with the buttons pressed and released since the
-    /// last one. Returns false if the remote is not connected.
-    fn read(&mut self, index: u32, status: &mut [u8; REMOTE_STATUS_SIZE]) -> bool {
+    /// Reads the samples taken since the last read, the newest first, up to
+    /// `room`. Each tells of the buttons pressed and released since then.
+    /// Returns nothing if the remote is not connected.
+    fn read(&mut self, index: u32, room: u32) -> Vec<[u8; REMOTE_STATUS_SIZE]> {
         // SAFETY: as above, and the status has the size it asks for.
         let read = |source: &NlControllers, status: &mut [u8; REMOTE_STATUS_SIZE]| unsafe {
             (source.read_remote)(source.context, index, status.as_mut_ptr())
         };
         let Some(remote) = self.remotes.get_mut(index as usize) else {
-            return false;
+            return Vec::new();
         };
-        if !read(&self.source, status) {
-            remote.held = 0;
-            return false;
+        let count = remote.new_samples().min(room) as usize;
+        let mut samples = vec![[0; REMOTE_STATUS_SIZE]; count];
+        let before = remote.held;
+        for status in samples.iter_mut().rev() {
+            if !read(&self.source, status) {
+                remote.held = 0;
+                return Vec::new();
+            }
+            remote.held = tell_changes(status, before);
+            status[REMOTE_TYPE_OFFSET] = remote.device_type();
         }
-        remote.held = tell_changes(status, remote.held);
-        remote.device_type = status[REMOTE_TYPE_OFFSET];
-        true
+        samples
     }
 }
 
@@ -102,7 +130,8 @@ pub fn remotes(source: NlControllers) -> Module<Remotes> {
         drift_mode: DRIFT_STANDARD,
         dpd_revise: false,
         held: 0,
-        device_type: 0,
+        has_motion: false,
+        sample_part: 0,
     };
     let remotes = Remotes {
         source,
@@ -158,7 +187,7 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
     },
     Call {
         symbol: "WPADIsMplsAttached",
-        run: |_, guest| guest.answer(0),
+        run: find_motion,
     },
     Call {
         symbol: "WPADControlSpeaker",
@@ -210,11 +239,11 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
     },
     Call {
         symbol: "KPADEnableMpls",
-        run: IGNORE_REMOTE,
+        run: |remotes, guest| set_motion(remotes, guest, true),
     },
     Call {
         symbol: "KPADDisableMpls",
-        run: IGNORE_REMOTE,
+        run: |remotes, guest| set_motion(remotes, guest, false),
     },
     Call {
         symbol: "KPADSetMplsDirection",
@@ -335,7 +364,9 @@ static GAMEPAD_CALLS: &[Call<Gamepads>] = &[
 
 fn probe(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
     if remotes.is_connected(guest.gpr[3]) {
-        let device = remotes.asked(guest).map_or(0, |remote| remote.device_type);
+        let device = remotes
+            .asked(guest)
+            .map_or(0, |remote| remote.device_type());
         if guest.gpr[4] != 0 {
             guest.write_word(guest.gpr[4], device.into())?;
         }
@@ -345,6 +376,24 @@ fn probe(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
         guest.write_word(guest.gpr[4], DEVICE_NOT_FOUND)?;
     }
     guest.answer(NO_CONTROLLER)
+}
+
+/// Every remote has the gyro built in. The answer comes through a callback.
+fn find_motion(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+    let [remote, output, callback] = [3, 4, 5].map(|index| guest.gpr[index]);
+    if !remotes.is_connected(remote) {
+        return guest.answer(NO_CONTROLLER);
+    }
+    guest.write_word(output, 1)?;
+    guest.console.queue_callback(callback, remote, true)?;
+    guest.answer(0)
+}
+
+fn set_motion(remotes: &mut Remotes, guest: &Guest, enabled: bool) -> Result<(), Fault> {
+    if let Some(remote) = remotes.asked(guest) {
+        remote.has_motion = enabled;
+    }
+    Ok(())
 }
 
 fn init_remotes(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
@@ -366,16 +415,19 @@ fn remote_battery(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault>
 
 fn read_remote(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
     let [index, output, room, error_output] = [3, 4, 5, 6].map(|index| guest.gpr[index]);
-    let mut status = [0; REMOTE_STATUS_SIZE];
-    let has_read = room != 0 && remotes.read(index, &mut status);
-    if has_read {
-        guest.memory.write(output, &status)?;
+    let samples = remotes.read(index, room);
+    if !samples.is_empty() {
+        guest.memory.write(output, samples.as_flattened())?;
     }
     if error_output != 0 {
-        let error = if has_read { 0 } else { READ_NO_CONTROLLER };
+        let error = if samples.is_empty() {
+            READ_NO_CONTROLLER
+        } else {
+            0
+        };
         guest.write_word(error_output, error)?;
     }
-    guest.answer(has_read.into())
+    guest.answer(samples.len() as u32)
 }
 
 fn set_motion_work(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
