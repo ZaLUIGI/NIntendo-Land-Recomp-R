@@ -615,6 +615,19 @@ mod tests {
     }
 
     #[test]
+    fn macro_tiles_spread_over_pipes_and_banks() {
+        let offset = |x, y, swizzle| surface_pixel_offset(x, y, 64, 4, swizzle, 4);
+        // One bit of pipe at 8, two bits of bank at 9.
+        assert_eq!(
+            [0, 8, 16, 24].map(|x| offset(x, 0, 0)),
+            [0, 0x300, 0x400, 0x700]
+        );
+        assert_eq!(offset(32, 0, 0), 0x800);
+        assert_eq!(offset(0, 0, 0x300), 0x300);
+        assert_eq!(offset(0, 0, 0x700), 0x700);
+    }
+
+    #[test]
     fn hiz_info_aligns_and_checks_overflow() {
         let mut ram = Ram(vec![0; 0x100]);
         write_be32(&mut ram, BASE + 0x08, 720).unwrap();

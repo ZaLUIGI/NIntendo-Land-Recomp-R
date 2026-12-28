@@ -1,3 +1,7 @@
+mod harness;
+mod instructions;
+mod run;
+
 use std::ffi::{CStr, c_void};
 
 use nl_guest::NlText;

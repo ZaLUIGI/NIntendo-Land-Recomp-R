@@ -248,6 +248,9 @@ fn a_bad_address_leaves_a_save_as_it_was() {
     title.text(MODE, "w");
     let open = [CLIENT, COMMAND, 255, PATH, MODE, 4, ALL];
     assert_eq!(title.try_call("SAVEOpenFile", &open), Err(Fault));
+    title.text(PATH, "new.dat");
+    assert_eq!(title.try_call("SAVEOpenFile", &open), Err(Fault));
+    assert!(!title.root.join("save/slot-255/new.dat").exists());
     let handle = title.word(HANDLE);
     let write = [CLIENT, COMMAND, BUFFER, 1, 0x20000, handle, 0, ALL];
     assert_eq!(title.try_call("FSWriteFile", &write), Err(Fault));
@@ -294,6 +297,7 @@ fn an_error_the_title_does_not_handle_is_fatal() {
     title.text(PATH, "/vol/content/none");
     let stat = |mask| [CLIENT, COMMAND, PATH, BUFFER, mask];
     assert_eq!(title.call("FSGetStat", &stat(ALL)), -6);
+    assert_eq!(title.last_error(), -0x30017);
     assert_eq!(title.call("FSGetStat", &stat(0)), FATAL);
 }
 
@@ -406,4 +410,148 @@ fn handle_ownership_modes_and_lifecycle_errors() {
     assert_eq!(title.call("SAVEInit", &[]), -6);
     assert_eq!(title.call("SAVEInitSaveDir", &[1]), -6);
     assert_eq!(title.open_save(1, "missing.bin", "w"), -6);
+}
+
+const STAT: u32 = BASE + 0xA00;
+const DIRECTORY_FLAG: u32 = 0x8000_0000;
+const FILE_FLAG: u32 = 0x0100_0000;
+
+/// Flags, permissions and size, with every other field of the stat zero.
+fn stat_fields(title: &mut Title) -> [u32; 3] {
+    let fields = [0, 4, 0x10].map(|offset| title.word(STAT + offset));
+    assert_eq!(title.word(STAT + 0x14), fields[2]);
+    for offset in (0x18..0x34).step_by(4).chain([0x60]) {
+        assert_eq!(title.word(STAT + offset), 0, "{offset:#x}");
+    }
+    fields
+}
+
+#[test]
+fn a_file_stat_is_packed_for_the_title() {
+    let mut title = Title::new();
+    title.text(PATH, "/vol/content/Common/b.bin");
+    title.game.set_word(STAT + 0x60, 0xAAAA_AAAA);
+    let arguments = [CLIENT, COMMAND, PATH, STAT, ALL];
+    assert_eq!(title.call("FSGetStat", &arguments), OK);
+    assert_eq!(stat_fields(&mut title), [FILE_FLAG, 0o444, 6]);
+}
+
+#[test]
+fn a_write_to_content_is_a_permission_error() {
+    let mut title = Title::new();
+    assert_eq!(title.open("/vol/content/Common/b.bin", "r"), OK);
+    assert_eq!(title.write("X"), -10);
+    let code = title.call("FSGetLastErrorCodeForViewer", &[CLIENT]);
+    assert_eq!(code, -0x3001A);
+}
+
+#[test]
+fn asking_for_state_notices_leaves_the_volume_ready() {
+    let mut title = Title::new();
+    title.game.set_word(BUFFER, 0x1111_1111);
+    title.call("FSSetStateChangeNotification", &[CLIENT, BUFFER]);
+    assert_eq!(title.call("FSGetVolumeState", &[CLIENT]), 1);
+}
+
+#[test]
+fn a_save_slot_is_a_folder_the_title_can_open_and_stat() {
+    let mut title = Title::new();
+    assert_eq!(title.call("SAVEInitSaveDir", &[2]), OK);
+    title.text(PATH, "");
+    let stat = [CLIENT, COMMAND, 2, PATH, STAT, ALL];
+    assert_eq!(title.call("SAVEGetStat", &stat), OK);
+    assert_eq!(stat_fields(&mut title), [DIRECTORY_FLAG, 0o777, 0]);
+    let open = [CLIENT, COMMAND, 2, PATH, HANDLE, ALL];
+    assert_eq!(title.call("SAVEOpenDir", &open), OK);
+    let handle = title.word(HANDLE);
+    let close = [CLIENT, COMMAND, handle, ALL];
+    assert_eq!(title.call("FSCloseDir", &close), OK);
+}
+
+#[test]
+fn the_shared_slot_needs_no_folder_of_its_own() {
+    let mut title = Title::new();
+    title.text(PATH, "save.dat");
+    let stat = [CLIENT, COMMAND, 255, PATH, STAT, ALL];
+    assert_eq!(title.call("SAVEGetStat", &stat), -6);
+    assert_eq!(title.open_save(255, "save.dat", "w"), OK);
+    assert_eq!(title.call("SAVEGetStat", &stat), OK);
+}
+
+#[test]
+fn a_listing_ends_with_its_own_error_and_clears_the_entry_tail() {
+    let mut title = Title::new();
+    title.text(PATH, "/vol/content/Common");
+    let open = [CLIENT, COMMAND, PATH, HANDLE, ALL];
+    assert_eq!(title.call("FSOpenDir", &open), OK);
+    let handle = title.word(HANDLE);
+    let next = [CLIENT, COMMAND, handle, BUFFER, ALL];
+    for _ in 0..2 {
+        title.game.bytes(BUFFER, 0x164).fill(0xAA);
+        assert_eq!(title.call("FSReadDir", &next), OK);
+        assert_eq!(title.buffer(0x164)[0x163], 0);
+    }
+    assert_eq!(title.call("FSReadDir", &next), -2);
+    assert_eq!(title.last_error(), -0x30004);
+}
+
+#[test]
+fn files_and_folders_take_handles_from_one_count() {
+    let mut title = Title::new();
+    assert_eq!(title.open("/vol/content/Common/b.bin", "r"), OK);
+    let file = title.word(HANDLE);
+    title.text(PATH, "/vol/content/Common");
+    let open = [CLIENT, COMMAND, PATH, HANDLE, ALL];
+    assert_eq!(title.call("FSOpenDir", &open), OK);
+    assert!(file != 0 && title.word(HANDLE) > file);
+}
+
+#[test]
+fn calls_before_the_library_starts_are_fatal() {
+    let mut title = Title::new();
+    title.files = Files::new(Roots::new(&title.root, None));
+    assert_eq!(title.call("FSAddClient", &[CLIENT, ALL]), FATAL);
+}
+
+#[test]
+fn a_command_block_must_be_initialized() {
+    let mut title = Title::new();
+    title.text(PATH, "/vol/content/Common/b.bin");
+    let arguments = [CLIENT, COMMAND + 0x2000, PATH, STAT, ALL];
+    assert_eq!(title.call("FSGetStat", &arguments), FATAL);
+    assert_eq!(title.last_error(), -0x30021);
+}
+
+#[test]
+fn every_way_of_opening_a_save_is_accepted() {
+    let mut title = Title::new();
+    assert_eq!(title.call("SAVEInitSaveDir", &[7]), OK);
+    for mode in [
+        "w", "wb", "w+", "w+b", "a", "ab", "a+", "a+b", "r", "rb", "r+", "r+b",
+    ] {
+        assert_eq!(title.open_save(7, "modes.bin", mode), OK, "{mode}");
+    }
+}
+
+#[test]
+fn content_opens_for_no_kind_of_writing() {
+    let mut title = Title::new();
+    for mode in ["r+", "w", "w+", "a", "a+"] {
+        let status = title.open("/vol/content/Common/b.bin", mode);
+        assert_eq!(status, -10, "{mode}");
+    }
+}
+
+#[test]
+fn a_file_longer_than_one_chunk_is_read_whole() {
+    let mut title = Title::new();
+    let content: Vec<u8> = (0..0x1_0005u32).map(|byte| byte as u8).collect();
+    fs::write(title.root.join("content/big.bin"), &content).unwrap();
+    assert_eq!(title.open("/vol/content/big.bin", "r"), OK);
+    let handle = title.word(HANDLE);
+    let big = BASE + 0x2000;
+    title.game.ram.0.resize(0x2000 + content.len(), 0);
+    let read = [CLIENT, COMMAND, big, 1, 0x1_0005, handle, 0, ALL];
+    assert_eq!(title.call("FSReadFile", &read), 0x1_0005);
+    assert_eq!(title.game.bytes(big, content.len()), content);
 }

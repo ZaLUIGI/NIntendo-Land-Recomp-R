@@ -1,3 +1,5 @@
+mod devices;
+
 use std::cell::Cell;
 use std::ffi::c_void;
 
@@ -7,8 +9,8 @@ use zlib_rs::{DeflateConfig, adler32::adler32, compress_slice, crc32::crc32};
 
 use crate::format::Field;
 use crate::{
-    NlGamepad, TICKS_PER_SECOND, act, alarm, boss, cache, camera, libraries, microphone, mptask,
-    olv, pads, process, registers, report, unit_heap, zlib,
+    NlGamepad, TICKS_PER_SECOND, act, boss, cache, camera, libraries, mptask, olv, pads, process,
+    registers, report, unit_heap, zlib,
 };
 
 const OUTSIDE: u32 = 4;
@@ -317,41 +319,6 @@ fn camera_frames_come_back_black_one_after_the_other() {
 }
 
 #[test]
-fn the_microphone_wraps_and_drops_the_oldest_samples() {
-    let (mut game, mut microphone) = (Game::default(), microphone::library());
-    let (ring, status, samples) = (BASE, BASE + 0x40, BASE + 0x100);
-    game.set_word(ring, 100);
-    game.set_word(ring + 4, samples);
-    game.bytes(samples, 202).fill(0xFF);
-    assert_eq!(
-        game.call(&mut microphone, "MICOpen", &[0]),
-        Ok(-7_i32 as u32)
-    );
-    assert_eq!(
-        game.call(&mut microphone, "MICInit", &[0, 0, ring, 0]),
-        Ok(0)
-    );
-    assert_eq!(game.call(&mut microphone, "MICOpen", &[0]), Ok(0));
-    let mut after = |ticks, consumed| {
-        game.clock.ticks = ticks;
-        game.call(&mut microphone, "MICSetDataConsumed", &[0, consumed])
-            .unwrap();
-        game.call(&mut microphone, "MICGetStatus", &[0, status])
-            .unwrap();
-        (
-            game.word(status),
-            game.word(status + 4),
-            game.word(status + 8),
-        )
-    };
-    assert_eq!(after(TICKS_PER_SECOND.div_ceil(500), 60), (7, 4, 60));
-    assert_eq!(after(TICKS_PER_SECOND.div_ceil(250), 0), (7, 68, 60));
-    assert_eq!(after(TICKS_PER_SECOND, 0), (7, 99, 1));
-    assert!(game.bytes(samples, 200).iter().all(|&byte| byte == 0));
-    assert_eq!(game.bytes(samples + 200, 2), [0xFF, 0xFF]);
-}
-
-#[test]
 fn each_core_hands_out_its_own_cache() {
     let (mut game, mut caches) = (Game::default(), cache::library());
     let base = 0xFFC0_0000;
@@ -495,32 +462,6 @@ fn an_unset_variable_is_empty_and_the_capture_permission_is_kept() {
     let mut allow = |allowed| game.call(&mut title, "OSSetScreenCapturePermission", &[allowed]);
     assert_eq!(allow(0), Ok(1));
     assert_eq!(allow(1), Ok(0));
-}
-
-#[test]
-fn alarms_are_armed_and_cancelled() {
-    let (mut game, mut alarms) = (Game::default(), alarm::library());
-    let handler = 0x0200_0000;
-    let refused = game.call(&mut alarms, "OSSetAlarm", &[BASE, 0, 0, 100, handler]);
-    assert_eq!(refused, Err(Fault));
-
-    game.clock.ticks = 1000;
-    game.call(&mut alarms, "OSCreateAlarm", &[BASE]).unwrap();
-    game.call(&mut alarms, "OSSetAlarm", &[BASE, 0, 0, 100, handler])
-        .unwrap();
-    assert_eq!(game.clock.alarms, [(BASE, 1100, 0, handler)]);
-    assert_eq!((game.word(BASE + 0x1C), game.word(BASE + 0x3C)), (1100, 1));
-
-    let periodic = [BASE, 0, 0, 0, 1, 2, handler];
-    game.call(&mut alarms, "OSSetPeriodicAlarm", &periodic)
-        .unwrap();
-    let period = (1 << 32) + 2;
-    assert_eq!(game.clock.alarms, [(BASE, 1000 + period, period, handler)]);
-
-    assert_eq!(game.call(&mut alarms, "OSCancelAlarm", &[BASE]), Ok(1));
-    assert_eq!(game.call(&mut alarms, "OSCancelAlarm", &[BASE]), Ok(0));
-    assert_eq!(game.word(BASE + 0x3C), 0);
-    assert_eq!(game.clock.woken, [BASE, BASE]);
 }
 
 const STREAM: u32 = BASE;

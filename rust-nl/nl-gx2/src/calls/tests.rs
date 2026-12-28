@@ -1,9 +1,20 @@
 //! Behaviour of the calls.
 
+mod context;
+mod display_lists;
+mod draw;
+mod samplers;
+mod scan_out;
+mod shaders;
+mod state;
+mod surfaces;
+mod system;
+
 use std::ffi::c_void;
+use std::ops::Range;
 
 use nl_guest::testing::{BASE, Game, Ram};
-use nl_guest::{Fault, Memory, NlAccess, NlHook};
+use nl_guest::{Fault, Guest, Library, Memory, NlAccess, NlHook};
 
 use super::Gx2Calls;
 use crate::display_list::Replayed;
@@ -23,7 +34,11 @@ struct WithArena<'a> {
 
 impl Memory for WithArena<'_> {
     fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
-        self.game.read(address, bytes)
+        let Some(start) = address.checked_sub(ARENA) else {
+            return self.game.read(address, bytes);
+        };
+        bytes.copy_from_slice(&self.arena[start as usize..][..bytes.len()]);
+        Ok(())
     }
 
     fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Fault> {
@@ -35,6 +50,9 @@ impl Memory for WithArena<'_> {
     }
 
     fn check(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        if address >= ARENA {
+            return Ok(());
+        }
         self.game.check(address, length, access)
     }
 
@@ -43,9 +61,96 @@ impl Memory for WithArena<'_> {
     }
 }
 
+/// What stopped a call: where, how many bytes, and why when it says.
+#[derive(Debug, PartialEq)]
+struct Refusal {
+    address: u32,
+    length: u32,
+    access: NlAccess,
+    reason: String,
+}
+
+/// Memory with parts that are missing or read-only, which keeps the first refusal.
+struct Watched {
+    ram: Ram,
+    unmapped: Vec<Range<u32>>,
+    read_only: Vec<Range<u32>>,
+    refusal: std::cell::RefCell<Option<Refusal>>,
+}
+
+impl Default for Watched {
+    fn default() -> Self {
+        Self {
+            ram: Ram(Vec::new()),
+            unmapped: Vec::new(),
+            read_only: Vec::new(),
+            refusal: Default::default(),
+        }
+    }
+}
+
+impl Watched {
+    fn note(&self, address: u32, length: u32, access: NlAccess, reason: &str) -> Fault {
+        self.refusal.borrow_mut().get_or_insert(Refusal {
+            address,
+            length,
+            access,
+            reason: reason.to_owned(),
+        });
+        Fault
+    }
+
+    fn allow(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        let end = address.saturating_add(length);
+        let hits = |range: &Range<u32>| address < range.end && range.start < end;
+        let denied = self.unmapped.iter().any(hits)
+            || access == NlAccess::Write && self.read_only.iter().any(hits)
+            || self.ram.check(address, length, access).is_err();
+        if denied {
+            Err(self.note(address, length, access, ""))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn refusal(&self) -> Refusal {
+        self.refusal.borrow_mut().take().expect("a refusal")
+    }
+}
+
+impl Memory for Watched {
+    fn read(&self, address: u32, bytes: &mut [u8]) -> Result<(), Fault> {
+        self.allow(address, bytes.len() as u32, NlAccess::Read)?;
+        self.ram.read(address, bytes)
+    }
+
+    fn write(&mut self, address: u32, bytes: &[u8]) -> Result<(), Fault> {
+        self.allow(address, bytes.len() as u32, NlAccess::Write)?;
+        self.ram.write(address, bytes)
+    }
+
+    fn check(&self, address: u32, length: u32, access: NlAccess) -> Result<(), Fault> {
+        self.allow(address, length, access)
+    }
+
+    fn refuse(&mut self, reason: &str, address: u32, access: NlAccess) -> Fault {
+        self.note(address, 0, access, reason)
+    }
+}
+
+fn invoke(calls: &mut Gx2Calls, mut guest: Guest, symbol: &str) -> Result<u32, Fault> {
+    let index = (0..calls.len())
+        .find(|&index| calls.name(index).symbol == symbol)
+        .expect("the library has the call");
+    calls.call(index, &mut guest)?;
+    Ok(guest.gpr[3])
+}
+
 struct Title {
     game: Game,
     calls: Gx2Calls,
+    /// The calls registered for display lists, in command order.
+    symbols: Vec<&'static str>,
 }
 
 impl Title {
@@ -53,6 +158,7 @@ impl Title {
         Self {
             game: Game::default(),
             calls: Gx2Calls(Shared::default()),
+            symbols: Vec::new(),
         }
     }
 
@@ -71,6 +177,99 @@ impl Title {
             run: unused,
         };
         self.calls.0.borrow_mut().events = Some(Subscriber::Hook(hook));
+    }
+
+    /// Grows the memory to reach `length` bytes past its start.
+    fn grow(&mut self, length: usize) {
+        self.game.ram.0.resize(length, 0);
+    }
+
+    fn set_words(&mut self, address: u32, words: &[u32]) {
+        for (index, &word) in words.iter().enumerate() {
+            self.game.set_word(address + index as u32 * 4, word);
+        }
+    }
+
+    fn words<const N: usize>(&mut self, address: u32) -> [u32; N] {
+        std::array::from_fn(|index| self.game.word(address + index as u32 * 4))
+    }
+
+    fn set_floats(&mut self, values: &[f32]) {
+        for (register, &value) in self.game.fpr[1..].iter_mut().zip(values) {
+            register[0] = f64::from(value).to_bits();
+        }
+    }
+
+    /// Calls `symbol` with the memory behind `watched`.
+    fn call_watched(
+        &mut self,
+        watched: &mut Watched,
+        symbol: &str,
+        arguments: &[u32],
+    ) -> Result<u32, Fault> {
+        let game = &mut self.game;
+        game.gpr[3..3 + arguments.len()].copy_from_slice(arguments);
+        std::mem::swap(&mut watched.ram, &mut game.ram);
+        let guest = Guest {
+            gpr: &mut game.gpr,
+            fpr: &mut game.fpr,
+            lr: game.lr,
+            memory: watched,
+            console: &mut game.clock,
+        };
+        let result = invoke(&mut self.calls, guest, symbol);
+        std::mem::swap(&mut watched.ram, &mut game.ram);
+        result
+    }
+
+    /// Binds `symbol` as a command that display lists can hold.
+    fn register(&mut self, symbol: &'static str) -> u32 {
+        self.symbols.push(symbol);
+        self.calls.0.borrow_mut().register_command(symbol)
+    }
+
+    /// Calls the list at `address` and runs the commands it holds.
+    fn replay(&mut self, address: u32, size: u32) -> (u32, Vec<u8>) {
+        let mut data = (0, Vec::new());
+        let mut memory = WithArena {
+            game: &mut self.game.ram,
+            arena: vec![0; 0x20_0000],
+        };
+        let mut commands = Vec::new();
+        let mut collect = |replayed: Replayed| {
+            commands.push((
+                replayed.command,
+                *replayed.gpr,
+                *replayed.fpr,
+                replayed.stack_pointer,
+            ));
+            true
+        };
+        call_display_list(&self.calls.0, &mut memory, address, size, &mut collect).unwrap();
+        for (command, gpr, fpr, stack_pointer) in commands {
+            let mut registers = [0; 32];
+            let mut floats = [[0; 2]; 32];
+            registers[1] = stack_pointer;
+            registers[3..11].copy_from_slice(&gpr);
+            for (register, value) in floats[1..9].iter_mut().zip(fpr) {
+                register[0] = value;
+            }
+            let guest = Guest {
+                gpr: &mut registers,
+                fpr: &mut floats,
+                lr: 0,
+                memory: &mut memory,
+                console: &mut self.game.clock,
+            };
+            let symbol = self.symbols[command as usize - 1];
+            invoke(&mut self.calls, guest, symbol).unwrap();
+            // The first argument or the fourth points at what the list copied.
+            if let Some(&pointer) = [gpr[0], gpr[3]].iter().find(|&&word| word >= ARENA) {
+                let start = (pointer - ARENA) as usize;
+                data = (pointer, memory.arena[start..][..0x40].to_vec());
+            }
+        }
+        data
     }
 
     fn record(&mut self, command: u32) -> bool {

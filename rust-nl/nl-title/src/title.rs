@@ -613,3 +613,93 @@ fn stop_at(context: &Context) -> ExecutionStop {
         ..ExecutionStop::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_console_memory_is_reserved_exactly() {
+        let mut memory = MemoryState::default();
+        assert!(map_cafe_memory(&mut memory).is_ok());
+        let expected: u64 = [0x2_0000, 0x3DA8_0000, 0x0280_0000, 0x0200_0000]
+            .iter()
+            .sum();
+        assert_eq!(memory.mapped_bytes(), expected);
+    }
+
+    #[test]
+    fn a_mapping_in_the_way_is_a_collision() {
+        let mut memory = MemoryState::default();
+        assert!(memory.map(0x3000_0000, 0x1000, DATA, &[]).is_ok());
+        let refused = map_cafe_memory(&mut memory);
+        let Err(Failure::Error(message)) = refused else {
+            panic!("the range is taken");
+        };
+        assert!(message.starts_with("Cafe memory collision"), "{message}");
+    }
+
+    const CODE: u32 = 0x0200_0000;
+    const EXIT: u32 = 0xC000_9000;
+    const STACK: u32 = 0x1000_0000;
+    const ADD_ONE: u32 = 0x3863_0001;
+    const BACK_ONE: u32 = 0x4BFF_FFFC;
+
+    /// A title that runs `words`, with OSExitThread imported.
+    fn program(words: &[u32]) -> Title {
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+        let executable = NlPermissions {
+            readable: true,
+            writable: false,
+            executable: true,
+        };
+        let mut memory = MemoryState::default();
+        assert!(memory.map(CODE, 0x100, executable, &code).is_ok());
+        assert!(memory.map(STACK, 0x1000, DATA, &[]).is_ok());
+        let exit = ImportTarget {
+            module: b"coreinit".to_vec(),
+            symbol: b"OSExitThread".to_vec(),
+        };
+        let image = ExecutionImage {
+            memory,
+            entry_point: CODE,
+            stack_base: STACK,
+            stack_top: STACK + 0x1000,
+            sda_base: 0,
+            sda2_base: 0,
+            branch_overrides: BTreeMap::new(),
+            imports: BTreeMap::from([(EXIT, exit)]),
+        };
+        let root = std::env::temp_dir();
+        let config = TitleConfig {
+            title_root: &root,
+            save_root: None,
+            shared_font: None,
+            hooks: &[],
+            whole_code: &[],
+        };
+        Title::new(image, &config).ok().unwrap()
+    }
+
+    #[test]
+    fn a_run_stops_exactly_at_its_budget() {
+        let mut title = program(&[ADD_ONE, BACK_ONE]);
+        let stop = title.run(7, 3).ok().unwrap();
+        assert!(matches!(stop.category, Category::InstructionBudget));
+        assert_eq!((stop.instruction_count, stop.pc), (7, CODE + 4));
+    }
+
+    #[test]
+    fn a_turn_needs_a_quantum() {
+        assert!(program(&[BACK_ONE]).run(7, 0).is_err());
+    }
+
+    #[test]
+    fn the_only_thread_exiting_leaves_nothing_to_run() {
+        // lis r12, ori r12, mtctr r12, bctr
+        let jump = [0x3D80_C000, 0x618C_9000, 0x7D89_03A6, 0x4E80_0420];
+        let mut title = program(&jump);
+        let stop = title.run(10, 10).ok().unwrap();
+        assert!(matches!(stop.category, Category::Deadlock));
+    }
+}

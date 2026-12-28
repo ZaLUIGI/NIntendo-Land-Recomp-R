@@ -1,3 +1,10 @@
+mod heaps;
+mod memory;
+mod objects;
+mod system;
+mod threads;
+mod world;
+
 use nl_guest::testing::{BASE, Game};
 use nl_guest::{Fault, NlThreadStatus};
 

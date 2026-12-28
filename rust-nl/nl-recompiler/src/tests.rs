@@ -301,3 +301,39 @@ fn a_block_that_falls_through_ends_after_its_last_instruction() {
     let source = shard(0, &[block(0x1000, &[0x3860_0005])]).unwrap();
     assert!(source.contains("    addi(cpu, 3, 0, 5);\n}\n"));
 }
+
+#[test]
+fn instruction_fields_come_from_their_bits() {
+    use crate::Instruction;
+
+    let addi = Instruction(0x3860_FFFB);
+    assert_eq!((addi.t(), addi.a(), addi.signed()), (3, 0, -5));
+    let mr = Instruction(0x7C9F_2378);
+    assert_eq!((mr.t(), mr.a(), mr.b()), (4, 31, 4));
+    let beq = Instruction(0x4182_0008);
+    assert_eq!((beq.t(), beq.a()), (12, 2));
+    assert_eq!(Instruction(0x7C08_02A6).special_register(), 8);
+    assert!(Instruction(0x7C9F_2379).record());
+    let lhzu = Instruction(0xA4EA_0002);
+    assert_eq!(
+        (lhzu.opcode(), lhzu.t(), lhzu.a(), lhzu.signed()),
+        (41, 7, 10, 2)
+    );
+    let stfsx = Instruction(0x7FDD_052E);
+    assert_eq!((stfsx.opcode(), stfsx.extended()), (31, 663));
+    assert_eq!((stfsx.t(), stfsx.a(), stfsx.b()), (30, 29, 0));
+    let load = Instruction(0xE0E7_0000);
+    assert_eq!((load.opcode(), load.t(), load.a()), (56, 7, 7));
+    assert!(!load.packed_single());
+    assert_eq!((load.packing(), load.packed_displacement()), (0, 0));
+    assert_eq!(Instruction(0xF1A1_0010).packed_displacement(), 16);
+    let muls = Instruction(0x11A7_0598);
+    assert_eq!((muls.short_extended(), muls.c()), (12, 22));
+    let rotate = Instruction(0x5483_3A2E);
+    assert_eq!(
+        (rotate.unsigned(), rotate.condition_field()),
+        (0x3A2E, Some(1))
+    );
+    assert_eq!((rotate.b(), rotate.c(), rotate.mask_end()), (7, 8, 23));
+    assert_eq!(Instruction(0xFC43_2028).short_extended(), 20);
+}

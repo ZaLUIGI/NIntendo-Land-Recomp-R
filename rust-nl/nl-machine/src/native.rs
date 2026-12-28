@@ -134,6 +134,34 @@ mod tests {
     }
 
     #[test]
+    fn literals_and_a_long_back_reference_expand_to_the_size() {
+        let data = [0xE0, b'A', b'B', b'C', 0x70, 0x02, 0x00, 0x00, 0x05, 0x00];
+        let (context, memory, result) = decode(35, &data);
+        assert!(result.is_ok());
+        let mut output = [0; 12];
+        memory.read_bytes(TARGET, &mut output, 0).unwrap();
+        assert_eq!((&output, context.cpu.gpr[3]), (b"ABCABCABCABC", 35));
+    }
+
+    #[test]
+    fn a_back_reference_reaches_past_256_bytes() {
+        // Two literals, a run of 273, then three bytes from 257 back.
+        let data = [0xC0, b'x', b'y', 0x00, 0x01, 0xFF, 0x11, 0x00];
+        let (_, memory, result) = decode(278, &data);
+        assert!(result.is_ok());
+        let mut output = [0; 3];
+        memory.read_bytes(TARGET + 275, &mut output, 0).unwrap();
+        assert_eq!(&output, b"xyx");
+    }
+
+    #[test]
+    fn nothing_is_written_past_the_size() {
+        let (_, memory, result) = decode(1, &[0xC0, b'a', b'b']);
+        assert!(result.is_ok());
+        assert_eq!(memory.read8(TARGET + 1, 0).unwrap(), 0);
+    }
+
+    #[test]
     fn a_refused_write_leaves_the_registers() {
         let (mut context, memory, _) = decode(1, &[0x80, b'a']);
         context.cpu.gpr[3] = 0x9000;

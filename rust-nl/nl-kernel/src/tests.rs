@@ -292,3 +292,39 @@ fn sound_callbacks_wait_for_protection_and_interrupts() {
     machine.set_sound_gates(false, 0);
     assert_eq!(machine.start_turn(&mut now), turn_with(1, 7, 0, false));
 }
+
+#[test]
+fn a_single_alarm_calls_its_handler_once() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 100, 0, HANDLER);
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    let next = machine.start_turn(&mut now);
+    assert_eq!((next, now), (turn_with(1, OBJECT, 0, true), 100));
+    machine.end_callback();
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), None);
+}
+
+#[test]
+fn a_cancelled_alarm_calls_nothing() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 100, 0, HANDLER);
+    assert!(machine.disarm_alarm(OBJECT));
+    assert!(!machine.disarm_alarm(OBJECT));
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), None);
+}
+
+#[test]
+fn a_firing_alarm_wakes_the_threads_waiting_on_it() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 5, 0, 0);
+    machine.block(1, OBJECT);
+    machine.end_turn(true);
+    assert_eq!((machine.start_turn(&mut now), now), (turn(1), 5));
+}

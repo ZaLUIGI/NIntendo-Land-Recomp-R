@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use nl_guest::testing::{Clock, Game, Ram};
-use nl_guest::{Console, Fault, Memory, NlAccess};
+use nl_guest::{Console, Fault, Guest, Library, Memory, NlAccess};
 
 use crate::calls::SoundCalls;
 use crate::sound::{SAMPLES, Sound, VOICE_OBJECT_SIZE, VOICE_OBJECTS};
@@ -261,4 +261,234 @@ fn ax_user_protection_and_init_calls_behave_as_expected() {
         Ok(0)
     );
     assert_eq!(game.word(base), 0);
+}
+
+/// Where the title keeps the structures and samples of the calls below.
+const SAMPLE_DATA: u32 = SOUND_DATA;
+const OFFSETS: u32 = SOUND_DATA + 0x100;
+const DEVICE_MIX: u32 = SOUND_DATA + 0x120;
+const ENVELOPE: u32 = SOUND_DATA + 0x190;
+const SOURCE: u32 = SOUND_DATA + 0x1A0;
+const ADPCM: u32 = SOUND_DATA + 0x200;
+const LOOP_CONTEXT: u32 = SOUND_DATA + 0x240;
+const PCM16: u16 = 0x0A;
+const PCM8: u16 = 0x19;
+const ADPCM_FORMAT: u16 = 0;
+
+fn call(calls: &mut SoundCalls, game: &mut Voices, symbol: &str, arguments: &[u32]) -> u32 {
+    let index = (0..calls.len())
+        .find(|&index| calls.name(index).symbol == symbol)
+        .unwrap();
+    let (mut gpr, mut fpr) = ([0; 32], [[0; 2]; 32]);
+    gpr[3..3 + arguments.len()].copy_from_slice(arguments);
+    let mut guest = Guest {
+        gpr: &mut gpr,
+        fpr: &mut fpr,
+        lr: 0,
+        memory: &mut game.machine,
+        console: &mut game.clock,
+    };
+    calls.call(index, &mut guest).unwrap();
+    gpr[3]
+}
+
+#[derive(Default)]
+struct Voices {
+    machine: Machine,
+    clock: Clock,
+}
+
+impl Voices {
+    fn word(&mut self, address: u32, value: u32) {
+        self.machine.write(address, &value.to_be_bytes()).unwrap();
+    }
+
+    fn half(&mut self, address: u32, value: u16) {
+        self.machine.write(address, &value.to_be_bytes()).unwrap();
+    }
+}
+
+/// How one voice of one frame is set up.
+struct Playing {
+    format: u16,
+    looping: bool,
+    loop_at: u32,
+    end: u32,
+    current: u32,
+}
+
+/// Sets a voice up through the calls and mixes one frame of it, both sides
+/// taking it at full volume.
+fn play_frame(game: &mut Voices, playing: Playing, ratio: u32, data: &[u8]) -> [i16; SAMPLES * 2] {
+    let mut calls = SoundCalls(Rc::default());
+    game.machine.write(SAMPLE_DATA, data).unwrap();
+    game.half(OFFSETS, playing.format);
+    game.half(OFFSETS + 2, playing.looping.into());
+    game.word(OFFSETS + 4, playing.loop_at);
+    game.word(OFFSETS + 8, playing.end);
+    game.word(OFFSETS + 0x0C, playing.current);
+    game.word(OFFSETS + 0x10, SAMPLE_DATA);
+    game.half(DEVICE_MIX, 0x8000);
+    game.half(DEVICE_MIX + 0x10, 0x8000);
+    game.half(ENVELOPE, 0x8000);
+    game.word(SOURCE, ratio);
+    // Predictor 1 repeats the sample before it; the loop starts from 100.
+    game.half(ADPCM + 4, 0x800);
+    game.half(ADPCM + 0x22, 0x12);
+    game.half(LOOP_CONTEXT, 0x12);
+    game.half(LOOP_CONTEXT + 2, 100);
+    let voice = call(&mut calls, game, "AXAcquireVoiceEx", &[31, 0, 0]);
+    assert_ne!(voice, 0);
+    call(&mut calls, game, "AXSetVoiceOffsets", &[voice, OFFSETS]);
+    call(
+        &mut calls,
+        game,
+        "AXSetVoiceDeviceMix",
+        &[voice, 0, 0, DEVICE_MIX],
+    );
+    call(&mut calls, game, "AXSetVoiceVe", &[voice, ENVELOPE]);
+    if ratio != 0 {
+        call(&mut calls, game, "AXSetVoiceSrc", &[voice, SOURCE]);
+    }
+    if playing.format == ADPCM_FORMAT {
+        call(&mut calls, game, "AXSetVoiceAdpcm", &[voice, ADPCM]);
+        call(
+            &mut calls,
+            game,
+            "AXSetVoiceAdpcmLoop",
+            &[voice, LOOP_CONTEXT],
+        );
+    }
+    call(&mut calls, game, "AXSetVoiceState", &[voice, 1]);
+    let mut sound = calls.0.borrow_mut();
+    sound.start_frame(&mut game.machine).unwrap();
+    sound.take_frame().unwrap()
+}
+
+fn left(frame: [i16; SAMPLES * 2]) -> [i16; 9] {
+    std::array::from_fn(|index| frame[index * 2])
+}
+
+#[test]
+fn a_voice_set_up_by_the_calls_reaches_both_sides() {
+    let samples: Vec<u8> = [1000_i16, -1000, 2000, -2000]
+        .iter()
+        .flat_map(|sample| sample.to_be_bytes())
+        .collect();
+    let playing = Playing {
+        format: PCM16,
+        looping: false,
+        loop_at: 0,
+        end: 3,
+        current: 0,
+    };
+    let frame = play_frame(&mut Voices::default(), playing, 0, &samples);
+    assert_eq!(frame[..4], [1000, 1000, -1000, -1000]);
+}
+
+#[test]
+fn an_adpcm_voice_takes_its_loop_context_from_the_title() {
+    for (looping, expected) in [
+        (false, [4, 12, 8, 8, 0, 0, 0, 0, 0]),
+        (true, [4, 12, 8, 8, 96, 96, 96, 96, 96]),
+    ] {
+        let playing = Playing {
+            format: ADPCM_FORMAT,
+            looping,
+            loop_at: 4,
+            end: 5,
+            current: 2,
+        };
+        let frame = play_frame(
+            &mut Voices::default(),
+            playing,
+            0x1_0000,
+            &[0x12, 0x12, 0xF0],
+        );
+        assert_eq!(left(frame)[..8], expected[..8], "{looping}");
+    }
+}
+
+#[test]
+fn a_resampled_voice_draws_its_line_into_the_loop() {
+    for (looping, expected) in [
+        (false, [2560, 0, -2560, 1280, 5120, 0, -5120, -5120, 0]),
+        (true, [2560, 0, -2560, 1280, 5120, 0, -5120, -3840, -2560]),
+    ] {
+        let playing = Playing {
+            format: PCM8,
+            looping,
+            loop_at: u32::from(looping),
+            end: 3,
+            current: 0,
+        };
+        let frame = play_frame(
+            &mut Voices::default(),
+            playing,
+            0x8000,
+            &[10, 0xF6, 20, 0xEC],
+        );
+        assert_eq!(left(frame), expected, "{looping}");
+    }
+}
+
+#[test]
+fn starting_the_sound_library_answers_nothing() {
+    let mut calls = SoundCalls(Rc::default());
+    let answer = call(&mut calls, &mut Voices::default(), "AXInit", &[0x1234_5678]);
+    assert_eq!(answer, 0x1234_5678);
+}
+
+#[test]
+fn a_final_mix_callback_is_given_the_shape_of_the_frame() {
+    let (mut sound, mut console) = (Sound::default(), Machine::default());
+    let data = sound
+        .set_final_mix_callback(&mut console, 0, CALLBACK)
+        .unwrap();
+    sound.start_frame(&mut console).unwrap();
+    sound.before_callback(&mut console, data).unwrap();
+    let mut shape = [0; 12];
+    console.read(data, &mut shape).unwrap();
+    let halves: Vec<u16> = shape[4..]
+        .chunks(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    assert_eq!(data, 0x0101_D000);
+    assert_eq!(shape[..4], 0x0101_D010_u32.to_be_bytes());
+    assert_eq!(halves, [6, 96, 1, 6]);
+    let mut first_channel = [0; 4];
+    console.read(0x0101_D010, &mut first_channel).unwrap();
+    assert_eq!(u32::from_be_bytes(first_channel), 0x0101_D100);
+}
+
+#[test]
+fn a_registered_final_mix_callback_is_called_for_each_frame() {
+    let mut calls = SoundCalls(Rc::default());
+    let mut game = Voices::default();
+    let arguments = [0, CALLBACK];
+    let answer = call(
+        &mut calls,
+        &mut game,
+        "AXRegisterDeviceFinalMixCallback",
+        &arguments,
+    );
+    assert_eq!(answer, 0);
+    let mut sound = calls.0.borrow_mut();
+    for _ in 0..2 {
+        sound.start_frame(&mut game.machine).unwrap();
+    }
+    let callbacks = &game.machine.clock.callbacks;
+    assert_eq!(callbacks.len(), 2);
+    assert_eq!(callbacks[0], (CALLBACK, 0x0101_D000, false));
+}
+
+#[test]
+fn adpcm_nibbles_are_scaled_by_the_header() {
+    let voice = Voice {
+        current_offset: 2,
+        end_offset: 3,
+        header: 0x01,
+        ..Voice::default()
+    };
+    assert_eq!(play(voice, &[0x01, 0x12])[..2], [2, 4]);
 }

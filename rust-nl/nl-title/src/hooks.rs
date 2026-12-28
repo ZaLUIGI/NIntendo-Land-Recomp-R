@@ -55,3 +55,15 @@ pub fn find_native_hook(name: &[u8]) -> Option<NativeThunk> {
 pub fn native_hook_names() -> impl Iterator<Item = &'static [u8]> {
     HOOKS.iter().map(|&(name, _)| name)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_hook_names_are_bound() {
+        assert!(find_native_hook(b"Yaz0Decode").is_some());
+        assert!(find_native_hook(b"NoSuchHook").is_none());
+        assert!(native_hook_names().any(|name| name == b"Yaz0Decode"));
+    }
+}
