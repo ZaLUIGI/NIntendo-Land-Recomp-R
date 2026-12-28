@@ -363,6 +363,7 @@ impl Machine {
     pub fn start_turn(&mut self, now: &mut u64) -> Option<Turn> {
         loop {
             self.wake_elapsed(*now);
+            let before = self.round.clone();
             let next = self.round.next(&self.threads, 0);
             let (index, callback) = match self.startable_callback(next.is_some()) {
                 Some(place) if self.queued[place].alarm => {
@@ -371,11 +372,12 @@ impl Machine {
                 Some(place)
                     if !self.sound_protected && self.owner_is_blocked(self.queued[place].owner) =>
                 {
-                    let saved_core = self.round.core;
+                    // The callback's thread takes the place of `next` in the round.
+                    let after = std::mem::replace(&mut self.round, before);
                     match self.round.next(&self.threads, self.queued[place].owner) {
                         Some(index) if self.sound_allowed_on(index) => (Some(index), Some(place)),
                         _ => {
-                            self.round.core = saved_core;
+                            self.round = after;
                             (next, None)
                         }
                     }

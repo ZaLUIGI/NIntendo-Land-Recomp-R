@@ -7,7 +7,7 @@ pub(crate) const CORES: usize = 3;
 /// The main core leads, as most titles wait on it.
 const CORE_ORDER: [usize; CORES] = [1, 0, 2];
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Round {
     /// The core of the running thread.
     pub core: usize,
@@ -65,9 +65,12 @@ impl Round {
     }
 
     fn most_important(&self, threads: &[Thread], core: usize, excluded: u32) -> Option<usize> {
+        // A pinned thread that sleeps may wait for one that needs its core.
         let owner = threads
             .iter()
-            .find(|thread| usize::from(thread.pinned_core) == core)
+            .find(|thread| {
+                usize::from(thread.pinned_core) == core && thread.state == NlThreadState::Ready
+            })
             .map(|thread| thread.address);
         let ran_elsewhere =
             |address| (0..CORES).any(|other| other != core && self.turns[other] == address);

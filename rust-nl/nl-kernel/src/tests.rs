@@ -73,13 +73,15 @@ fn a_woken_thread_waits_for_a_more_important_one() {
 }
 
 #[test]
-fn a_pinned_core_is_closed_to_others() {
+fn a_pinned_core_is_closed_to_others_until_its_thread_waits() {
     let mut threads = [thread(1, 16, 7), thread(2, 4, 2)];
     threads[0].pinned_core = 1;
     let mut scheduler = Round::default();
     assert_eq!(turns(&mut scheduler, &mut threads, 2), [(1, 1), (1, 1)]);
     threads[0].state = NlThreadState::Waiting;
-    assert_eq!(scheduler.next(&threads, 0), None);
+    assert_eq!(turns(&mut scheduler, &mut threads, 1), [(2, 1)]);
+    threads[0].state = NlThreadState::Ready;
+    assert_eq!(turns(&mut scheduler, &mut threads, 2), [(1, 1), (1, 1)]);
     threads[0].unpin();
     assert_eq!(turns(&mut scheduler, &mut threads, 1), [(2, 1)]);
 }
@@ -291,6 +293,27 @@ fn sound_callbacks_wait_for_protection_and_interrupts() {
 
     machine.set_sound_gates(false, 0);
     assert_eq!(machine.start_turn(&mut now), turn_with(1, 7, 0, false));
+}
+
+#[test]
+fn a_callback_costs_no_core_its_turn() {
+    for disabled in [0, 0b001] {
+        let (mut machine, mut now) = (Machine::default(), 0);
+        for (address, affinity) in [(1, 0b001), (2, 0b010)] {
+            assert!(machine.add(address, 16, affinity) && machine.resume(address));
+        }
+        machine.set_sound_gates(false, disabled);
+        let ran: Vec<u32> = (0..4)
+            .map(|argument| {
+                machine.queue_callback(HANDLER, argument, false);
+                let turn = machine.start_turn(&mut now).unwrap();
+                machine.end_callback();
+                machine.end_turn(true);
+                turn.thread
+            })
+            .collect();
+        assert_eq!(ran, [2, 1, 2, 1], "{disabled}");
+    }
 }
 
 #[test]
