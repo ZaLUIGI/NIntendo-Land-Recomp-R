@@ -138,13 +138,47 @@ others.
 
 ### Controls
 
-- Keyboard drives the GamePad when no controller is connected.
-- Left-click on the GamePad window taps the touch screen.
+- The first controller is the GamePad. Each further one is a Wii Remote, for up
+  to five players. The keyboard and mouse belong to player 1; `keyboard_player`
+  under `[controls]` in `settings.toml` gives them to another player.
 - F3 steps through the frame rate counter: off, on, and with details.
 - F4 moves the GamePad picture: own window, corner of the TV, or swapped.
-- Hold right-click and drag to tilt the GamePad (or use a controller gyro).
-- With `controllers = "gamepad-and-remotes"`, the first controller is the
-  GamePad and additional controllers map to sideways Wii Remotes.
+
+Every button can be changed in `settings.toml`. A line takes one or more inputs
+with commas between them, and `""` leaves a button without any. Lines that are
+missing keep what the tables show.
+
+| GamePad | `[gamepad_keys]` | `[gamepad_buttons]` |
+| --- | --- | --- |
+| `a`, `b`, `x`, `y` | space, left shift, f, v | east, south, north, west |
+| `l`, `r`, `zl`, `zr` | z, c, q, e | left/right shoulder, left/right trigger |
+| `plus`, `minus`, `home` | enter, tab, escape | start, back, guide |
+| `up`, `left`, `down`, `right` | i, j, k, l | d-pad up, ... |
+| `left_stick_up`, ... | w, a, s, d | left stick up, ... |
+| `right_stick_up`, ... | up arrow, ... | right stick up, ... |
+| `left_stick_press`, `right_stick_press` | left ctrl, m | left/right stick press |
+| `touch`, `tilt`, `turn_sideways` | mouse left, mouse right, r | |
+
+| Wii Remote | `[remote_keys]` | `[remote_buttons]` |
+| --- | --- | --- |
+| `one`, `two` | q, space | west, south |
+| `a`, `b` | e, f | east, north and right trigger |
+| `plus`, `minus`, `home` | enter, tab, escape | start, back, guide |
+| `up`, `left`, `down`, `right` | w, a, s, d and the arrows | d-pad and left stick |
+| `point_up`, ... | the mouse on the TV picture | both sticks |
+
+```toml
+[gamepad_keys]
+zr = "space, mouse back"
+a = "enter"
+
+[remote_buttons]
+two = "right trigger"
+```
+
+Keys go by their letter, digit or symbol, or by a name such as `left ctrl`,
+`page up`, `keypad 5` or `mouse middle`; [`names.rs`](rust-nl/nl-input/src/names.rs)
+has all of them.
 
 ### Environment variables
 

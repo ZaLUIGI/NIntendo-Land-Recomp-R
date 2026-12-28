@@ -1,77 +1,18 @@
-//! A keyboard, a mouse and a gamepad on the PC, read as one GamePad.
+//! A keyboard, a mouse and a gamepad on the PC, read as one GamePad or one Wii
+//! Remote.
 
+use crate::bindings::{Action, Bindings};
 use crate::buttons::gamepad::*;
 use crate::gamepad::{Controls, GamepadSample};
 use crate::motion::Motion;
+use crate::names::Input;
+use crate::remote::{RemoteSample, remote_holding, turned_sideways};
 
-/// What a key or a pad button does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Control {
-    Button(u32),
-    /// A push of the left stick, right and up positive.
-    Left(i8, i8),
-    Right(i8, i8),
-}
-
-/// SDL scancodes: the key's place on the keyboard, whatever its layout.
-const KEYS: [(u32, Control); 27] = [
-    (26, Control::Left(0, 1)),  // W
-    (4, Control::Left(-1, 0)),  // A
-    (22, Control::Left(0, -1)), // S
-    (7, Control::Left(1, 0)),   // D
-    (82, Control::Right(0, 1)), // arrows
-    (80, Control::Right(-1, 0)),
-    (81, Control::Right(0, -1)),
-    (79, Control::Right(1, 0)),
-    (23, Control::Button(UP)),      // T
-    (9, Control::Button(LEFT)),     // F
-    (10, Control::Button(DOWN)),    // G
-    (11, Control::Button(RIGHT)),   // H
-    (44, Control::Button(A)),       // space
-    (225, Control::Button(B)),      // left shift
-    (8, Control::Button(X)),        // E
-    (20, Control::Button(Y)),       // Q
-    (30, Control::Button(L)),       // 1
-    (31, Control::Button(ZL)),      // 2
-    (32, Control::Button(ZR)),      // 3
-    (33, Control::Button(R)),       // 4
-    (25, Control::Button(STICK_L)), // V
-    (16, Control::Button(STICK_R)), // M
-    (40, Control::Button(PLUS)),    // return
-    (42, Control::Button(MINUS)),   // backspace
-    (41, Control::Button(HOME)),    // escape
-    (88, Control::Button(PLUS)),    // keypad enter
-    (43, Control::Button(MINUS)),   // tab
-];
-
-/// R turns the GamePad onto its side and back.
-const TURN_SIDEWAYS: u32 = 21;
-
-/// SDL gamepad buttons, placed as the GamePad places its own.
-const PAD_BUTTONS: [(u8, u32); 15] = [
-    (0, B), // south
-    (1, A), // east
-    (2, Y), // west
-    (3, X), // north
-    (4, MINUS),
-    (5, HOME),
-    (6, PLUS),
-    (7, STICK_L),
-    (8, STICK_R),
-    (9, L),
-    (10, R),
-    (11, UP),
-    (12, DOWN),
-    (13, LEFT),
-    (14, RIGHT),
-];
-
-const LEFT_TRIGGER: usize = 4;
-const RIGHT_TRIGGER: usize = 5;
-const TRIGGER_PRESSED: i16 = 0x4000;
+/// How far a trigger or a stick is pushed before it counts as a button.
+const PRESSED: f32 = 0.5;
+/// How far a stick moves the pointer for one read, across a TV 2 wide.
+const POINTER_STEP: f32 = 0.03;
 const DEAD_ZONE: f32 = 0.15;
-/// How far a stick is pushed before it also counts as a direction.
-const DIRECTION: f32 = 0.5;
 /// The touch panel's range in both directions.
 const PANEL: f32 = 4096.0;
 
@@ -79,25 +20,27 @@ const PANEL: f32 = 4096.0;
 /// its release can both arrive between two reads.
 #[derive(Default)]
 struct Held {
-    down: Vec<u32>,
-    unread: Vec<u32>,
+    down: Vec<Input>,
+    unread: Vec<Input>,
 }
 
 impl Held {
-    fn set(&mut self, code: u32, down: bool) {
-        let held = self.down.contains(&code);
-        if down && !held {
-            self.down.push(code);
-            self.unread.push(code);
+    /// Returns whether this is a new press, since a key held down repeats.
+    fn set(&mut self, input: Input, down: bool) -> bool {
+        let is_new = down && !self.down.contains(&input);
+        if is_new {
+            self.down.push(input);
+            self.unread.push(input);
         } else if !down {
-            self.down.retain(|other| *other != code);
+            self.down.retain(|other| *other != input);
         }
+        is_new
     }
 
-    fn read(&mut self) -> Vec<u32> {
-        let mut codes = std::mem::take(&mut self.unread);
-        codes.extend(&self.down);
-        codes
+    fn read(&mut self) -> Vec<Input> {
+        let mut inputs = std::mem::take(&mut self.unread);
+        inputs.extend(&self.down);
+        inputs
     }
 }
 
@@ -126,7 +69,15 @@ impl Default for InputSettings {
     }
 }
 
+/// What a player holds of the controls their inputs are assigned to.
 #[derive(Default)]
+struct Pushed {
+    buttons: u32,
+    left: (f32, f32),
+    right: (f32, f32),
+    point: (f32, f32),
+}
+
 pub struct HostInput {
     keys: Held,
     pad: Held,
@@ -136,12 +87,36 @@ pub struct HostInput {
     touch: Option<(f32, f32)>,
     unread_touch: Option<(f32, f32)>,
     settings: InputSettings,
+    bindings: Bindings,
+    /// Where a remote points, from -1 to 1 across the TV and down it.
+    pointer: (f32, f32),
     pub motion: Motion,
 }
 
+impl Default for HostInput {
+    fn default() -> Self {
+        Self::new(Bindings::gamepad())
+    }
+}
+
 impl HostInput {
-    pub fn apply_settings(&mut self, settings: InputSettings) {
+    pub fn new(bindings: Bindings) -> Self {
+        Self {
+            keys: Held::default(),
+            pad: Held::default(),
+            axes: Default::default(),
+            touch: None,
+            unread_touch: None,
+            settings: InputSettings::default(),
+            bindings,
+            pointer: (0.0, 0.0),
+            motion: Motion::default(),
+        }
+    }
+
+    pub fn apply_settings(&mut self, settings: InputSettings, bindings: Bindings) {
         self.settings = settings;
+        self.bindings = bindings;
         self.motion.configure(
             settings.turn_to_point,
             settings.pointer_speed,
@@ -154,16 +129,34 @@ impl HostInput {
             self.unread_touch = None;
         }
     }
-    pub fn key(&mut self, scancode: u32, down: bool) {
-        // A key held down repeats.
-        if scancode == TURN_SIDEWAYS && down && !self.keys.down.contains(&scancode) {
-            self.motion.turn_sideways();
-        }
-        self.keys.set(scancode, down);
+
+    /// A key or a mouse button.
+    pub fn key(&mut self, input: Input, down: bool) {
+        let is_new = self.keys.set(input, down);
+        self.act(input, down, is_new);
     }
 
     pub fn pad_button(&mut self, button: u8, down: bool) {
-        self.pad.set(button.into(), down);
+        let input = Input::Pad(button);
+        let is_new = self.pad.set(input, down);
+        self.act(input, down, is_new);
+    }
+
+    fn act(&mut self, input: Input, down: bool, is_new: bool) {
+        if is_new && self.does(input, Action::TurnSideways) {
+            self.motion.turn_sideways();
+        }
+        if self.does(input, Action::Tilt) {
+            if is_new {
+                self.motion.drag_start();
+            } else if !down {
+                self.motion.drag_end();
+            }
+        }
+    }
+
+    pub fn does(&self, input: Input, action: Action) -> bool {
+        self.bindings.does(input, action)
     }
 
     pub fn pad_axis(&mut self, axis: u8, value: i16) {
@@ -204,31 +197,53 @@ impl HostInput {
         self.motion.drag_end();
     }
 
-    /// The GamePad as the next read finds it.
-    pub fn sample(&mut self) -> GamepadSample {
-        let mut held = 0;
-        let mut left = (0.0, 0.0);
-        let mut right = (0.0, 0.0);
-        for code in self.keys.read() {
-            match KEYS.iter().find(|(key, _)| *key == code).map(|key| key.1) {
-                Some(Control::Button(bit)) => held |= bit,
-                Some(Control::Left(x, y)) => push(&mut left, x, y),
-                Some(Control::Right(x, y)) => push(&mut right, x, y),
-                None => {}
+    /// What the next read finds held, through the player's own bindings.
+    fn read_pushed(&mut self) -> Pushed {
+        let mut down = self.keys.read();
+        down.extend(self.pad.read());
+        let mut pushed = Pushed::default();
+        for (action, input) in self.bindings.pairs() {
+            let strength = match input {
+                Input::Axis(axis, positive) => self.axis(axis, positive),
+                _ => f32::from(u8::from(down.contains(&input))),
+            };
+            match action {
+                Action::Button(bit) if strength > PRESSED => pushed.buttons |= bit,
+                Action::Left(x, y) => push(&mut pushed.left, x, y, strength),
+                Action::Right(x, y) => push(&mut pushed.right, x, y, strength),
+                Action::Point(x, y) => push(&mut pushed.point, x, y, strength),
+                _ => {}
             }
         }
-        for code in self.pad.read() {
-            let button = PAD_BUTTONS.iter().find(|(b, _)| u32::from(*b) == code);
-            held |= button.map_or(0, |b| b.1);
-        }
-        if self.axes[LEFT_TRIGGER] > TRIGGER_PRESSED {
-            held |= ZL;
-        }
-        if self.axes[RIGHT_TRIGGER] > TRIGGER_PRESSED {
-            held |= ZR;
-        }
-        let left = stick(left, (self.axes[0], self.axes[1]));
-        let right = stick(right, (self.axes[2], self.axes[3]));
+        pushed
+    }
+
+    fn axis(&self, axis: u8, positive: bool) -> f32 {
+        let value = self.axes.get(usize::from(axis)).copied().unwrap_or(0);
+        let value = f32::from(value) / f32::from(i16::MAX);
+        (if positive { value } else { -value }).clamp(0.0, 1.0)
+    }
+
+    /// The Wii Remote as the next read finds it.
+    pub fn remote_sample(&mut self) -> RemoteSample {
+        let pushed = self.read_pushed();
+        let (x, y) = stick(pushed.point);
+        self.point_at(
+            self.pointer.0 + x * POINTER_STEP,
+            self.pointer.1 - y * POINTER_STEP,
+        );
+        remote_holding(turned_sideways(pushed.buttons), 0, Some(self.pointer))
+    }
+
+    pub fn point_at(&mut self, x: f32, y: f32) {
+        self.pointer = (x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0));
+    }
+
+    /// The GamePad as the next read finds it.
+    pub fn sample(&mut self) -> GamepadSample {
+        let pushed = self.read_pushed();
+        let (left, right) = (stick(pushed.left), stick(pushed.right));
+        let mut held = pushed.buttons;
         held |= directions(left, [STICK_LEFT, STICK_RIGHT, STICK_UP, STICK_DOWN]);
         held |= directions(
             right,
@@ -262,31 +277,24 @@ impl HostInput {
     }
 }
 
-fn push(stick: &mut (f32, f32), x: i8, y: i8) {
-    stick.0 += f32::from(x);
-    stick.1 += f32::from(y);
+fn push(stick: &mut (f32, f32), x: i8, y: i8, strength: f32) {
+    stick.0 += f32::from(x) * strength;
+    stick.1 += f32::from(y) * strength;
 }
 
-/// The keys' push if there is one, otherwise the pad's stick, never longer
-/// than a full push.
-fn stick(keys: (f32, f32), pad: (i16, i16)) -> (f32, f32) {
-    let (mut x, mut y) = keys;
-    if keys == (0.0, 0.0) {
-        x = f32::from(pad.0) / f32::from(i16::MAX);
-        // SDL counts down as positive.
-        y = -f32::from(pad.1) / f32::from(i16::MAX);
-        if x.hypot(y) < DEAD_ZONE {
-            return (0.0, 0.0);
-        }
+/// Never longer than a full push, and nothing while it only rests.
+fn stick((x, y): (f32, f32)) -> (f32, f32) {
+    let length = x.hypot(y);
+    if length < DEAD_ZONE {
+        return (0.0, 0.0);
     }
-    let length = x.hypot(y).max(1.0);
-    (x / length, y / length)
+    (x / length.max(1.0), y / length.max(1.0))
 }
 
 fn directions((x, y): (f32, f32), [left, right, up, down]: [u32; 4]) -> u32 {
     let mut held = 0;
     for (pushed, bit) in [(-x, left), (x, right), (y, up), (-y, down)] {
-        if pushed >= DIRECTION {
+        if pushed >= PRESSED {
             held |= bit;
         }
     }
@@ -302,10 +310,12 @@ fn panel_point((x, y): (f32, f32)) -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Device;
 
-    const W: u32 = 26;
-    const D: u32 = 7;
-    const SPACE: u32 = 44;
+    const W: Input = Input::Key(26);
+    const D: Input = Input::Key(7);
+    const SPACE: Input = Input::Key(44);
+    const TURN: Input = Input::Key(21);
 
     #[test]
     fn keys_hold_buttons_until_they_come_up() {
@@ -392,14 +402,14 @@ mod tests {
     fn a_key_held_down_turns_the_gamepad_once() {
         let mut input = HostInput::default();
         let flat = input.sample();
-        input.key(TURN_SIDEWAYS, true);
-        input.key(TURN_SIDEWAYS, true);
+        input.key(TURN, true);
+        input.key(TURN, true);
         for _ in 0..60 {
             input.sample();
         }
         assert!(input.sample() != flat);
-        input.key(TURN_SIDEWAYS, false);
-        input.key(TURN_SIDEWAYS, true);
+        input.key(TURN, false);
+        input.key(TURN, true);
         for _ in 0..200 {
             input.sample();
         }
@@ -420,7 +430,7 @@ mod tests {
     #[test]
     fn control_settings_swap_buttons_and_gate_touch_and_motion() {
         let mut input = HostInput::default();
-        input.apply_settings(InputSettings {
+        let settings = InputSettings {
             swap_a_b: true,
             pointer_speed: 200,
             pointer_invert_y: true,
@@ -428,7 +438,8 @@ mod tests {
             touchpad_pointer: false,
             shake: false,
             tilt_to_steer: false,
-        });
+        };
+        input.apply_settings(settings, Bindings::gamepad());
         input.key(SPACE, true);
         input.touch_down(0.5, 0.5);
         input.motion.drag_start();
@@ -436,5 +447,24 @@ mod tests {
         let sample = input.sample();
         assert_eq!(sample.held(), B);
         assert_eq!(sample.touch(), None);
+    }
+
+    #[test]
+    fn a_player_can_assign_any_input() {
+        let mut bindings = Bindings::gamepad();
+        bindings.assign(Device::KeyboardAndMouse, "zr", "mouse back");
+        bindings.assign(Device::KeyboardAndMouse, "left_stick_up", "t");
+        bindings.assign(Device::Controller, "a", "left stick up");
+        let mut input = HostInput::new(bindings);
+        input.key(Input::Mouse(4), true);
+        input.key(Input::Key(23), true);
+        let sample = input.sample();
+        assert_eq!(sample.held(), ZR | STICK_UP);
+        assert_eq!(sample.left_stick(), (0.0, 1.0));
+        input.release_all();
+        input.key(W, true);
+        assert_eq!(input.sample().held(), 0);
+        input.pad_axis(1, i16::MIN);
+        assert_eq!(input.sample().held() & A, A);
     }
 }

@@ -8,7 +8,7 @@ use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, SoundSource};
 use nl_guest::{Fault, Library, Memory, NlAccess};
 use nl_machine::MemoryState;
 use nl_sound::NL_SOUND_FRAME_SAMPLES;
-use nl_system::{NlGamepad, NlMiiSource, system_libraries};
+use nl_system::{NlControllers, NlMiiSource, system_libraries};
 
 use crate::calls::access_of;
 use crate::fault::Failure;
@@ -16,6 +16,7 @@ use crate::title::{Core, Title};
 
 const SOUND_RATE: u32 = 32_000;
 const GAMEPAD_SAMPLE_SIZE: usize = 0xAC;
+const REMOTE_SAMPLE_SIZE: usize = 0xF0;
 const BYTES_PER_PIXEL: usize = 4;
 
 #[cfg(feature = "core-hooks")]
@@ -37,6 +38,30 @@ unsafe extern "C" fn read_gamepad(core: *mut c_void, sample: *mut u8) -> bool {
             true
         }
         None => false,
+    }
+}
+
+/// What `ask` finds out from the open display, or false without one.
+///
+/// # Safety
+/// `core` must be the title that the libraries belong to.
+unsafe fn ask_display(core: *mut c_void, ask: impl FnOnce(&Bridge) -> bool) -> bool {
+    // SAFETY: the caller vouches for the title.
+    let core = unsafe { &*core.cast::<Core>() };
+    core.display.borrow().as_ref().is_some_and(ask)
+}
+
+unsafe extern "C" fn has_remote(core: *mut c_void, remote: u32) -> bool {
+    // SAFETY: the libraries hand back the title they belong to.
+    unsafe { ask_display(core, |display| display.has_remote(remote as usize)) }
+}
+
+unsafe extern "C" fn read_remote(core: *mut c_void, remote: u32, sample: *mut u8) -> bool {
+    // SAFETY: the libraries hand back the title they belong to, and room for a
+    // sample.
+    unsafe {
+        let sample = std::slice::from_raw_parts_mut(sample, REMOTE_SAMPLE_SIZE);
+        ask_display(core, |display| display.read_remote(remote as usize, sample))
     }
 }
 
@@ -126,13 +151,15 @@ impl SoundSource for TitleSound {
 
 impl Title {
     pub(crate) fn system_libraries(&self) -> Vec<Box<dyn Library>> {
-        let gamepad = NlGamepad {
+        let controllers = NlControllers {
             context: self.core_pointer().cast_mut().cast(),
-            read: read_gamepad,
+            read_gamepad,
+            has_remote,
+            read_remote,
         };
-        // SAFETY: both functions may be called as long as the title lives,
+        // SAFETY: the functions may be called as long as the title lives,
         // which holds the libraries.
-        unsafe { system_libraries(ACCOUNT_MII, gamepad) }
+        unsafe { system_libraries(ACCOUNT_MII, controllers) }
     }
 
     /// Opens the title's windows. They take over its graphics events, its

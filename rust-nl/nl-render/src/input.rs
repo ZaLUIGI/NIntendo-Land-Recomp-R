@@ -1,9 +1,9 @@
-//! Turns the windows' events into the GamePad the game reads.
+//! Turns the windows' events into the controllers the game reads.
 
 use crate::screen::{letterbox, pip_rect};
 use crate::sdl::{self, Handle};
-use nl_input::HostInput;
-use std::ptr::null_mut;
+use nl_input::Input::{Key, Mouse};
+use nl_input::Players;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// An SDL event, read through whichever struct its kind names.
@@ -18,30 +18,29 @@ impl Event {
     }
 }
 
+#[derive(Default)]
 pub struct Input {
     /// Read by the game while the windows fill it.
-    pub host: Arc<Mutex<HostInput>>,
-    pad: Handle,
+    pub host: Arc<Mutex<Players>>,
+    pads: Vec<Pad>,
 }
 
-impl Default for Input {
-    fn default() -> Self {
-        Self {
-            host: Arc::default(),
-            pad: null_mut(),
-        }
-    }
+/// A gamepad of the PC and the player who holds it.
+struct Pad {
+    handle: Handle,
+    id: u32,
+    player: usize,
 }
 
-/// The window showing the GamePad picture and the picture's size.
+/// A window showing one of the pictures and the picture's size.
 #[derive(Clone, Copy)]
-pub struct TouchScreen {
+pub struct PictureWindow {
     pub window: Handle,
     pub picture: (u32, u32),
     pub corner: bool,
 }
 
-impl TouchScreen {
+impl PictureWindow {
     /// A point of the window as fractions of the picture, when the event came
     /// from this window (and lies inside the inset when in corner mode).
     fn point(&self, window: u32, x: f32, y: f32) -> Option<(f32, f32)> {
@@ -72,80 +71,64 @@ impl TouchScreen {
 }
 
 impl Input {
-    pub fn host(&self) -> MutexGuard<'_, HostInput> {
+    pub fn host(&self) -> MutexGuard<'_, Players> {
         self.host.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// False when the event asks for the game to close.
-    pub fn handle(&mut self, event: &Event, screen: TouchScreen) -> bool {
+    pub fn handle(&mut self, event: &Event, [tv, pad]: [PictureWindow; 2]) -> bool {
         let head: sdl::EventHead = event.read();
         match head.kind {
             sdl::EVENT_QUIT | sdl::EVENT_WINDOW_CLOSE_REQUESTED => return false,
             sdl::EVENT_WINDOW_FOCUS_LOST => self.host().release_all(),
             sdl::EVENT_KEY_DOWN | sdl::EVENT_KEY_UP => {
                 let key: sdl::KeyboardEvent = event.read();
-                self.host().key(key.scancode, key.down);
+                self.host().key(Key(key.scancode), key.down);
             }
             sdl::EVENT_MOUSE_BUTTON_DOWN | sdl::EVENT_MOUSE_BUTTON_UP => {
-                self.click(&event.read(), screen);
+                let click: sdl::MouseButtonEvent = event.read();
+                let mut host = self.host();
+                let places = [pad, tv].map(|screen| screen.point(head.id, click.x, click.y));
+                host.mouse_moved((0.0, 0.0), places[0], places[1]);
+                host.key(Mouse(click.button), click.down);
             }
             sdl::EVENT_MOUSE_MOTION => {
                 let motion: sdl::MouseMotionEvent = event.read();
-                self.host().motion.drag(motion.xrel, motion.yrel);
-                if let Some((x, y)) = screen.point(head.id, motion.x, motion.y) {
-                    self.host().touch_move(x, y);
-                }
+                let places = [pad, tv].map(|screen| screen.point(head.id, motion.x, motion.y));
+                let by = (motion.xrel, motion.yrel);
+                self.host().mouse_moved(by, places[0], places[1]);
             }
             _ => self.handle_gamepad(head, event),
         }
         true
     }
 
-    fn click(&mut self, click: &sdl::MouseButtonEvent, screen: TouchScreen) {
-        if click.button == sdl::MOUSE_BUTTON_RIGHT {
-            if click.down {
-                self.host().motion.drag_start();
-            } else {
-                self.host().motion.drag_end();
-            }
-            return;
-        }
-        if click.button != sdl::MOUSE_BUTTON_LEFT {
-            return;
-        }
-        if !click.down {
-            self.host().touch_up();
-        } else if let Some((x, y)) = screen.point(click.head.id, click.x, click.y) {
-            self.host().touch_down(x, y);
-        }
-    }
-
-    /// The first gamepad to appear is the one that plays.
     fn handle_gamepad(&mut self, head: sdl::EventHead, event: &Event) {
-        let ours = !self.pad.is_null() && unsafe { sdl::SDL_GetGamepadID(self.pad) } == head.id;
+        if head.kind == sdl::EVENT_GAMEPAD_ADDED {
+            return self.add_gamepad(head.id);
+        }
+        let Some(at) = self.pads.iter().position(|pad| pad.id == head.id) else {
+            return;
+        };
+        let player = self.pads[at].player;
         match head.kind {
-            sdl::EVENT_GAMEPAD_ADDED if self.pad.is_null() => {
-                self.pad = unsafe { sdl::SDL_OpenGamepad(head.id) };
-                // A pad without them just refuses.
-                for sensor in [sdl::SENSOR_ACCELEROMETER, sdl::SENSOR_GYROSCOPE] {
-                    unsafe { sdl::SDL_SetGamepadSensorEnabled(self.pad, sensor, true) };
-                }
+            sdl::EVENT_GAMEPAD_REMOVED => {
+                close(&self.pads.remove(at));
+                self.host().leave(player);
             }
-            sdl::EVENT_GAMEPAD_REMOVED if ours => {
-                self.release();
-                self.host().pad_removed();
-            }
-            sdl::EVENT_GAMEPAD_BUTTON_DOWN | sdl::EVENT_GAMEPAD_BUTTON_UP if ours => {
+            sdl::EVENT_GAMEPAD_BUTTON_DOWN | sdl::EVENT_GAMEPAD_BUTTON_UP => {
                 let button: sdl::GamepadButtonEvent = event.read();
-                self.host().pad_button(button.button, button.down);
+                let mut host = self.host();
+                host.player(player).pad_button(button.button, button.down);
             }
-            sdl::EVENT_GAMEPAD_AXIS_MOTION if ours => {
+            sdl::EVENT_GAMEPAD_AXIS_MOTION => {
                 let axis: sdl::GamepadAxisEvent = event.read();
-                self.host().pad_axis(axis.axis, axis.value);
+                self.host().player(player).pad_axis(axis.axis, axis.value);
             }
-            sdl::EVENT_GAMEPAD_SENSOR_UPDATE if ours => {
+            sdl::EVENT_GAMEPAD_SENSOR_UPDATE => {
                 let reading: sdl::GamepadSensorEvent = event.read();
-                let motion = &mut self.host().motion;
+                let mut host = self.host();
+                let motion = &mut host.player(player).motion;
                 match reading.sensor {
                     sdl::SENSOR_ACCELEROMETER => motion.pad_acceleration(reading.data),
                     sdl::SENSOR_GYROSCOPE => {
@@ -158,10 +141,31 @@ impl Input {
         }
     }
 
-    pub fn release(&mut self) {
-        if !self.pad.is_null() {
-            unsafe { sdl::SDL_CloseGamepad(self.pad) };
-            self.pad = null_mut();
+    /// Leaves a gamepad alone when every player has one.
+    fn add_gamepad(&mut self, id: u32) {
+        if self.pads.iter().any(|pad| pad.id == id) {
+            return;
         }
+        let handle = unsafe { sdl::SDL_OpenGamepad(id) };
+        if handle.is_null() {
+            return;
+        }
+        let Some(player) = self.host().sit_down() else {
+            unsafe { sdl::SDL_CloseGamepad(handle) };
+            return;
+        };
+        // A pad without them just refuses.
+        for sensor in [sdl::SENSOR_ACCELEROMETER, sdl::SENSOR_GYROSCOPE] {
+            unsafe { sdl::SDL_SetGamepadSensorEnabled(handle, sensor, true) };
+        }
+        self.pads.push(Pad { handle, id, player });
     }
+
+    pub fn release(&mut self) {
+        self.pads.drain(..).for_each(|pad| close(&pad));
+    }
+}
+
+fn close(pad: &Pad) {
+    unsafe { sdl::SDL_CloseGamepad(pad.handle) };
 }

@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 
 use nl_coreinit::NlCoreinit;
-use nl_system::NlGamepad;
+use nl_system::NlControllers;
 
 use super::*;
 
@@ -31,14 +31,24 @@ unsafe extern "C" fn nothing_read(_: *mut c_void, _: *mut u8) -> bool {
     false
 }
 
+unsafe extern "C" fn no_remote(_: *mut c_void, _: u32) -> bool {
+    false
+}
+
+unsafe extern "C" fn no_remote_read(_: *mut c_void, _: u32, _: *mut u8) -> bool {
+    false
+}
+
 /// The handlers of the system libraries, as a title gets them.
 fn coreinit_handlers() -> Handlers {
-    let gamepad = NlGamepad {
+    let controllers = NlControllers {
         context: std::ptr::null_mut(),
-        read: nothing_read,
+        read_gamepad: nothing_read,
+        has_remote: no_remote,
+        read_remote: no_remote_read,
     };
     // SAFETY: the function may be called for ever.
-    let system = unsafe { nl_system::system_libraries(None, gamepad) };
+    let system = unsafe { nl_system::system_libraries(None, controllers) };
     let gx2 = Shared::default();
     let mut handlers = Handlers::default();
     for library in system.into_iter().chain(NlCoreinit::default().libraries()) {

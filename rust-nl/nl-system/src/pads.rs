@@ -1,13 +1,17 @@
-//! `padscore` and `vpad`. No Wii Remote is ever connected, so of the tuning a
-//! title sets only what it can ask back is kept.
+//! `padscore` and `vpad`. Of the tuning a title sets only what it can ask back
+//! is kept.
 
 use nl_guest::{Call, Fault, Guest, Module, NlAccess};
 
-use crate::NlGamepad;
+use crate::NlControllers;
 
 const NO_CONTROLLER: u32 = -1_i32 as u32;
 const DEVICE_NOT_FOUND: u32 = 253;
 const READ_NO_CONTROLLER: u32 = -2_i32 as u32;
+const REMOTES: usize = 4;
+const REMOTE_STATUS_SIZE: usize = 0xF0;
+const REMOTE_TYPE_OFFSET: usize = 0x5C;
+const REMOTE_BATTERY_FULL: u32 = 4;
 const SPEAKER_VOLUME: u32 = 64;
 const UNIFIED_STATUS_SIZE: u32 = 0x44;
 const MOTION_WORK_SIZE: u32 = 0x5FE0;
@@ -36,32 +40,78 @@ type Run<S> = fn(&mut S, &mut Guest) -> Result<(), Fault>;
 struct Remote {
     drift_mode: u32,
     dpd_revise: bool,
+    held: u32,
+    /// As the last reading had it.
+    device_type: u8,
 }
 
-pub struct Remotes([Remote; 4]);
+pub struct Remotes {
+    source: NlControllers,
+    remotes: [Remote; REMOTES],
+}
 
 impl Remotes {
     fn asked(&mut self, guest: &Guest) -> Option<&mut Remote> {
-        self.0.get_mut(guest.gpr[3] as usize)
+        self.remotes.get_mut(guest.gpr[3] as usize)
+    }
+
+    fn is_connected(&self, remote: u32) -> bool {
+        // SAFETY: the caller of `nl_system_new` vouches for the source.
+        (remote as usize) < REMOTES
+            && unsafe { (self.source.has_remote)(self.source.context, remote) }
+    }
+
+    /// Fills in one reading, with the buttons pressed and released since the
+    /// last one. Returns false if the remote is not connected.
+    fn read(&mut self, index: u32, status: &mut [u8; REMOTE_STATUS_SIZE]) -> bool {
+        // SAFETY: as above, and the status has the size it asks for.
+        let read = |source: &NlControllers, status: &mut [u8; REMOTE_STATUS_SIZE]| unsafe {
+            (source.read_remote)(source.context, index, status.as_mut_ptr())
+        };
+        let Some(remote) = self.remotes.get_mut(index as usize) else {
+            return false;
+        };
+        if !read(&self.source, status) {
+            remote.held = 0;
+            return false;
+        }
+        remote.held = tell_changes(status, remote.held);
+        remote.device_type = status[REMOTE_TYPE_OFFSET];
+        true
     }
 }
 
+/// Fills in the buttons pressed and released since `before` was held, and
+/// returns those held now, which a reading starts with.
+fn tell_changes(status: &mut [u8], before: u32) -> u32 {
+    let held = u32::from_be_bytes([status[0], status[1], status[2], status[3]]);
+    status[4..8].copy_from_slice(&(held & !before).to_be_bytes());
+    status[8..12].copy_from_slice(&(before & !held).to_be_bytes());
+    held
+}
+
 pub struct Gamepads {
-    source: NlGamepad,
+    source: NlControllers,
     held: u32,
     /// The zero drift mode of each gyro.
     drift_modes: [u32; GAMEPADS],
 }
 
-pub fn remotes() -> Module<Remotes> {
+pub fn remotes(source: NlControllers) -> Module<Remotes> {
     let remote = Remote {
         drift_mode: DRIFT_STANDARD,
         dpd_revise: false,
+        held: 0,
+        device_type: 0,
     };
-    Module::with_state("padscore", REMOTE_CALLS, Remotes([remote; 4]))
+    let remotes = Remotes {
+        source,
+        remotes: [remote; REMOTES],
+    };
+    Module::with_state("padscore", REMOTE_CALLS, remotes)
 }
 
-pub fn gamepad(source: NlGamepad) -> Module<Gamepads> {
+pub fn gamepad(source: NlControllers) -> Module<Gamepads> {
     let gamepads = Gamepads {
         source,
         held: 0,
@@ -124,7 +174,7 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
     },
     Call {
         symbol: "WPADGetBatteryLevel",
-        run: |_, guest| guest.answer(0),
+        run: remote_battery,
     },
     Call {
         symbol: "WPADIsMotorEnabled",
@@ -283,7 +333,14 @@ static GAMEPAD_CALLS: &[Call<Gamepads>] = &[
     },
 ];
 
-fn probe(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+fn probe(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+    if remotes.is_connected(guest.gpr[3]) {
+        let device = remotes.asked(guest).map_or(0, |remote| remote.device_type);
+        if guest.gpr[4] != 0 {
+            guest.write_word(guest.gpr[4], device.into())?;
+        }
+        return guest.answer(0);
+    }
     if guest.gpr[4] != 0 {
         guest.write_word(guest.gpr[4], DEVICE_NOT_FOUND)?;
     }
@@ -302,11 +359,23 @@ fn init_remotes(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
     guest.memory.check(buffer, size, NlAccess::Write)
 }
 
-fn read_remote(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
-    if guest.gpr[6] != 0 {
-        guest.write_word(guest.gpr[6], READ_NO_CONTROLLER)?;
+fn remote_battery(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+    let connected = remotes.is_connected(guest.gpr[3]);
+    guest.answer(if connected { REMOTE_BATTERY_FULL } else { 0 })
+}
+
+fn read_remote(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+    let [index, output, room, error_output] = [3, 4, 5, 6].map(|index| guest.gpr[index]);
+    let mut status = [0; REMOTE_STATUS_SIZE];
+    let has_read = room != 0 && remotes.read(index, &mut status);
+    if has_read {
+        guest.memory.write(output, &status)?;
     }
-    guest.answer(0)
+    if error_output != 0 {
+        let error = if has_read { 0 } else { READ_NO_CONTROLLER };
+        guest.write_word(error_output, error)?;
+    }
+    guest.answer(has_read.into())
 }
 
 fn set_motion_work(_: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
@@ -371,13 +440,10 @@ impl Gamepads {
     fn read(&mut self, status: &mut [u8; GAMEPAD_STATUS_SIZE]) -> bool {
         // SAFETY: the caller of `nl_system_new` vouches for the source, and
         // the status has the size it asks for.
-        if !unsafe { (self.source.read)(self.source.context, status.as_mut_ptr()) } {
+        if !unsafe { (self.source.read_gamepad)(self.source.context, status.as_mut_ptr()) } {
             return false;
         }
-        let held = u32::from_be_bytes([status[0], status[1], status[2], status[3]]);
-        status[4..8].copy_from_slice(&(held & !self.held).to_be_bytes());
-        status[8..12].copy_from_slice(&(self.held & !held).to_be_bytes());
-        self.held = held;
+        self.held = tell_changes(status, self.held);
         true
     }
 }

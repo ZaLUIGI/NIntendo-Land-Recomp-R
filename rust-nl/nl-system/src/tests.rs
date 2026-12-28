@@ -9,15 +9,25 @@ use zlib_rs::{DeflateConfig, adler32::adler32, compress_slice, crc32::crc32};
 
 use crate::format::Field;
 use crate::{
-    NlGamepad, TICKS_PER_SECOND, act, boss, cache, camera, libraries, mptask, olv, pads, process,
-    registers, report, unit_heap, zlib,
+    NlControllers, TICKS_PER_SECOND, act, boss, cache, camera, libraries, mptask, olv, pads,
+    process, registers, report, unit_heap, zlib,
 };
 
 const OUTSIDE: u32 = 4;
-const NO_GAMEPAD: NlGamepad = NlGamepad {
+const NO_CONTROLLERS: NlControllers = NlControllers {
     context: std::ptr::null_mut(),
-    read: nothing_read,
+    read_gamepad: nothing_read,
+    has_remote: no_remote,
+    read_remote: no_remote_read,
 };
+
+unsafe extern "C" fn no_remote(_: *mut c_void, _: u32) -> bool {
+    false
+}
+
+unsafe extern "C" fn no_remote_read(_: *mut c_void, _: u32, _: *mut u8) -> bool {
+    false
+}
 
 unsafe extern "C" fn nothing_read(_: *mut c_void, _: *mut u8) -> bool {
     false
@@ -32,7 +42,7 @@ unsafe extern "C" fn some_mii(mii: *mut u8) -> bool {
 #[test]
 fn no_call_is_listed_twice() {
     let mut names = std::collections::HashSet::new();
-    for library in libraries(None, NO_GAMEPAD) {
+    for library in libraries(None, NO_CONTROLLERS) {
         for index in 0..library.len() {
             let name = library.name(index);
             assert!(names.insert((name.module, name.symbol)), "{}", name.symbol);
@@ -158,7 +168,7 @@ fn miiverse_remembers_that_it_was_started() {
 
 #[test]
 fn no_remote_is_found() {
-    let (mut game, mut remotes) = (Game::default(), pads::remotes());
+    let (mut game, mut remotes) = (Game::default(), pads::remotes(NO_CONTROLLERS));
     assert_eq!(
         game.call(&mut remotes, "WPADProbe", &[0, BASE]),
         Ok(u32::MAX)
@@ -174,7 +184,7 @@ fn no_remote_is_found() {
 
 #[test]
 fn buffers_for_remotes_must_be_in_memory() {
-    let (mut game, mut remotes) = (Game::default(), pads::remotes());
+    let (mut game, mut remotes) = (Game::default(), pads::remotes(NO_CONTROLLERS));
     let mut init = |buffer, count| game.call(&mut remotes, "KPADInitEx", &[buffer, count]);
     assert!(init(BASE, 16).is_ok());
     assert!(init(0, 0).is_ok());
@@ -188,7 +198,7 @@ fn buffers_for_remotes_must_be_in_memory() {
 #[test]
 fn drift_modes_are_kept_for_each_channel() {
     let mut game = Game::default();
-    let (mut remotes, mut gamepad) = (pads::remotes(), pads::gamepad(NO_GAMEPAD));
+    let (mut remotes, mut gamepad) = (pads::remotes(NO_CONTROLLERS), pads::gamepad(NO_CONTROLLERS));
     let parts: [(&mut dyn Library, _, _, _); 2] = [
         (
             &mut remotes,
@@ -214,7 +224,7 @@ fn drift_modes_are_kept_for_each_channel() {
 
 #[test]
 fn pointer_revision_is_reported_as_a_float() {
-    let (mut game, mut remotes) = (Game::default(), pads::remotes());
+    let (mut game, mut remotes) = (Game::default(), pads::remotes(NO_CONTROLLERS));
     for (symbol, answer) in [
         ("KPADIsEnableMplsDpdRevise", -1.0),
         ("KPADEnableMplsDpdRevise", 0.0),
@@ -638,9 +648,10 @@ unsafe extern "C" fn buttons(held: *mut c_void, status: *mut u8) -> bool {
 #[test]
 fn a_reading_tells_what_was_pressed_and_released() {
     let held = Cell::new(0x8000);
-    let mut gamepad = pads::gamepad(NlGamepad {
+    let mut gamepad = pads::gamepad(NlControllers {
         context: (&raw const held).cast_mut().cast(),
-        read: buttons,
+        read_gamepad: buttons,
+        ..NO_CONTROLLERS
     });
     let mut game = Game::default();
     let error = BASE + 0x100;
@@ -655,9 +666,51 @@ fn a_reading_tells_what_was_pressed_and_released() {
     assert_eq!(read(1), [1, 0, 0x8000]);
 }
 
+unsafe extern "C" fn second_remote(_: *mut c_void, remote: u32) -> bool {
+    remote == 1
+}
+
+unsafe extern "C" fn second_remote_buttons(
+    held: *mut c_void,
+    remote: u32,
+    status: *mut u8,
+) -> bool {
+    // SAFETY: as for the GamePad.
+    remote == 1 && unsafe { buttons(held, status) }
+}
+
+#[test]
+fn a_connected_remote_is_found_and_read() {
+    let held = Cell::new(0x800);
+    let mut remotes = pads::remotes(NlControllers {
+        context: (&raw const held).cast_mut().cast(),
+        has_remote: second_remote,
+        read_remote: second_remote_buttons,
+        ..NO_CONTROLLERS
+    });
+    let mut game = Game::default();
+    let error = BASE + 0x100;
+    assert_eq!(game.call(&mut remotes, "WPADProbe", &[1, error]), Ok(0));
+    assert_eq!(game.word(error), 0);
+    let battery = game.call(&mut remotes, "WPADGetBatteryLevel", &[1]);
+    assert_eq!(battery, Ok(4));
+
+    let mut read = |now| {
+        held.set(now);
+        let samples = game.call(&mut remotes, "KPADReadEx", &[1, BASE, 1, error]);
+        assert_eq!((samples, game.word(error)), (Ok(1), 0));
+        [0, 4, 8].map(|offset| game.word(BASE + offset))
+    };
+    assert_eq!(read(0x800), [0x800, 0x800, 0]);
+    assert_eq!(read(0x100), [0x100, 0x100, 0x800]);
+
+    let missing = game.call(&mut remotes, "KPADReadEx", &[0, BASE, 1, error]);
+    assert_eq!((missing, game.word(error)), (Ok(0), -2_i32 as u32));
+}
+
 #[test]
 fn touch_calibration_scales_to_gamepad_screen() {
-    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_GAMEPAD));
+    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_CONTROLLERS));
     let (out, raw) = (BASE, BASE + 0x80);
     game.bytes(raw, 8)
         .copy_from_slice(&[0x0F, 0xFF, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]);
@@ -679,7 +732,7 @@ fn touch_calibration_scales_to_gamepad_screen() {
 
 #[test]
 fn a_missing_gamepad_reads_as_empty() {
-    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_GAMEPAD));
+    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_CONTROLLERS));
     let error = BASE + 0x100;
     for (index, room, code) in [(0, 1, -2_i32), (1, 1, -2), (2, 1, -2), (0, 0, -1)] {
         let read = game.call(&mut gamepad, "VPADRead", &[index, BASE, room, error]);

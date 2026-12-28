@@ -570,7 +570,6 @@ unsafe extern "C" {
     pub fn SDL_ShowWindow(window: Handle) -> bool;
     pub fn SDL_HideWindow(window: Handle) -> bool;
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
-    pub fn SDL_GetGamepadID(gamepad: Handle) -> u32;
     pub fn SDL_CloseGamepad(gamepad: Handle);
     pub fn SDL_SetGamepadSensorEnabled(gamepad: Handle, sensor: i32, enabled: bool) -> bool;
     pub fn SDL_GetAudioPlaybackDevices(count: *mut i32) -> *mut u32;

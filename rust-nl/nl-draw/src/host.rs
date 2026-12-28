@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use nl_guest::Memory;
 use nl_gx2::{Event, Listener, Shared};
-use nl_input::HostInput;
+use nl_input::Players;
 
 use crate::capture::{Capture, Captured};
 use crate::display::Display;
@@ -28,7 +28,7 @@ pub trait SoundSource {
 
 pub struct Host {
     pub worker: Worker,
-    pub input: Arc<Mutex<HostInput>>,
+    pub input: Arc<Mutex<Players>>,
     /// Frames the game has finished.
     pub frames: Cell<u64>,
     /// None when the game runs as fast as it can.

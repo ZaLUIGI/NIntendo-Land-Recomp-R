@@ -131,7 +131,7 @@ impl Renderer {
         }
         let input = Input::default();
         let c = &settings.controls;
-        input.host().apply_settings(nl_input::InputSettings {
+        let controls = nl_input::InputSettings {
             swap_a_b: c.swap_a_b,
             pointer_speed: c.pointer_speed,
             pointer_invert_y: c.pointer_invert_y,
@@ -139,7 +139,14 @@ impl Renderer {
             touchpad_pointer: c.touchpad_pointer,
             shake: c.shake,
             tilt_to_steer: c.tilt_to_steer,
-        });
+        };
+        let keyboard = c.keyboard_player.saturating_sub(1) as usize;
+        input.host().apply_settings(
+            controls,
+            &settings.gamepad_bindings,
+            &settings.remote_bindings,
+            keyboard,
+        );
         let mut renderer = Self {
             gpu,
             batch: Batch::new(gpu, ARENA_BYTES)?,

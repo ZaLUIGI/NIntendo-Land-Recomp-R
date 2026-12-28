@@ -10,6 +10,12 @@ pub const REMOTE_SAMPLE_SIZE: usize = 0xF0;
 const HELD: usize = 0x00;
 const PRESSED: usize = 0x04;
 const RELEASED: usize = 0x08;
+const ACCELERATION: usize = 0x0C;
+const ACCELERATION_LENGTH: usize = 0x18;
+const POINTER: usize = 0x20;
+/// How level the remote is held, as a direction.
+const POINTER_LEVEL: usize = 0x34;
+const POINTER_DISTANCE: usize = 0x48;
 const DEVICE_TYPE: usize = 0x5C;
 const ERROR: usize = 0x5D;
 const POINTER_VALID: usize = 0x5E;
@@ -19,9 +25,12 @@ const DATA_FORMAT: usize = 0x5F;
 const DEVICE_CORE: u8 = 0;
 const NO_ERROR: u8 = 0;
 const POINTER_NOT_VISIBLE: u8 = 0;
-/// Buttons, acceleration and pointer. A remote with no motion source reports
-/// zero acceleration, which is what every other byte rests at.
+const POINTER_SEES_BOTH_LIGHTS: u8 = 2;
+/// Buttons, acceleration and pointer.
 const FORMAT_CORE_ACC_DPD: u8 = 2;
+
+/// A remote that lies still, face up, feels one g downwards.
+const AT_REST: [f32; 3] = [0.0, -1.0, 0.0];
 
 /// The remote button that stands for each GamePad one. The remote is turned
 /// a quarter, so the GamePad's up is the remote's right.
@@ -77,14 +86,43 @@ pub fn remote_from_gamepad(gamepad: &GamepadSample, held_before: u32) -> RemoteS
         .iter()
         .filter(|(pad_bits, _)| pad & pad_bits != 0)
         .fold(0, |held, (_, remote_bit)| held | remote_bit);
+    remote_holding(held, held_before, None)
+}
 
+/// The remote's buttons when a player who holds it sideways pushes `held`,
+/// whose directions are the player's.
+pub fn turned_sideways(held: u32) -> u32 {
+    let turned = [
+        (remote::UP, remote::RIGHT),
+        (remote::DOWN, remote::LEFT),
+        (remote::LEFT, remote::UP),
+        (remote::RIGHT, remote::DOWN),
+    ];
+    let directions = turned.iter().fold(0, |all, (bit, _)| all | bit);
+    let pushed = turned.iter().filter(|(bit, _)| held & bit != 0);
+    pushed.fold(held & !directions, |all, (_, bit)| all | bit)
+}
+
+/// `pointer` is where it points, from -1 to 1 across the TV and down it.
+pub fn remote_holding(held: u32, held_before: u32, pointer: Option<(f32, f32)>) -> RemoteSample {
     let mut sample = RemoteSample::default();
     put_word(&mut sample, HELD, held);
     put_word(&mut sample, PRESSED, held & !held_before);
     put_word(&mut sample, RELEASED, held_before & !held);
+    for (axis, value) in AT_REST.into_iter().enumerate() {
+        put_word(&mut sample, ACCELERATION + 4 * axis, value.to_bits());
+    }
+    put_word(&mut sample, ACCELERATION_LENGTH, 1.0_f32.to_bits());
     sample.0[DEVICE_TYPE] = DEVICE_CORE;
     sample.0[ERROR] = NO_ERROR;
     sample.0[POINTER_VALID] = POINTER_NOT_VISIBLE;
+    if let Some((x, y)) = pointer {
+        put_word(&mut sample, POINTER, x.to_bits());
+        put_word(&mut sample, POINTER + 4, y.to_bits());
+        put_word(&mut sample, POINTER_LEVEL, 1.0_f32.to_bits());
+        put_word(&mut sample, POINTER_DISTANCE, 1.0_f32.to_bits());
+        sample.0[POINTER_VALID] = POINTER_SEES_BOTH_LIGHTS;
+    }
     sample.0[DATA_FORMAT] = FORMAT_CORE_ACC_DPD;
     sample
 }
@@ -164,6 +202,8 @@ mod tests {
         let mut expected = RemoteSample::default();
         expected.0[..4].copy_from_slice(&remote::A.to_be_bytes());
         expected.0[4..8].copy_from_slice(&remote::A.to_be_bytes());
+        expected.0[0x10..0x14].copy_from_slice(&(-1.0_f32).to_be_bytes());
+        expected.0[0x18..0x1C].copy_from_slice(&1.0_f32.to_be_bytes());
         expected.0[DATA_FORMAT] = FORMAT_CORE_ACC_DPD;
         assert_eq!(sample, expected);
         assert_eq!(sample.0[DEVICE_TYPE], 0);

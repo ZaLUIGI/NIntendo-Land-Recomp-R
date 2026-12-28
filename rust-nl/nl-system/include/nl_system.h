@@ -14,14 +14,22 @@
 typedef bool (*NlMiiSource)(uint8_t*);
 
 /**
- * Where the GamePad's readings come from. `read` gets `context` and fills the
- * 172 bytes of one, with the held buttons first, or returns false if there is
- * no GamePad.
+ * Where the readings of the controllers come from. Every function gets
+ * `context`, and those for a remote its number from 0 to 3.
  */
-typedef struct NlGamepad {
+typedef struct NlControllers {
   void *context;
-  bool (*read)(void*, uint8_t*);
-} NlGamepad;
+  /**
+   * Fills the 172 bytes of a reading, with the held buttons first, or
+   * returns false if there is no GamePad.
+   */
+  bool (*read_gamepad)(void*, uint8_t*);
+  bool (*has_remote)(void*, uint32_t);
+  /**
+   * The same for the 240 bytes of a remote's reading.
+   */
+  bool (*read_remote)(void*, uint32_t, uint8_t*);
+} NlControllers;
 
 #ifdef __cplusplus
 extern "C" {
@@ -31,10 +39,10 @@ extern "C" {
  * All of the small libraries. `mii` may be null.
  *
  * # Safety
- * `mii` must be safe to call with 96 writable bytes, and `gamepad.read` with
- * its context and 172, for as long as the result is used.
+ * `mii` must be safe to call with 96 writable bytes, and the functions of
+ * `controllers` with its context and their bytes, for as long as the result is used.
  */
-NlLibrary *nl_system_new(NlMiiSource mii, struct NlGamepad gamepad);
+NlLibrary *nl_system_new(NlMiiSource mii, struct NlControllers controllers);
 
 /**
  * Writes the reading of a GamePad that only has buttons held: nothing touches

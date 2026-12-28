@@ -1,8 +1,9 @@
 //! Per-PC configuration model and TOML-compatible reader/writer for the port.
 //!
-//! Keeps zero external dependencies so it compiles fast and can be reused by
+//! Needs only the input crate, so it compiles fast and can be reused by
 //! the launcher, renderer, input layer, and future in-game settings menu.
 
+use nl_input::{Bindings, Device};
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -283,6 +284,8 @@ impl Default for AudioSettings {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ControlSettings {
+    /// Whose the keyboard and mouse are, from 1 to 5.
+    pub keyboard_player: u32,
     pub vibration: bool,
     pub vibration_strength: u32,
     pub pointer_speed: u32,
@@ -297,6 +300,7 @@ pub struct ControlSettings {
 impl Default for ControlSettings {
     fn default() -> Self {
         Self {
+            keyboard_player: 1,
             vibration: true,
             vibration_strength: 100,
             pointer_speed: 100,
@@ -316,14 +320,38 @@ pub struct GameSettings {
     pub language: Language,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub display: DisplaySettings,
     pub graphics: GraphicsSettings,
     pub audio: AudioSettings,
     pub controls: ControlSettings,
     pub game: GameSettings,
+    pub gamepad_bindings: Bindings,
+    pub remote_bindings: Bindings,
 }
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            display: DisplaySettings::default(),
+            graphics: GraphicsSettings::default(),
+            audio: AudioSettings::default(),
+            controls: ControlSettings::default(),
+            game: GameSettings::default(),
+            gamepad_bindings: Bindings::gamepad(),
+            remote_bindings: Bindings::remote(),
+        }
+    }
+}
+
+/// The sections that assign keys and buttons, each for one device.
+const BINDING_SECTIONS: [(&str, Device); 4] = [
+    ("gamepad_keys", Device::KeyboardAndMouse),
+    ("gamepad_buttons", Device::Controller),
+    ("remote_keys", Device::KeyboardAndMouse),
+    ("remote_buttons", Device::Controller),
+];
 
 fn parse_bool(value: &str) -> Option<bool> {
     match value.trim().to_ascii_lowercase().as_str() {
@@ -390,6 +418,11 @@ impl Settings {
             };
             let key = key.trim().to_ascii_lowercase();
             let value = unquote(raw_value);
+            if let Some((name, device)) = BINDING_SECTIONS.iter().find(|s| s.0 == section) {
+                let bindings = settings.bindings_mut(name);
+                bindings.assign(*device, &key, value);
+                continue;
+            }
             match (section.as_str(), key.as_str()) {
                 ("display", "window_mode") => {
                     if let Some(v) = WindowMode::parse(value) {
@@ -458,6 +491,11 @@ impl Settings {
                 }
                 ("audio", "output_device") => {
                     settings.audio.output_device = value.to_owned();
+                }
+                ("controls", "keyboard_player") => {
+                    if let Ok(v) = value.parse() {
+                        settings.controls.keyboard_player = v;
+                    }
                 }
                 ("controls", "vibration") => {
                     if let Some(v) = parse_bool(value) {
@@ -583,6 +621,7 @@ impl Settings {
         let _ = writeln!(out, "swap_a_b = {}", self.controls.swap_a_b);
         let _ = writeln!(out, "turn_to_point = {}", self.controls.turn_to_point);
         let _ = writeln!(out, "touchpad_pointer = {}", self.controls.touchpad_pointer);
+        let _ = writeln!(out, "keyboard_player = {}", self.controls.keyboard_player);
         let _ = writeln!(out, "shake = {}", self.controls.shake);
         let _ = writeln!(out, "tilt_to_steer = {}", self.controls.tilt_to_steer);
 
@@ -593,7 +632,29 @@ impl Settings {
             self.game.background_mode.as_str()
         );
         let _ = writeln!(out, "language = \"{}\"", self.game.language.as_str());
+        for (section, device) in BINDING_SECTIONS {
+            let _ = writeln!(out, "\n[{section}]");
+            for (control, inputs) in self.bindings(section).assigned(device) {
+                let _ = writeln!(out, "{control} = \"{inputs}\"");
+            }
+        }
         out
+    }
+
+    fn bindings(&self, section: &str) -> &Bindings {
+        if section.starts_with("gamepad") {
+            &self.gamepad_bindings
+        } else {
+            &self.remote_bindings
+        }
+    }
+
+    fn bindings_mut(&mut self, section: &str) -> &mut Bindings {
+        if section.starts_with("gamepad") {
+            &mut self.gamepad_bindings
+        } else {
+            &mut self.remote_bindings
+        }
     }
 
     pub fn load(path: &Path) -> io::Result<Self> {
@@ -660,6 +721,7 @@ swap_a_b = true
 turn_to_point = false
 touchpad_pointer = false
 shake = false
+keyboard_player = 2
 tilt_to_steer = false
 
 [game]
@@ -733,5 +795,22 @@ pointer_speed = 1
         settings.audio.output_device = "Headphones".to_owned();
         let parsed = Settings::parse(&settings.format());
         assert_eq!(parsed.audio.output_device, "Headphones");
+    }
+
+    #[test]
+    fn assigned_keys_and_buttons_round_trip() {
+        let text = "[gamepad_keys]\nzr = \"mouse back, t\"\n[remote_buttons]\nTWO = \"\"\n";
+        let settings = Settings::parse(text);
+        let mut expected = Settings::default();
+        let keys = Device::KeyboardAndMouse;
+        expected
+            .gamepad_bindings
+            .assign(keys, "zr", "mouse back, t");
+        expected
+            .remote_bindings
+            .assign(Device::Controller, "two", "");
+        assert_eq!(settings, expected);
+        assert_ne!(settings, Settings::default());
+        assert_eq!(Settings::parse(&settings.format()), settings);
     }
 }

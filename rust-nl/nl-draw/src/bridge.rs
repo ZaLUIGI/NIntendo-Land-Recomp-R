@@ -1,9 +1,10 @@
 //! The display of a title, taking over its GX2 events while it lives.
 
 use std::rc::Rc;
-use std::sync::PoisonError;
+use std::sync::{MutexGuard, PoisonError};
 
 use nl_gx2::{Shared, Subscriber};
+use nl_input::Players;
 use nl_render::api::{NlRenderConfig, NlSpirv};
 use nl_shader::{ShaderStage, compile_renderer_shader};
 
@@ -88,10 +89,24 @@ impl Bridge {
         self.host.play_sound().is_err() || self.host.pump_events()
     }
 
+    fn players(&self) -> MutexGuard<'_, Players> {
+        let players = self.host.input.lock();
+        players.unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn read_gamepad(&self, sample: &mut [u8]) {
-        let input = self.host.input.lock();
-        let held = input.unwrap_or_else(PoisonError::into_inner).sample();
-        sample.copy_from_slice(&held.0);
+        sample.copy_from_slice(&self.players().read_gamepad().0);
+    }
+
+    pub fn has_remote(&self, remote: usize) -> bool {
+        self.players().has_remote(remote)
+    }
+
+    /// False if nobody holds this remote.
+    pub fn read_remote(&self, remote: usize, sample: &mut [u8]) -> bool {
+        let held = self.players().read_remote(remote);
+        held.inspect(|held| sample.copy_from_slice(&held.0))
+            .is_some()
     }
 
     pub fn screen_size(&self, screen: usize) -> Option<(u32, u32)> {

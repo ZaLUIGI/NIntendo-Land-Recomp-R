@@ -31,35 +31,45 @@ const TICKS_PER_SECOND: u64 = 248_625_000 / 4;
 /// Writes the 96 bytes of the account's Mii, or returns false if it has none.
 pub type NlMiiSource = Option<unsafe extern "C" fn(*mut u8) -> bool>;
 
-/// Where the GamePad's readings come from. `read` gets `context` and fills the
-/// 172 bytes of one, with the held buttons first, or returns false if there is
-/// no GamePad.
+/// Where the readings of the controllers come from. Every function gets
+/// `context`, and those for a remote its number from 0 to 3.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct NlGamepad {
+pub struct NlControllers {
     pub context: *mut c_void,
-    pub read: unsafe extern "C" fn(*mut c_void, *mut u8) -> bool,
+    /// Fills the 172 bytes of a reading, with the held buttons first, or
+    /// returns false if there is no GamePad.
+    pub read_gamepad: unsafe extern "C" fn(*mut c_void, *mut u8) -> bool,
+    pub has_remote: unsafe extern "C" fn(*mut c_void, u32) -> bool,
+    /// The same for the 240 bytes of a remote's reading.
+    pub read_remote: unsafe extern "C" fn(*mut c_void, u32, *mut u8) -> bool,
 }
 
 /// All of the small libraries. `mii` may be null.
 ///
 /// # Safety
-/// `mii` must be safe to call with 96 writable bytes, and `gamepad.read` with
-/// its context and 172, for as long as the result is used.
+/// `mii` must be safe to call with 96 writable bytes, and the functions of
+/// `controllers` with its context and their bytes, for as long as the result is used.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_system_new(mii: NlMiiSource, gamepad: NlGamepad) -> *mut NlLibrary {
-    NlLibrary::export(libraries(mii, gamepad))
+pub unsafe extern "C" fn nl_system_new(
+    mii: NlMiiSource,
+    controllers: NlControllers,
+) -> *mut NlLibrary {
+    NlLibrary::export(libraries(mii, controllers))
 }
 
 /// The libraries of `nl_system_new`.
 ///
 /// # Safety
 /// As for `nl_system_new`.
-pub unsafe fn system_libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
-    libraries(mii, gamepad)
+pub unsafe fn system_libraries(
+    mii: NlMiiSource,
+    controllers: NlControllers,
+) -> Vec<Box<dyn Library>> {
+    libraries(mii, controllers)
 }
 
-fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
+fn libraries(mii: NlMiiSource, controllers: NlControllers) -> Vec<Box<dyn Library>> {
     vec![
         Box::new(act::library(mii)),
         Box::new(alarm::library()),
@@ -73,8 +83,8 @@ fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
         Box::new(network::ndm()),
         Box::new(network::sockets()),
         Box::new(olv::library()),
-        Box::new(pads::remotes()),
-        Box::new(pads::gamepad(gamepad)),
+        Box::new(pads::remotes(controllers)),
+        Box::new(pads::gamepad(controllers)),
         Box::new(pads::gamepad_base()),
         Box::new(process::foreground()),
         Box::new(process::hardware()),

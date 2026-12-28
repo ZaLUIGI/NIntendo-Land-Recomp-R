@@ -2,7 +2,7 @@
 //! windows and reading them back.
 
 use crate::gpu::{Gpu, TextureShape, View, last_error};
-use crate::input::{Event, TouchScreen};
+use crate::input::{Event, PictureWindow};
 use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
@@ -241,28 +241,28 @@ impl Renderer {
         } else {
             unsafe { sdl::SDL_GetWindowID(pad_screen.window) }
         };
-        let picture = self
-            .store
-            .get(pad_screen.picture)
-            .map_or((GAMEPAD_SIZE.0 as u32, GAMEPAD_SIZE.1 as u32), |p| {
-                (p.width, p.height)
-            });
-        let touch_for = |layout: GamepadLayout| match layout {
-            GamepadLayout::Window => TouchScreen {
-                window: self.screens.screens[1].window,
+        let size_of_picture = |screen: usize, usual: (i32, i32)| {
+            let picture = self.store.get(self.screens.screens[screen].picture);
+            picture.map_or((usual.0 as u32, usual.1 as u32), |p| (p.width, p.height))
+        };
+        let sizes = [
+            size_of_picture(0, TV_SIZE),
+            size_of_picture(1, GAMEPAD_SIZE),
+        ];
+        let windows = [0, 1].map(|screen: usize| self.screens.screens[screen].window);
+        let shown_in = |layout: GamepadLayout| {
+            let [tv, pad] = match layout {
+                GamepadLayout::Window => windows,
+                GamepadLayout::Swap => [windows[1], windows[0]],
+                GamepadLayout::Corner => [windows[0]; 2],
+            };
+            let corner = layout == GamepadLayout::Corner;
+            let shown = |window, picture, corner| PictureWindow {
+                window,
                 picture,
-                corner: false,
-            },
-            GamepadLayout::Swap => TouchScreen {
-                window: self.screens.screens[0].window,
-                picture,
-                corner: false,
-            },
-            GamepadLayout::Corner => TouchScreen {
-                window: self.screens.screens[0].window,
-                picture,
-                corner: true,
-            },
+                corner,
+            };
+            [shown(tv, sizes[0], false), shown(pad, sizes[1], corner)]
         };
         let mut event: Event = unsafe { std::mem::zeroed() };
         let mut open = true;
@@ -305,8 +305,8 @@ impl Renderer {
                         }
                     }
                 }
-                let touch = touch_for(self.settings.display.gamepad_layout);
-                open &= self.input.handle(&event, touch);
+                let shown = shown_in(self.settings.display.gamepad_layout);
+                open &= self.input.handle(&event, shown);
             }
             let bg = !self.screens.hidden && self.screens.focused_windows == 0;
             let mode = self.settings.game.background_mode;
