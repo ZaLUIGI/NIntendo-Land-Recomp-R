@@ -145,6 +145,22 @@ fn a_patch_stays_when_a_block_is_registered_over_it() {
 }
 
 #[test]
+fn a_patch_is_found_in_its_range_however_many_there_are() {
+    for count in [1, 8, 20] {
+        let mut natives = Natives::default();
+        assert!(!natives.has_patch(0, u32::MAX));
+        for index in 0..count {
+            natives.patch(CODE + 16 * index, thunk).unwrap();
+        }
+        let last = CODE + 16 * (count - 1);
+        assert!(natives.has_patch(last, last + 4), "{count}");
+        assert!(natives.has_patch(last - 4, last + 4), "{count}");
+        assert!(!natives.has_patch(last + 4, last + 16), "{count}");
+        assert!(!natives.has_patch(last - 12, last), "{count}");
+    }
+}
+
+#[test]
 fn a_block_may_sit_at_any_address() {
     let mut natives = Natives::default();
     natives.register(CODE + 2, 3, thunk);

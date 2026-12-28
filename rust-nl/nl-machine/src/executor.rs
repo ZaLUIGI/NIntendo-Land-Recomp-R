@@ -237,7 +237,11 @@ impl Natives {
 
     /// Whether a patch sits from `start` up to `end`.
     pub fn has_patch(&self, start: u32, end: u32) -> bool {
-        self.patched.range(start..end).next().is_some()
+        let within = start..end;
+        match self.patched_inline.get(..usize::from(self.patched_len)) {
+            Some(patched) => patched.iter().any(|address| within.contains(address)),
+            None => self.patched.range(within).next().is_some(),
+        }
     }
 
     /// The block at `address` and how many instructions it stands for.
