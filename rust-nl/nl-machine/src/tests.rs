@@ -212,3 +212,162 @@ fn a_string_instruction_stays_inside_one_mapping() {
         "out-of-bounds guest memory access"
     );
 }
+
+#[test]
+fn map_validation_fetch_and_patch_enforce_boundaries() {
+    let mut memory = MemoryState::default();
+    assert!(memory.map(0xFFFF_FFF0, 0x20, READ_WRITE, &[]).is_err());
+    assert!(memory.map(0x4000, 0, READ_WRITE, &[]).is_err());
+
+    memory.map(0x4000, 8, READ_WRITE, &[]).unwrap();
+    let write_only = NlPermissions {
+        writable: true,
+        ..NlPermissions::default()
+    };
+    memory.map(0x4008, 8, write_only, &[]).unwrap();
+    assert!(
+        memory
+            .validate_range(0xDEAD_BEEF, 0, 1, Access::Write)
+            .is_ok()
+    );
+    let fault = memory
+        .validate_range(0x4004, 8, 2, Access::Read)
+        .unwrap_err();
+    assert_eq!(reason(fault), "guest memory permission fault");
+
+    memory.map(0xFFFF_FFF0, 0x10, READ_WRITE, &[]).unwrap();
+    memory
+        .validate_range(0xFFFF_FFF8, 8, 3, Access::Read)
+        .unwrap();
+    assert!(
+        memory
+            .validate_range(0xFFFF_FFF8, 9, 4, Access::Read)
+            .is_err()
+    );
+
+    let read_only = NlPermissions {
+        readable: true,
+        ..NlPermissions::default()
+    };
+    memory
+        .map(0x2000, 4, read_only, &[0xDE, 0xAD, 0xBE, 0xEF])
+        .unwrap();
+    assert_eq!(
+        memory.fetch32(0x2000).unwrap_err().access,
+        Access::Execute as u32
+    );
+    assert_eq!(
+        memory.fetch32(0x2002).unwrap_err().access,
+        Access::Execute as u32
+    );
+    memory.patch16(0x2000, 0x1234).unwrap();
+    assert_eq!(memory.read16(0x2000, 0).unwrap(), 0x1234);
+    assert!(memory.patch16(0x2003, 0).is_err());
+    assert!(memory.patch32(0x2001, 0).is_err());
+
+    // Flat space accepts mappings added later up to 0xFFFFFFFF and still bounds-checks.
+    let mut flat = mapped(&[(0x1000, 0x2000)]);
+    flat.write32(0x1FFE, 0x1234_5678, 0).unwrap();
+    flat.use_flat_space().unwrap();
+    flat.map(0xFFFF_F000, 0x1000, READ_WRITE, &[]).unwrap();
+    flat.write8(0xFFFF_FFFF, 0x5A, 0).unwrap();
+    assert_eq!(flat.read32(0xFFFF_FFFC, 0).unwrap(), 0x5A);
+    let mut bytes = [0u8; 8];
+    assert!(flat.read_bytes(0x2FFC, &mut bytes, 0).is_err());
+}
+
+#[test]
+fn callback_and_short_flat_memory_behave_safely() {
+    use crate::memory::NlMemoryCallbacks;
+
+    unsafe extern "C-unwind" fn rd8(ctx: *mut c_void, addr: u32) -> u8 {
+        unsafe { (&*ctx.cast::<[u8; 64]>())[addr as usize] }
+    }
+    unsafe extern "C-unwind" fn rd16(ctx: *mut c_void, addr: u32) -> u16 {
+        unsafe { u16::from_be_bytes([rd8(ctx, addr), rd8(ctx, addr + 1)]) }
+    }
+    unsafe extern "C-unwind" fn rd32(ctx: *mut c_void, addr: u32) -> u32 {
+        unsafe { (u32::from(rd16(ctx, addr)) << 16) | u32::from(rd16(ctx, addr + 2)) }
+    }
+    unsafe extern "C-unwind" fn rd64(ctx: *mut c_void, addr: u32) -> u64 {
+        unsafe { (u64::from(rd32(ctx, addr)) << 32) | u64::from(rd32(ctx, addr + 4)) }
+    }
+    unsafe extern "C-unwind" fn wr8(ctx: *mut c_void, addr: u32, val: u8) {
+        unsafe { (&mut *ctx.cast::<[u8; 64]>())[addr as usize] = val };
+    }
+    unsafe extern "C-unwind" fn wr16(ctx: *mut c_void, addr: u32, val: u16) {
+        unsafe {
+            wr8(ctx, addr, (val >> 8) as u8);
+            wr8(ctx, addr + 1, val as u8);
+        }
+    }
+    unsafe extern "C-unwind" fn wr32(ctx: *mut c_void, addr: u32, val: u32) {
+        unsafe {
+            wr16(ctx, addr, (val >> 16) as u16);
+            wr16(ctx, addr + 2, val as u16);
+        }
+    }
+    unsafe extern "C-unwind" fn wr64(ctx: *mut c_void, addr: u32, val: u64) {
+        unsafe {
+            wr32(ctx, addr, (val >> 32) as u32);
+            wr32(ctx, addr + 4, val as u32);
+        }
+    }
+    unsafe extern "C-unwind" fn rdb(ctx: *mut c_void, addr: u32, out: *mut u8, len: u32) {
+        unsafe {
+            let src = &*ctx.cast::<[u8; 64]>();
+            std::ptr::copy_nonoverlapping(src[addr as usize..].as_ptr(), out, len as usize);
+        }
+    }
+    unsafe extern "C-unwind" fn wrb(ctx: *mut c_void, addr: u32, input: *const u8, len: u32) {
+        unsafe {
+            let dst = &mut *ctx.cast::<[u8; 64]>();
+            std::ptr::copy_nonoverlapping(input, dst[addr as usize..].as_mut_ptr(), len as usize);
+        }
+    }
+
+    let mut backing = [0u8; 64];
+    let flat_backing = [0u8; 64];
+    let mut callbacks = NlMemoryCallbacks {
+        context: (&raw mut backing).cast(),
+        read8: Some(rd8),
+        read16: Some(rd16),
+        read32: Some(rd32),
+        read64: Some(rd64),
+        write8: Some(wr8),
+        write16: Some(wr16),
+        write32: Some(wr32),
+        write64: Some(wr64),
+        read_bytes: Some(rdb),
+        write_bytes: Some(wrb),
+        flat_base: std::ptr::null(),
+        flat_size: 0,
+    };
+
+    let memory = MemoryState::with_callbacks(&callbacks).unwrap();
+    memory.write64(4, 0x0123_4567_89AB_CDEF, 0).unwrap();
+    assert_eq!(memory.read64(4, 0).unwrap(), 0x0123_4567_89AB_CDEF);
+    memory.fill(12, 4, &[0xAA, 0x55], 0).unwrap();
+    let mut out = [0u8; 4];
+    memory.read_bytes(12, &mut out, 0).unwrap();
+    assert_eq!(out, [0xAA, 0x55, 0xAA, 0x55]);
+    memory.validate_range(0, 0x20, 0, Access::Execute).unwrap();
+
+    // Short flat_size must be refused and fall back to callbacks.
+    callbacks.flat_base = flat_backing.as_ptr();
+    callbacks.flat_size = 0x1000;
+    let partial = MemoryState::with_callbacks(&callbacks).unwrap();
+    partial.write32(4, 0xCAFE_BABE, 0).unwrap();
+    assert_eq!((backing[4], flat_backing[4]), (0xCA, 0x00));
+
+    // Full-span flat_base writes directly in big-endian order.
+    callbacks.flat_size = 1u64 << 32;
+    let flat = MemoryState::with_callbacks(&callbacks).unwrap();
+    flat.write32(0, 0x0123_4567, 0).unwrap();
+    assert_eq!(&flat_backing[0..4], &[0x01, 0x23, 0x45, 0x67]);
+    assert_eq!(flat.read32(0, 0).unwrap(), 0x0123_4567);
+    flat.write_bytes(40, &[0xDE, 0xAD, 0xC0], 0).unwrap();
+    let mut round_trip = [0u8; 3];
+    flat.read_bytes(40, &mut round_trip, 0).unwrap();
+    assert_eq!(round_trip, [0xDE, 0xAD, 0xC0]);
+}

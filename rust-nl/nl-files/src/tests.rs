@@ -335,3 +335,75 @@ fn positioned_reads_shared_paths_and_save_removal() {
     assert_eq!(title.open("/vol/storage_mlc01/sys/title/a.dat", "w"), -10);
     assert!(title.open("/vol/storage_mlc01/usr/save/../../a.dat", "w") < 0);
 }
+
+#[test]
+fn handle_ownership_modes_and_lifecycle_errors() {
+    let mut title = Title::new();
+    let client_b = BASE + 0x1000;
+    let cmd_b = BASE + 0x1400;
+    title.call("FSInitCmdBlock", &[cmd_b]);
+    assert_eq!(title.call("FSAddClient", &[client_b, ALL]), OK);
+    assert_eq!(title.call("FSAddClient", &[CLIENT, ALL]), -4);
+    assert_eq!(title.call("FSSetCmdPriority", &[COMMAND, 7]), OK);
+    assert_eq!(title.call("FSGetVolumeState", &[CLIENT]), 1);
+
+    assert_eq!(title.open("/vol/content/Common/b.bin", "r"), OK);
+    let file = title.word(HANDLE);
+    assert_eq!(
+        title.call("FSGetStatFile", &[CLIENT, COMMAND, file, BUFFER, ALL]),
+        OK
+    );
+    assert_eq!(title.word(BUFFER + 0x10), 6);
+    assert_eq!(
+        title.call("FSSetPosFile", &[CLIENT, COMMAND, file, 4, ALL]),
+        OK
+    );
+    assert_eq!(title.read(4), 2);
+    assert_eq!(
+        title.call("FSCloseDir", &[CLIENT, COMMAND, file, ALL]),
+        FATAL
+    );
+    assert_eq!(title.last_error(), -0x30027);
+    assert_eq!(
+        title.call("FSCloseFile", &[client_b, cmd_b, file, ALL]),
+        FATAL
+    );
+    assert_eq!(title.call("FSGetLastError", &[client_b]), -0x30026);
+    assert_eq!(title.call("FSDelClient", &[CLIENT, ALL]), OK);
+    assert_eq!(
+        title.call("FSCloseFile", &[CLIENT, COMMAND, file, ALL]),
+        FATAL
+    );
+    assert_eq!(title.call("FSAddClient", &[CLIENT, ALL]), OK);
+    assert_eq!(title.open("/vol/content/Common/b.bin", "r"), OK);
+    let next_file = title.word(HANDLE);
+    assert!(next_file > file);
+    assert_eq!(
+        title.call("FSCloseFile", &[CLIENT, COMMAND, next_file, ALL]),
+        OK
+    );
+
+    assert_eq!(title.call("SAVEShutdown", &[]), OK);
+    assert_eq!(title.call("SAVEInitSaveDir", &[6]), -6);
+    assert_eq!(title.call("SAVEInit", &[]), OK);
+    fs::create_dir_all(title.root.join("save/slot-7")).unwrap();
+    assert_eq!(title.call("SAVEInitSaveDir", &[7]), OK);
+    assert_eq!(title.call("SAVEFlushQuota", &[CLIENT, COMMAND, 7, ALL]), OK);
+    for bad_mode in ["x", "bw", "br", "ba+"] {
+        assert_eq!(title.open_save(7, "bad.bin", bad_mode), FATAL, "{bad_mode}");
+    }
+    assert_eq!(title.open_save(7, "/abs.bin", "w"), FATAL);
+
+    title.call("FSShutdown", &[]);
+    assert_eq!(title.call("FSGetVolumeState", &[CLIENT]), 11);
+    assert_eq!(title.last_error(), -0x30001);
+
+    // Absent save root reports not-found deterministically.
+    title.files = Files::new(Roots::new(&title.root, None));
+    title.call("FSInit", &[]);
+    title.call("FSInitCmdBlock", &[COMMAND]);
+    title.call("FSAddClient", &[CLIENT, ALL]);
+    assert_eq!(title.call("SAVEInit", &[]), -6);
+    assert_eq!(title.call("SAVEInitSaveDir", &[1]), -6);
+    assert_eq!(title.open_save(1, "missing.bin", "w"), -6);
+}

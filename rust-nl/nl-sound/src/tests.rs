@@ -233,3 +233,32 @@ fn video_frames_bring_fifty_sound_frames_in_nine() {
     }
     assert_eq!(due, 50);
 }
+
+#[test]
+fn ax_user_protection_and_init_calls_behave_as_expected() {
+    let mut game = Game::default();
+    let mut calls = SoundCalls(Rc::default());
+    assert_eq!(game.call(&mut calls, "AXUserIsProtected", &[]), Ok(0));
+    assert_eq!(game.call(&mut calls, "AXUserBegin", &[]), Ok(0));
+    assert_eq!(game.call(&mut calls, "AXUserBegin", &[]), Ok(1));
+    assert_eq!(game.call(&mut calls, "AXUserIsProtected", &[]), Ok(1));
+    assert_eq!(game.call(&mut calls, "AXUserEnd", &[]), Ok(2));
+    assert_eq!(game.call(&mut calls, "AXUserEnd", &[]), Ok(1));
+    assert_eq!(game.call(&mut calls, "AXUserIsProtected", &[]), Ok(0));
+
+    assert_eq!(
+        game.call(&mut calls, "AXSetDefaultMixerSelect", &[0]),
+        Ok(0)
+    );
+    assert_eq!(
+        game.call(&mut calls, "AXSetDeviceLinearUpsampler", &[0, 0, 0]),
+        Ok(0)
+    );
+    let base = nl_guest::testing::BASE;
+    game.set_word(base, 0xA5A5_A5A5);
+    assert_eq!(
+        game.call(&mut calls, "AXGetDeviceFinalMixCallback", &[0, base]),
+        Ok(0)
+    );
+    assert_eq!(game.word(base), 0);
+}

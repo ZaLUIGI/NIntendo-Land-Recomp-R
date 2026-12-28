@@ -373,6 +373,41 @@ fn each_core_hands_out_its_own_cache() {
     );
     game.call(&mut caches, "LCDealloc", &[base]).unwrap();
     assert_eq!(game.call(&mut caches, "LCAlloc", &[0x400]), Ok(base));
+    assert_eq!(
+        game.call(&mut caches, "LCAlloc", &[0x600]),
+        Ok(base + 0x600)
+    );
+    assert_eq!(game.call(&mut caches, "LCGetMaxSize", &[]), Ok(0x4000));
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[0]), Ok(0));
+    assert_eq!(game.call(&mut caches, "LCAlloc", &[0x4001]), Ok(0));
+    assert_eq!(game.call(&mut caches, "LCEnableDMA", &[]), Ok(1));
+    assert_eq!(game.call(&mut caches, "LCWaitDMAQueue", &[1]), Ok(0));
+    assert_eq!(game.call(&mut caches, "LCDisableDMA", &[]), Ok(1));
+
+    // DMA copies whole 32-byte blocks both ways, and count 0 copies 128 blocks.
+    let (src, dst) = (BASE, BASE + 0x2000);
+    for offset in 0..0x1000u32 {
+        game.bytes(src + offset, 1)[0] = offset.wrapping_mul(7) as u8;
+    }
+    game.call(&mut caches, "LCLoadDMABlocks", &[dst, src, 2])
+        .unwrap();
+    let src_64 = game.bytes(src, 64).to_vec();
+    assert_eq!(game.bytes(dst, 64), src_64.as_slice());
+    assert_eq!(game.bytes(dst + 64, 1)[0], 0);
+    game.call(&mut caches, "LCStoreDMABlocks", &[BASE + 0x4000, dst, 1])
+        .unwrap();
+    let dst_32 = game.bytes(dst, 32).to_vec();
+    assert_eq!(game.bytes(BASE + 0x4000, 32), dst_32.as_slice());
+    assert_eq!(game.bytes(BASE + 0x4020, 4), [0; 4]);
+    game.call(&mut caches, "LCLoadDMABlocks", &[dst, src, 0])
+        .unwrap();
+    let last = game.bytes(src + 0xFFF, 1)[0];
+    assert_eq!(game.bytes(dst + 0xFFF, 1)[0], last);
+    assert_eq!(game.bytes(dst + 0x1000, 1)[0], 0);
+    assert_eq!(
+        game.call(&mut caches, "LCLoadDMABlocks", &[dst, 0x7000_0000, 1]),
+        Err(Fault)
+    );
 }
 
 #[test]
@@ -677,6 +712,28 @@ fn a_reading_tells_what_was_pressed_and_released() {
     assert_eq!(read(0x8000), [0x8000, 0x8000, 0]);
     assert_eq!(read(0x8001), [0x8001, 1, 0]);
     assert_eq!(read(1), [1, 0, 0x8000]);
+}
+
+#[test]
+fn touch_calibration_scales_to_gamepad_screen() {
+    let (mut game, mut gamepad) = (Game::default(), pads::gamepad(NO_GAMEPAD));
+    let (out, raw) = (BASE, BASE + 0x80);
+    game.bytes(raw, 8)
+        .copy_from_slice(&[0x0F, 0xFF, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00]);
+    game.call(&mut gamepad, "VPADGetTPCalibratedPoint", &[0, out, raw])
+        .unwrap();
+    let x = u16::from_be_bytes([game.bytes(out, 2)[0], game.bytes(out, 2)[1]]);
+    let y = u16::from_be_bytes([game.bytes(out + 2, 2)[0], game.bytes(out + 2, 2)[1]]);
+    assert_eq!((x, y), (1279, 720));
+    assert_eq!(game.bytes(out + 4, 4), [0, 1, 0, 0]);
+
+    game.bytes(raw, 4)
+        .copy_from_slice(&[0x04, 0x00, 0x0C, 0x00]);
+    game.call(&mut gamepad, "VPADGetTPCalibratedPoint", &[0, out, raw])
+        .unwrap();
+    let x = u16::from_be_bytes([game.bytes(out, 2)[0], game.bytes(out, 2)[1]]);
+    let y = u16::from_be_bytes([game.bytes(out + 2, 2)[0], game.bytes(out + 2, 2)[1]]);
+    assert_eq!((x, y), (320, 180));
 }
 
 #[test]

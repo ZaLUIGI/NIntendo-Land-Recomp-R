@@ -167,20 +167,10 @@ function(nwiiu_add_title_program target code main)
     endif()
 endfunction()
 
-add_executable(memory_test tests/memory_test.cpp)
-target_link_libraries(memory_test PRIVATE nwiiu_runtime)
-target_include_directories(memory_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME memory_test COMMAND memory_test)
-
 add_executable(executor_test tests/executor_test.cpp)
 target_link_libraries(executor_test PRIVATE nwiiu_runtime)
 target_include_directories(executor_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME executor_test COMMAND executor_test)
-
-add_executable(cafe_runtime_test tests/cafe_runtime_test.cpp)
-target_link_libraries(cafe_runtime_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_runtime_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_runtime_test COMMAND cafe_runtime_test)
 
 add_executable(gx2_runtime_test tests/gx2_runtime_test.cpp)
 target_link_libraries(gx2_runtime_test PRIVATE nwiiu_runtime)
@@ -197,17 +187,3 @@ target_link_libraries(cafe_coreinit_test PRIVATE nwiiu_runtime)
 target_include_directories(cafe_coreinit_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME cafe_coreinit_test COMMAND cafe_coreinit_test)
 
-add_executable(cafe_locked_cache_test tests/cafe_locked_cache_test.cpp)
-target_link_libraries(cafe_locked_cache_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_locked_cache_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_locked_cache_test COMMAND cafe_locked_cache_test)
-
-add_executable(machine_test tests/machine_test.cpp)
-target_link_libraries(machine_test PRIVATE nwiiu_runtime)
-target_include_directories(machine_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME machine_test COMMAND machine_test)
-
-add_executable(cafe_filesystem_test tests/cafe_filesystem_test.cpp)
-target_link_libraries(cafe_filesystem_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_filesystem_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_filesystem_test COMMAND cafe_filesystem_test)
