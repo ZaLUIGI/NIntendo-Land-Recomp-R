@@ -697,6 +697,7 @@ mod tests {
         assert_eq!(back % 16, 0);
         assert!(back > front);
         assert_eq!(heaps.destroy_frame_heap(&mut ram, handle).unwrap(), handle);
+        assert!(heaps.allocate_frame(&mut ram, handle, 4, 4).is_err());
     }
 
     #[test]

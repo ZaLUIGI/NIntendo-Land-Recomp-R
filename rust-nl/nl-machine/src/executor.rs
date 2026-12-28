@@ -481,3 +481,50 @@ pub unsafe fn run_slice(
         }
     }
 }
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    fn call(address: u32, symbol: &'static str) -> NlHleCall {
+        NlHleCall {
+            address,
+            thread_id: 0x1000_1000,
+            module: NlText::from("coreinit"),
+            symbol: NlText::from(symbol),
+            returned: false,
+        }
+    }
+
+    #[test]
+    fn disabled_trace_records_nothing() {
+        let mut trace = Trace::default();
+        assert_eq!(trace.enter(call(0xC000_A000, "OSGetCurrentThread")), None);
+        let (items, truncated) = trace.ordered();
+        assert_eq!(items.count(), 0);
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn bounded_trace_keeps_oldest_first_after_truncation() {
+        let mut trace = Trace {
+            enabled: true,
+            ..Default::default()
+        };
+        for i in 0..TRACE_CAPACITY + 1 {
+            let slot = trace
+                .enter(call(0xC000_A000 + i as u32 * 4, "TraceCall"))
+                .unwrap();
+            if i < TRACE_CAPACITY {
+                trace.returned(slot);
+            }
+        }
+        let (items, truncated) = trace.ordered();
+        let items: Vec<_> = items.collect();
+        assert!(truncated);
+        assert_eq!(items.len(), TRACE_CAPACITY);
+        assert_eq!(items[0].address, 0xC000_A004);
+        assert!(items[0].returned);
+        assert!(!items[TRACE_CAPACITY - 1].returned);
+    }
+}

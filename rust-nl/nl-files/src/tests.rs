@@ -296,3 +296,42 @@ fn an_error_the_title_does_not_handle_is_fatal() {
     assert_eq!(title.call("FSGetStat", &stat(ALL)), -6);
     assert_eq!(title.call("FSGetStat", &stat(0)), FATAL);
 }
+
+#[test]
+fn positioned_reads_shared_paths_and_save_removal() {
+    let mut title = Title::new();
+    assert_eq!(title.open("/vol/content/Common/b.bin", "r"), OK);
+    let handle = title.word(HANDLE);
+    title.game.gpr[1] = BASE + 0xF000;
+    title.game.set_word(BASE + 0xF008, ALL);
+    let read = [CLIENT, COMMAND, BUFFER, 1, 3, 2, handle, 0];
+    assert_eq!(title.call("FSReadFileWithPos", &read), 3);
+    assert_eq!(title.buffer(3), b"cde");
+
+    fs::create_dir_all(title.root.join("save/slot-1")).unwrap();
+    assert_eq!(title.open_save(1, "old.sav", "w"), OK);
+    assert_eq!(title.write("x"), 1);
+    title.text(PATH, "old.sav");
+    assert_eq!(
+        title.call("SAVERemove", &[CLIENT, COMMAND, 1, PATH, ALL]),
+        OK
+    );
+    assert!(!title.root.join("save/slot-1/old.sav").exists());
+
+    title.text(PATH, "a.bin");
+    title.call(
+        "SAVEGetSharedDataTitlePath",
+        &[0x0005_001B, 0x1004_0300, PATH, BUFFER, 0x100],
+    );
+    assert_eq!(
+        title.buffer(61),
+        b"/vol/storage_mlc01/sys/title/0005001b/10040300/content/a.bin\0"
+    );
+
+    let db = "/vol/storage_mlc01/usr/save/00050010/1004a100/user/common/db/a.dat";
+    assert_eq!(title.open(db, "r"), -6);
+    assert_eq!(title.open(db, "w+"), OK);
+    assert_eq!(title.open(db, "r"), OK);
+    assert_eq!(title.open("/vol/storage_mlc01/sys/title/a.dat", "w"), -10);
+    assert!(title.open("/vol/storage_mlc01/usr/save/../../a.dat", "w") < 0);
+}
