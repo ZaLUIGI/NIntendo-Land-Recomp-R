@@ -42,7 +42,8 @@ the right one A, and the analog triggers are ZL and ZR.
 `Motion` works out how the GamePad is held. With nothing moving it, it lies flat
 with its screen up. Holding the right mouse button and dragging up stands it
 upright, about 300 pixels for a right angle, and dragging sideways turns it.
-Letting go puts it back down. A gamepad with a gyroscope and an accelerometer
+Letting go puts it back down. R turns it onto its side for the games that are
+held like a steering wheel, and R again turns it back. A gamepad with a gyroscope and an accelerometer
 moves the GamePad with it.
 
 It also holds one reading of a Wii Remote (0xF0 bytes) and
