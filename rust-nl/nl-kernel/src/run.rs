@@ -92,7 +92,7 @@ impl NlScheduler {
         self.end_turn(turn, false)
     }
 
-    pub fn start_turn(&self) -> Result<Option<Turn>, Error> {
+    pub(crate) fn start_turn(&self) -> Result<Option<Turn>, Error> {
         let coreinit = self.coreinit();
         let ticks = coreinit.ticks();
         let mut now = ticks;

@@ -53,10 +53,6 @@ if(DEFINED NWIIU_GENERATED_PROGRAM
             "generated program.cmake must define target "
             "${NWIIU_GENERATED_PREFIX}-native")
     endif()
-    if(NWIIU_NL_CORE)
-        target_compile_definitions(${NWIIU_GENERATED_PREFIX}-native
-            PRIVATE NWIIU_NL_CORE)
-    endif()
     # An icon beside the game's profile goes into the Windows program, and SDL
     # shows it on the windows too.
     set(NWIIU_ICON

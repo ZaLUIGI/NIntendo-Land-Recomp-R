@@ -15,10 +15,6 @@ typedef struct NlGx2 NlGx2;
  */
 typedef struct NlBridge NlBridge;
 
-/**
- * Where the sound of the title comes from. The runtime makes its frames, so
- * they are asked for through it.
- */
 typedef struct NlSoundSource {
   void *context;
   /**

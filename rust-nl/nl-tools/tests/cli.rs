@@ -173,6 +173,9 @@ fn configure(build: &Path, generated: Option<&Path>) -> (bool, String) {
     let source = std::env::var_os("NWIIU_SOURCE_DIR").unwrap();
     let mut command = Command::new(cmake);
     command.arg("-S").arg(source).arg("-B").arg(build);
+    if cfg!(feature = "core-hooks") {
+        command.arg("-DNWIIU_NL_CORE=ON");
+    }
     if let Some(generated) = generated {
         let mut definition = OsString::from("-DNWIIU_GENERATED_PROGRAM=");
         definition.push(generated);
@@ -207,4 +210,56 @@ fn the_tree_configures_with_a_generated_program() {
     assert!(log.contains("NWIIU_GENERATED_PROGRAM does not contain program.cmake"));
     let (configured, log) = configure(&build("build-generated"), Some(&generated));
     assert!(configured, "{log}");
+}
+
+/// Builds the program of the project in `build` and returns its path.
+fn build_program(build: &Path) -> PathBuf {
+    let cmake = std::env::var_os("NWIIU_CMAKE_COMMAND").unwrap();
+    let output = Command::new(cmake)
+        .arg("--build")
+        .arg(build)
+        .args(["--target", "wwhd-native", "--parallel", "4"])
+        .output()
+        .unwrap();
+    let log = [output.stdout, output.stderr].concat();
+    assert!(output.status.success(), "{}", text(&log));
+    build.join(format!("wwhd-native{}", std::env::consts::EXE_SUFFIX))
+}
+
+#[test]
+#[ignore = "builds a recompiled program; ctest runs it with the paths it needs"]
+fn a_generated_program_runs_its_blocks_and_reports_the_stop() {
+    let fixture = Fixture::new();
+    let generated = fixture.root.path().join("generated");
+    let arguments = [
+        "--config".into(),
+        fixture.profile(),
+        fixture.rpx.clone(),
+        generated.clone(),
+    ];
+    assert_eq!(run(&arguments).status.code(), Some(0));
+    let build = fixture.root.path().join("build");
+    let (configured, log) = configure(&build, Some(&generated));
+    assert!(configured, "{log}");
+    let program = build_program(&build);
+
+    let ran = Command::new(&program)
+        .arg(&fixture.rpx)
+        .args(["--max-instructions", "100"])
+        .output()
+        .unwrap();
+    let report = text(&ran.stdout);
+    assert_eq!(ran.status.code(), Some(3), "{report}{}", text(&ran.stderr));
+    // The program ends in a call through a count register that holds zero.
+    assert!(report.starts_with("STOP guest_fault: "), "{report}");
+    assert!(report.contains("\nPC: 0x00000000\nLR: 0x02000014\n"), "{report}");
+    assert!(report.contains("\nAccess: execute\nInstruction: unavailable\n"));
+    assert!(report.ends_with("Native dispatches: 1\nNative fallbacks: 0\n"), "{report}");
+
+    let refused = Command::new(&program).arg(&fixture.rpx).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(
+        text(&refused.stderr),
+        "INPUT ERROR: --max-instructions is required\n"
+    );
 }

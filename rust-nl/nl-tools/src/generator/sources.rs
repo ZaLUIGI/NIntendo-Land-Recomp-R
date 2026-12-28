@@ -1,12 +1,11 @@
-//! The C++ and CMake files of a project.
+//! The Rust, C++ and CMake files of a project.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use nl_analyzer::GameConfig;
 
-const RUNNER_HEAD: &str = include_str!("templates/runner_head.cpp");
-const RUNNER_MAIN: &str = include_str!("templates/runner_main.cpp");
+const PROGRAM: &str = include_str!("templates/main.rs.in");
 const MODULE_HEAD: &str = include_str!("templates/module_head.cpp");
 const MODULE_TAIL: &str = include_str!("templates/module_tail.cpp");
 const REGISTRY_LOOKUP: &str = include_str!("templates/registry_lookup.cpp");
@@ -113,50 +112,75 @@ pub fn registry(starts: &[u32], per_shard: usize, hooks: &BTreeMap<u32, Vec<u8>>
     text.into_bytes()
 }
 
+/// A profile's text as a byte string literal, byte for byte.
+fn bytes(value: &[u8]) -> String {
+    format!("b\"{}\"", value.escape_ascii())
+}
+
+fn list(entries: impl Iterator<Item = String>) -> String {
+    let lines: String = entries.map(|entry| format!("\n        {entry},")).collect();
+    if lines.is_empty() {
+        return "&[]".to_string();
+    }
+    format!("&[{lines}\n    ]")
+}
+
 /// The profile's gates and hooks, so that the built program never has to find
 /// the profile again.
 fn profile(config: &GameConfig) -> String {
     let target = &config.target;
-    let mut text = String::new();
-    let _ = write!(
-        text,
-        "namespace {{\n\
-         nwiiu::analyzer::Target profile_target() {{\n    \
-             nwiiu::analyzer::Target target;\n    \
-             target.product_code = {};\n    \
-             target.title_id = {};\n    \
-             target.title_version = {}u;\n    \
-             target.sha256 = {};\n    \
-             target.entry_point = 0x{:X}u;\n    \
-             target.name = {};\n    \
-             return target;\n\
-         }}\n\n\
-         std::map<uint32_t, std::string> profile_hooks() {{\n    \
-             return {{\n",
-        literal(&target.product_code),
-        literal(&target.title_id),
+    let hooks = config
+        .hle_hooks
+        .iter()
+        .map(|(address, name)| format!("(0x{address:08X}, {})", bytes(name)));
+    let whole_code = config
+        .whole_code
+        .iter()
+        .map(|(start, end)| format!("(0x{start:08X}, 0x{end:08X})"));
+    format!(
+        "const PROFILE: Profile = Profile {{\n    \
+             product_code: {},\n    \
+             title_id: {},\n    \
+             title_version: {},\n    \
+             sha256: {},\n    \
+             entry_point: 0x{:08X},\n    \
+             name: {},\n    \
+             hooks: {},\n    \
+             whole_code: {},\n\
+         }};\n",
+        bytes(&target.product_code),
+        bytes(&target.title_id),
         target.title_version,
-        literal(&target.sha256),
+        bytes(&target.sha256),
         target.entry_point,
-        literal(&target.name),
-    );
-    for (address, name) in &config.hle_hooks {
-        let _ = writeln!(text, "        {{0x{address:X}u, {}}},", literal(name));
-    }
-    text += "    };\n\
-             }\n\n\
-             void keep_code_whole(nwii::runtime::Machine& machine) {\n    \
-                 static_cast<void>(machine);\n";
-    for (start, end) in &config.whole_code {
-        let _ = writeln!(text, "    machine.keep_whole(0x{start:X}u, 0x{end:X}u);");
-    }
-    text + "}\n} // namespace\n\n"
+        bytes(&target.name),
+        list(hooks),
+        list(whole_code),
+    )
 }
 
-pub fn runner(config: &GameConfig) -> Vec<u8> {
-    [RUNNER_HEAD, &profile(config), RUNNER_MAIN]
-        .concat()
-        .into_bytes()
+/// The program's `main.rs`.
+pub fn program(config: &GameConfig) -> Vec<u8> {
+    PROGRAM.replace("@PROFILE@\n", &profile(config)).into_bytes()
+}
+
+/// The program's list of the functions that register its blocks.
+pub fn shard_list(shard_count: usize) -> Vec<u8> {
+    let name = |index| format!("register_recompiled_blocks_{index:04}");
+    let declarations: String = (0..shard_count)
+        .map(|index| format!("    fn {}(executor: *mut c_void);\n", name(index)))
+        .collect();
+    let entries: String = (0..shard_count)
+        .map(|index| format!("    {},\n", name(index)))
+        .collect();
+    format!(
+        "//! The files of recompiled code, each registering its blocks.\n\n\
+         use std::ffi::c_void;\n\n\
+         use nl_title::RegisterShard;\n\n\
+         unsafe extern \"C-unwind\" {{\n{declarations}}}\n\n\
+         pub const SHARDS: &[RegisterShard] = &[\n{entries}];\n"
+    )
+    .into_bytes()
 }
 
 pub fn module(config: &GameConfig) -> Vec<u8> {
@@ -185,13 +209,10 @@ pub fn cmake(shard_count: usize, prefix: &str) -> String {
          )\n\
          set_target_properties({objects} PROPERTIES POSITION_INDEPENDENT_CODE ON)\n\
          target_link_libraries({objects} PRIVATE nwiiu_recomp)\n\
-         add_executable({native}\n    \
-             ${{CMAKE_CURRENT_LIST_DIR}}/main.cpp\n    \
-             $<TARGET_OBJECTS:{objects}>\n\
-         {code_objects})\n\
-         add_dependencies({native} {code})\n\
-         find_package(SDL3 3.2 REQUIRED CONFIG)\n\
-         target_link_libraries({native} PRIVATE nwiiu_recomp SDL3::SDL3)\n\
+         nwiiu_add_title_program({native} {code}\n    \
+             ${{CMAKE_CURRENT_LIST_DIR}}/main.rs\n    \
+             ${{CMAKE_CURRENT_LIST_DIR}}/registry.rs\n\
+         )\n\
          add_library({module} SHARED\n    \
              ${{CMAKE_CURRENT_LIST_DIR}}/module.cpp\n    \
              $<TARGET_OBJECTS:{objects}>\n\

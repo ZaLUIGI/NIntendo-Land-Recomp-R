@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use nl_guest::{Fault, Memory, NlConsole, NlLibrary, NlText};
+use nl_guest::{Fault, Library, Memory, NlConsole, NlLibrary, NlText};
 
 use crate::calls;
 use crate::calls::GHS_MUTEX;
@@ -10,6 +10,7 @@ use crate::state::{NlDynloadAllocator, NlHeapCall, Shared};
 use crate::sys;
 
 /// The coreinit library, shared by the title's calls and the runtime.
+#[derive(Default)]
 pub struct NlCoreinit(Shared);
 
 #[repr(C)]
@@ -20,6 +21,35 @@ pub enum NlFontStatus {
 }
 
 impl NlCoreinit {
+    pub fn libraries(&self) -> Vec<Box<dyn Library>> {
+        calls::libraries(self.0.clone())
+    }
+
+    /// Writes what a title finds in memory when it starts.
+    pub fn start(&self, memory: &mut dyn Memory) -> Result<(), Fault> {
+        self.0.borrow().heaps.write_base_headers(memory)?;
+        self.0.borrow_mut().init_mutex(memory, GHS_MUTEX)?;
+        sys::write_system_info(memory)
+    }
+
+    /// The addresses of the imports the calls answer with, or 0 for none.
+    pub fn set_imports(&self, exit_thread: u32, iob: u32) {
+        let mut state = self.0.borrow_mut();
+        state.exit_thread = (exit_thread != 0).then_some(exit_thread);
+        state.iob_alias = iob;
+    }
+
+    pub fn load_font(&self, path: &Path) -> NlFontStatus {
+        let Ok(font) = std::fs::read(path) else {
+            return NlFontStatus::Unopenable;
+        };
+        if font.is_empty() || u32::try_from(font.len()).is_err() {
+            return NlFontStatus::Invalid;
+        }
+        self.0.borrow_mut().font = font;
+        NlFontStatus::Loaded
+    }
+
     pub fn ticks(&self) -> u64 {
         self.0.borrow().ticks
     }
@@ -106,12 +136,8 @@ pub unsafe extern "C" fn nl_coreinit_start(
 ) -> bool {
     // SAFETY: the caller vouches for both pointers.
     unsafe {
-        let state = shared(coreinit);
-        run(console, |memory| {
-            state.borrow().heaps.write_base_headers(memory)?;
-            state.borrow_mut().init_mutex(memory, GHS_MUTEX)?;
-            sys::write_system_info(memory)
-        })
+        let coreinit = &*coreinit;
+        run(console, |memory| coreinit.start(memory))
     }
 }
 
@@ -125,10 +151,8 @@ pub unsafe extern "C" fn nl_coreinit_set_imports(
     exit_thread: u32,
     iob: u32,
 ) {
-    // SAFETY: the caller vouches for the pointer.
-    let mut state = unsafe { shared(coreinit) }.borrow_mut();
-    state.exit_thread = (exit_thread != 0).then_some(exit_thread);
-    state.iob_alias = iob;
+    // SAFETY: the caller vouches for the state.
+    unsafe { &*coreinit }.set_imports(exit_thread, iob);
 }
 
 /// Reads the font that `OSGetSharedData` hands out.
@@ -140,16 +164,12 @@ pub unsafe extern "C" fn nl_coreinit_load_font(
     coreinit: *const NlCoreinit,
     path: NlText,
 ) -> NlFontStatus {
-    // SAFETY: the caller vouches for both.
-    let (state, path) = unsafe { (shared(coreinit), path.as_str()) };
-    let Some(Ok(font)) = path.map(|path| std::fs::read(Path::new(path))) else {
-        return NlFontStatus::Unopenable;
-    };
-    if font.is_empty() || u32::try_from(font.len()).is_err() {
-        return NlFontStatus::Invalid;
+    // SAFETY: the caller vouches for the state and the text.
+    let (coreinit, path) = unsafe { (&*coreinit, path.as_str()) };
+    match path {
+        Some(path) => coreinit.load_font(Path::new(path)),
+        None => NlFontStatus::Unopenable,
     }
-    state.borrow_mut().font = font;
-    NlFontStatus::Loaded
 }
 
 /// Runs a heap function for the runtime.

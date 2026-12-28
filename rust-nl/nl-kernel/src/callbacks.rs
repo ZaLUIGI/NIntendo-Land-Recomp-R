@@ -53,7 +53,7 @@ impl NlScheduler {
 
     /// # Safety
     /// `context` must be a context of this scheduler, in no other use.
-    pub unsafe fn begin_callback(
+    pub(crate) unsafe fn begin_callback(
         &self,
         context: *mut Context,
         thread: u32,

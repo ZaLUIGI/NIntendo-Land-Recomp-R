@@ -1,0 +1,18 @@
+//! The program of the recompiled title.
+
+mod registry;
+
+use nl_title::{NativeThunk, Profile};
+
+@PROFILE@
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main() -> i32 {
+    nl_title::run(&PROFILE, registry::SHARDS)
+}
+
+/// Recompiled code asks here for the function that stands in for a block.
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn nl_recompiled_hook(address: u32) -> Option<NativeThunk> {
+    nl_title::recompiled_hook(&PROFILE, address)
+}

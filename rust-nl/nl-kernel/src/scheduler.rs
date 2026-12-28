@@ -6,6 +6,7 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::ffi::{CStr, c_void};
 use std::ptr::{self, NonNull};
 
@@ -13,6 +14,7 @@ use nl_coreinit::NlCoreinit;
 use nl_machine::{Context, MemoryState, NlExecutor, NlFault, NlMemory};
 use nl_sound::NlSound;
 
+use crate::ffi::NlThread;
 use crate::machine::{Change, ChangeKind, Machine};
 use crate::run::OpenTurn;
 use crate::threads::Thread;
@@ -154,7 +156,7 @@ impl NlScheduler {
         }
     }
 
-    pub fn state(&self) -> RefMut<'_, State> {
+    pub(crate) fn state(&self) -> RefMut<'_, State> {
         self.state.borrow_mut()
     }
 
@@ -283,6 +285,77 @@ impl NlScheduler {
             }
         }
         Ok(())
+    }
+
+    /// Adds a thread that is ready to run. The caller has still to write the
+    /// changes.
+    ///
+    /// # Safety
+    /// As for `add`.
+    pub unsafe fn add_ready(
+        &self,
+        address: u32,
+        context: *const Context,
+        priority: i32,
+        affinity: u8,
+    ) -> Result<(), Error> {
+        // SAFETY: the caller vouches for the context.
+        unsafe { self.add(address, context, priority, affinity)? };
+        self.state().machine.resume(address);
+        Ok(())
+    }
+
+    /// The context of a thread, which stays where it is.
+    pub fn context(&self, address: u32) -> Option<*mut Context> {
+        self.state().context(address)
+    }
+
+    pub fn has_thread(&self, address: u32) -> bool {
+        self.state().machine.thread(address).is_some()
+    }
+
+    pub fn thread(&self, address: u32) -> Option<NlThread> {
+        self.state().machine.thread(address).map(NlThread::from)
+    }
+
+    /// The thread added at place `index` and its context.
+    pub fn thread_at(&self, index: usize) -> Option<(NlThread, *mut Context)> {
+        let state = self.state();
+        let thread = state.machine.threads().get(index)?;
+        Some((thread.into(), state.context_at(index)?))
+    }
+
+    /// The running thread. Fails between turns.
+    pub fn current_thread(&self) -> Result<NlThread, Error> {
+        self.state().current().map(NlThread::from)
+    }
+
+    /// The core of the running thread.
+    pub fn core(&self) -> Result<u32, Error> {
+        let state = self.state();
+        state.current().map(|_| state.machine.core() as u32)
+    }
+
+    /// The thread of the last turn, or 0.
+    pub fn last_thread(&self) -> u32 {
+        self.state().last_thread
+    }
+
+    /// No turn ends in the code of `range`, nor in a function it calls
+    /// directly.
+    pub fn keep_whole(&self, range: Range<u32>) {
+        self.state().machine.keep_whole(range);
+    }
+
+    pub fn arm_alarm(&self, alarm: u32, tick: u64, period: u64, handler: u32) {
+        self.state()
+            .machine
+            .arm_alarm(alarm, tick, period, handler);
+    }
+
+    /// False if the alarm was not set.
+    pub fn disarm_alarm(&self, alarm: u32) -> bool {
+        self.state().machine.disarm_alarm(alarm)
     }
 
     pub fn resume(&self, address: u32) -> Result<(), Error> {

@@ -9,4 +9,5 @@ mod sync;
 mod sys;
 mod time;
 
-pub use ffi::{NlCoreinit, nl_coreinit_free, nl_coreinit_new};
+pub use ffi::{NlCoreinit, NlFontStatus, nl_coreinit_free, nl_coreinit_new};
+pub use sys::init_boot_thread;

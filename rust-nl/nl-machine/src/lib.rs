@@ -16,9 +16,18 @@ mod pages;
 mod tests;
 
 pub use context::{Context, MaybeWord};
-pub use executor::{NlExecutor, NlSliceEnd};
-pub use executor_ffi::nl_executor_run_slice;
-pub use fault::NlFault;
-pub use memory::MemoryState;
+pub use executor::{
+    NlBlockSlot, NlDispatch, NlExecutor, NlExecutorHost, NlHleCall, NlHleResult, NlImport,
+    NlSliceEnd, NlThunk, NlWork, TRACE_CAPACITY,
+};
+pub use executor_ffi::{
+    nl_executor_dispatch, nl_executor_dispatch_count, nl_executor_fallback_count, nl_executor_free,
+    nl_executor_is_patched, nl_executor_new, nl_executor_register_native,
+    nl_executor_register_patch, nl_executor_run_slice, nl_executor_set_trace, nl_executor_step,
+    nl_executor_trace,
+};
+pub use fault::{NlFault, NlThrow, raise, set_throw};
+pub use memory::{MemoryError, MemoryState};
 pub use memory::NlPermissions;
+pub use native::nl_native_yaz0_decode;
 pub use memory_ffi::{NlMemory, nl_memory_free, nl_memory_map, nl_memory_new, state};

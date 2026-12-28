@@ -212,10 +212,7 @@ pub unsafe extern "C" fn nl_scheduler_add_ready(
     // SAFETY: the caller vouches for both pointers.
     unsafe {
         let machine = scheduler(machine);
-        let added = machine.add(address, cpu.cast(), priority, affinity);
-        if added.is_ok() {
-            machine.state().machine.resume(address);
-        }
+        let added = machine.add_ready(address, cpu.cast(), priority, affinity);
         report(machine, added)
     }
 }
@@ -233,8 +230,7 @@ pub unsafe extern "C" fn nl_scheduler_context(
     // SAFETY: the caller vouches for the pointers.
     unsafe {
         let machine = scheduler(machine);
-        let context = machine.state().context(address);
-        let context = context.map(<*mut Context>::cast);
+        let context = machine.context(address).map(<*mut Context>::cast);
         answer(machine, context.ok_or(Error::UnknownThread), out)
     }
 }
@@ -247,11 +243,7 @@ pub unsafe extern "C" fn nl_scheduler_has_thread(
     address: u32,
 ) -> bool {
     // SAFETY: the caller vouches for the scheduler.
-    unsafe { scheduler(machine) }
-        .state()
-        .machine
-        .thread(address)
-        .is_some()
+    unsafe { scheduler(machine) }.has_thread(address)
 }
 
 /// # Safety
@@ -265,7 +257,7 @@ pub unsafe extern "C" fn nl_scheduler_thread(
     // SAFETY: the caller vouches for the pointers.
     unsafe {
         let machine = scheduler(machine);
-        let thread = machine.state().machine.thread(address).map(NlThread::from);
+        let thread = machine.thread(address);
         answer(machine, thread.ok_or(Error::UnknownThread), out)
     }
 }
@@ -282,14 +274,13 @@ pub unsafe extern "C" fn nl_scheduler_thread_at(
     cpu: *mut *const c_void,
 ) -> bool {
     // SAFETY: the caller vouches for the scheduler.
-    let state = unsafe { scheduler(machine) }.state();
-    let thread = state.machine.threads().get(index);
-    let Some((thread, context)) = thread.zip(state.context_at(index)) else {
+    let found = unsafe { scheduler(machine) }.thread_at(index);
+    let Some((thread, context)) = found else {
         return false;
     };
     // SAFETY: the caller vouches for the outputs.
     unsafe {
-        out.write(thread.into());
+        out.write(thread);
         cpu.write(context.cast_const().cast());
     }
     true
@@ -307,8 +298,7 @@ pub unsafe extern "C" fn nl_scheduler_current(
     // SAFETY: the caller vouches for the pointers.
     unsafe {
         let machine = scheduler(machine);
-        let thread = machine.state().current().map(NlThread::from);
-        answer(machine, thread, out)
+        answer(machine, machine.current_thread(), out)
     }
 }
 
@@ -321,11 +311,7 @@ pub unsafe extern "C" fn nl_scheduler_core(machine: *const NlScheduler, out: *mu
     // SAFETY: the caller vouches for the pointers.
     unsafe {
         let machine = scheduler(machine);
-        let core = {
-            let state = machine.state();
-            state.current().map(|_| state.machine.core() as u32)
-        };
-        answer(machine, core, out)
+        answer(machine, machine.core(), out)
     }
 }
 
@@ -336,7 +322,7 @@ pub unsafe extern "C" fn nl_scheduler_core(machine: *const NlScheduler, out: *mu
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_scheduler_last_thread(machine: *const NlScheduler) -> u32 {
     // SAFETY: the caller vouches for the scheduler.
-    unsafe { scheduler(machine) }.state().last_thread
+    unsafe { scheduler(machine) }.last_thread()
 }
 
 /// # Safety
@@ -449,8 +435,7 @@ pub unsafe extern "C" fn nl_scheduler_keep_whole(
     end: u32,
 ) {
     // SAFETY: the caller vouches for the scheduler.
-    let mut state = unsafe { scheduler(machine) }.state();
-    state.machine.keep_whole(start..end);
+    unsafe { scheduler(machine) }.keep_whole(start..end);
 }
 
 /// # Safety
@@ -504,8 +489,7 @@ pub unsafe extern "C" fn nl_scheduler_arm_alarm(
     handler: u32,
 ) {
     // SAFETY: the caller vouches for the scheduler.
-    let mut state = unsafe { scheduler(machine) }.state();
-    state.machine.arm_alarm(alarm, tick, period, handler);
+    unsafe { scheduler(machine) }.arm_alarm(alarm, tick, period, handler);
 }
 
 /// Fails if the alarm was not set.
@@ -518,8 +502,7 @@ pub unsafe extern "C" fn nl_scheduler_disarm_alarm(
     alarm: u32,
 ) -> bool {
     // SAFETY: the caller vouches for the scheduler.
-    let mut state = unsafe { scheduler(machine) }.state();
-    state.machine.disarm_alarm(alarm)
+    unsafe { scheduler(machine) }.disarm_alarm(alarm)
 }
 
 /// # Safety

@@ -51,6 +51,14 @@ pub unsafe extern "C" fn nl_system_new(mii: NlMiiSource, gamepad: NlGamepad) -> 
     NlLibrary::export(libraries(mii, gamepad))
 }
 
+/// The libraries of `nl_system_new`.
+///
+/// # Safety
+/// As for `nl_system_new`.
+pub unsafe fn system_libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
+    libraries(mii, gamepad)
+}
+
 fn libraries(mii: NlMiiSource, gamepad: NlGamepad) -> Vec<Box<dyn Library>> {
     vec![
         Box::new(act::library(mii)),

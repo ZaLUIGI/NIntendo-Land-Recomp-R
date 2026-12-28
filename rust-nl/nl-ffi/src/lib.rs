@@ -10,6 +10,8 @@ mod session;
 mod test_guest;
 
 // The functions of these crates are part of the same library.
+pub use native::{nl_native_frame_tick, nl_native_gamepad_read, nl_native_remote_read};
+
 use nl_coreinit as _;
 use nl_draw as _;
 use nl_files as _;

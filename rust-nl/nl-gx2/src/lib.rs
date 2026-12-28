@@ -19,6 +19,13 @@ mod texture;
 mod trace;
 
 pub use bindings::StageBindings;
+pub use commands::is_gx2_gpu_command;
+pub use display_list::Replayed;
 pub use ffi::NlGx2;
 pub use gpu_state::{NlGx2Scalar, NlGx2State};
-pub use runtime::{Event, Gx2, Listener, Shared, Subscriber};
+pub use runtime::{Event, Gx2, Listener, Shared, Subscriber, call_display_list};
+
+/// The calls of the graphics library, on the state `shared` holds.
+pub fn library(shared: &Shared) -> Box<dyn nl_guest::Library> {
+    Box::new(calls::Gx2Calls(shared.clone()))
+}

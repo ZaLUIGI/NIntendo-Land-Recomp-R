@@ -2,6 +2,7 @@
 //! through GX2; this crate reads the shaders, buffers, textures and blocks
 //! behind it from the game's memory and hands the renderer plain work.
 
+mod bridge;
 mod display;
 mod drawer;
 pub mod events;
@@ -9,6 +10,7 @@ mod ffi;
 mod fixed;
 mod guest;
 mod guest_shader;
+mod helper_shaders;
 mod host;
 mod primitives;
 mod shaders;
@@ -21,4 +23,7 @@ mod tally;
 mod test_game;
 mod textures;
 
+pub use bridge::{Bridge, DisplayOptions};
 pub use display::Display;
+pub use helper_shaders::{HELPER_SHADERS, HelperShaders};
+pub use host::SoundSource;

@@ -21,7 +21,11 @@ mod tests;
 mod threads;
 mod title_memory;
 
+pub use ffi::NlThread;
+pub use run::Stop;
+pub use scheduler::{Error, NlScheduler, NlSchedulerParts};
 pub use threads::NlThreadState;
+pub use title_memory::Refusal;
 
 /// A title starts on the main core and stays there. Titles keep separate data
 /// for each core, so moving this thread would make it share another's.

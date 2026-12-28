@@ -9,8 +9,17 @@ use nl_gx2::{Event, Listener, Shared};
 use crate::display::Display;
 use crate::events::{Action, Snapshot, action};
 
-/// Where the sound of the title comes from. The runtime makes its frames, so
-/// they are asked for through it.
+/// Where the TV's sound frames come from.
+pub trait SoundSource {
+    /// Mixes the next frame, or says why it could not.
+    fn queue_frame(&self) -> Result<(), String>;
+    /// Takes the oldest mixed frame into `samples`, if there is one.
+    fn take_frame(&self, samples: &mut [i16]) -> bool;
+    /// The samples of one frame.
+    fn frame_samples(&self) -> usize;
+    fn rate(&self) -> u32;
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NlSoundSource {
@@ -24,17 +33,40 @@ pub struct NlSoundSource {
     pub rate: u32,
 }
 
+impl SoundSource for NlSoundSource {
+    fn queue_frame(&self) -> Result<(), String> {
+        let mut reason = NlText::from("");
+        // SAFETY: the callbacks and their context outlive the bridge.
+        if unsafe { (self.queue_frame)(self.context, &mut reason) } {
+            return Ok(());
+        }
+        // SAFETY: the callback names a text that is still there.
+        let reason = unsafe { reason.as_str() };
+        Err(reason.unwrap_or("sound frame failed").to_owned())
+    }
+
+    fn take_frame(&self, samples: &mut [i16]) -> bool {
+        // SAFETY: `samples` has room for a frame.
+        unsafe { (self.take_frame)(self.context, samples.as_mut_ptr()) }
+    }
+
+    fn frame_samples(&self) -> usize {
+        self.frame_samples
+    }
+
+    fn rate(&self) -> u32 {
+        self.rate
+    }
+}
+
 pub struct Host {
     pub display: RefCell<Display>,
     snapshot: RefCell<Snapshot>,
-    sound: Option<NlSoundSource>,
+    sound: Option<Box<dyn SoundSource>>,
 }
 
 impl Host {
-    /// # Safety
-    /// The functions of `sound` must be safe to call with its context for as
-    /// long as the host lives.
-    pub unsafe fn new(display: Display, sound: Option<NlSoundSource>) -> Self {
+    pub fn new(display: Display, sound: Option<Box<dyn SoundSource>>) -> Self {
         Self {
             display: RefCell::new(display),
             snapshot: RefCell::default(),
@@ -45,20 +77,17 @@ impl Host {
     /// Makes the frames due by now and plays all that are ready. A failure
     /// gives the reason and leaves the rest for later.
     pub fn play_sound(&self) -> Result<(), String> {
-        let Some(source) = self.sound else {
+        let Some(source) = self.sound.as_deref() else {
             return Ok(());
         };
         let due = self.display.borrow_mut().sound.frames_due();
-        // SAFETY: `new` was promised that the source may be called.
-        unsafe {
-            frames(&source, due, |samples| {
-                self.display
-                    .borrow_mut()
-                    .renderer
-                    .audio
-                    .play(samples, source.rate);
-            })
-        }
+        frames(source, due, |samples| {
+            self.display
+                .borrow_mut()
+                .renderer
+                .audio
+                .play(samples, source.rate());
+        })
     }
 
     fn swap(&self, gx2: &Shared) {
@@ -71,27 +100,18 @@ impl Host {
     }
 }
 
-/// Has `due` frames made and hands every ready one to `play`.
-///
-/// # Safety
-/// The functions of `source` must be safe to call with its context.
-unsafe fn frames(
-    source: &NlSoundSource,
+/// Mixes the frames that are due and plays all that are mixed. A frame that
+/// cannot be mixed ends it with nothing played.
+fn frames(
+    source: &dyn SoundSource,
     due: u32,
     mut play: impl FnMut(&[i16]),
 ) -> Result<(), String> {
     for _ in 0..due {
-        let mut reason = NlText::from("");
-        // SAFETY: the caller vouches for the source.
-        if !unsafe { (source.queue_frame)(source.context, &mut reason) } {
-            // SAFETY: the source leaves a readable text behind.
-            let reason = unsafe { reason.as_str() };
-            return Err(reason.unwrap_or("sound frame failed").to_owned());
-        }
+        source.queue_frame()?;
     }
-    let mut samples = vec![0; source.frame_samples];
-    // SAFETY: as above; the buffer holds one frame.
-    while unsafe { (source.take_frame)(source.context, samples.as_mut_ptr()) } {
+    let mut samples = vec![0; source.frame_samples()];
+    while source.take_frame(&mut samples) {
         play(&samples);
     }
     Ok(())
@@ -157,8 +177,7 @@ mod tests {
             frame_samples: 2,
             rate: 48_000,
         };
-        // SAFETY: both functions fit the context.
-        let made = unsafe { frames(&source, 3, |_| {}) };
+        let made = frames(&source, 3, |_| {});
         assert_eq!(made, Err("no frame".to_owned()));
         assert_eq!(taken, 0);
     }

@@ -190,6 +190,7 @@ dependencies = [
  "cbindgen",
  "nl-guest",
  "nl-gx2",
+ "nl-input",
  "nl-render",
  "nl-shader",
  "nl-surface",
@@ -344,6 +345,24 @@ dependencies = [
  "cbindgen",
  "nl-guest",
  "zlib-rs",
+]
+
+[[package]]
+name = "nl-title"
+version = "0.1.0"
+dependencies = [
+ "nl-analyzer",
+ "nl-coreinit",
+ "nl-draw",
+ "nl-ffi",
+ "nl-files",
+ "nl-guest",
+ "nl-gx2",
+ "nl-kernel",
+ "nl-machine",
+ "nl-ppc",
+ "nl-sound",
+ "nl-system",
 ]
 
 [[package]]

@@ -19,9 +19,24 @@ use sound::Sound;
 pub const NL_SOUND_FRAME_SAMPLES: usize = 192;
 
 /// The mixer, shared by the title's calls and the host.
+#[derive(Default)]
 pub struct NlSound(Rc<RefCell<Sound>>);
 
 impl NlSound {
+    pub fn library(&self) -> Box<dyn nl_guest::Library> {
+        Box::new(SoundCalls(Rc::clone(&self.0)))
+    }
+
+    /// Mixes the next frame and asks the title for its changes.
+    pub fn start_frame<C: Memory + nl_guest::Console>(&self, console: &mut C) -> Result<(), Fault> {
+        self.0.borrow_mut().start_frame(console)
+    }
+
+    /// The oldest frame that the host has not played.
+    pub fn take_frame(&self) -> Option<[i16; NL_SOUND_FRAME_SAMPLES]> {
+        self.0.borrow_mut().take_frame()
+    }
+
     /// True while the title is inside `AXUserBegin` .. `AXUserEnd`.
     pub fn is_protected(&self) -> bool {
         self.0.borrow().protection > 0

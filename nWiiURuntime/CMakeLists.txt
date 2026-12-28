@@ -110,6 +110,63 @@ if(NWIIU_NL_CORE)
     set_tests_properties(gx2_render_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+# What a recompiled program is made with: Rust from its main function on.
+set(nl_title_folder "${nl_workspace}/target/release")
+set(nl_title_library
+    "${nl_title_folder}/${CMAKE_STATIC_LIBRARY_PREFIX}nl_title${CMAKE_STATIC_LIBRARY_SUFFIX}")
+set(nl_title_metadata "${nl_title_folder}/libnl_title.rlib")
+set(nl_title_arguments "${PROJECT_BINARY_DIR}/nl_title.args")
+set(nl_title_features)
+if(NWIIU_NL_CORE)
+    set(nl_title_features nl-title/core-hooks)
+endif()
+add_custom_target(nl_title_build
+    COMMAND "${CMAKE_COMMAND}" -E env "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}"
+        "${CMAKE_COMMAND}" "-DCARGO=${CARGO}" "-DFEATURES=${nl_title_features}"
+        "-DARGUMENTS=${nl_title_arguments}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/build_title.cmake"
+    WORKING_DIRECTORY "${nl_workspace}"
+    BYPRODUCTS "${nl_title_library}" "${nl_title_metadata}" "${nl_title_arguments}"
+    COMMENT "Building the program crate"
+    VERBATIM)
+# One cargo at a time.
+add_dependencies(nl_title_build nl_core_build)
+set(NWIIU_TITLE_LIBRARY "${nl_title_library}" CACHE INTERNAL "Rust side of a recompiled program")
+set(NWIIU_TITLE_METADATA "${nl_title_metadata}" CACHE INTERNAL "Its interface")
+set(NWIIU_TITLE_ARGUMENTS "${nl_title_arguments}" CACHE INTERNAL "Where its libraries are")
+
+# Makes the program `target` of a recompiled game from its main.rs, the files
+# that one includes and the objects of the code target.
+function(nwiiu_add_title_program target code main)
+    set(object "${CMAKE_CURRENT_BINARY_DIR}/${target}.dir/program${CMAKE_CXX_OUTPUT_EXTENSION}")
+    add_custom_command(OUTPUT "${object}"
+        COMMAND "${NWIIU_RUSTC}" --edition 2024 --crate-type lib
+            --crate-name program --emit "obj=${object}"
+            -C opt-level=3 -C codegen-units=1
+            --extern "nl_title=${NWIIU_TITLE_METADATA}"
+            "@${NWIIU_TITLE_ARGUMENTS}" "${main}"
+        DEPENDS "${main}" ${ARGN} "${NWIIU_TITLE_METADATA}"
+        COMMENT "Building the program of ${target}"
+        VERBATIM)
+    add_executable(${target} "${object}"
+        $<TARGET_PROPERTY:${code},RECOMPILED_OBJECTS>)
+    set_target_properties(${target} PROPERTIES LINKER_LANGUAGE CXX)
+    add_dependencies(${target} ${code} nl_title_build)
+    find_package(SDL3 3.2 REQUIRED CONFIG)
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
+    target_link_libraries(${target} PRIVATE "${NWIIU_TITLE_LIBRARY}"
+        PkgConfig::SHADERC SDL3::SDL3)
+    if(WIN32)
+        # No object here asks for the C runtime by itself.
+        target_link_libraries(${target} PRIVATE
+            kernel32 ntdll userenv ws2_32 dbghelp synchronization
+            msvcrt vcruntime ucrt)
+    else()
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS} pthread m)
+    endif()
+endfunction()
+
 add_executable(memory_test tests/memory_test.cpp)
 target_link_libraries(memory_test PRIVATE nwiiu_runtime)
 target_include_directories(memory_test PRIVATE ../nWiiUAnalyzer/tests)

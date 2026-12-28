@@ -1,0 +1,151 @@
+//! The title's windows, and what they give back: the TV's sound and the
+//! GamePad's readings.
+
+use std::ffi::c_void;
+use std::path::Path;
+
+use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, SoundSource};
+use nl_guest::Library;
+use nl_sound::NL_SOUND_FRAME_SAMPLES;
+use nl_system::{NlGamepad, NlMiiSource, system_libraries};
+
+use crate::fault::Failure;
+use crate::title::{Core, Title};
+
+const SOUND_RATE: u32 = 32_000;
+const GAMEPAD_SAMPLE_SIZE: usize = 0xAC;
+const BYTES_PER_PIXEL: usize = 4;
+
+#[cfg(feature = "core-hooks")]
+const ACCOUNT_MII: NlMiiSource = Some(nl_core::nl_account_mii);
+#[cfg(not(feature = "core-hooks"))]
+const ACCOUNT_MII: NlMiiSource = None;
+
+/// Fills in what the windows' GamePad holds. Without windows there is none.
+unsafe extern "C" fn read_gamepad(core: *mut c_void, sample: *mut u8) -> bool {
+    // SAFETY: the libraries hand back the title they belong to, and room for a
+    // sample.
+    let (core, sample) = unsafe {
+        let sample = std::slice::from_raw_parts_mut(sample, GAMEPAD_SAMPLE_SIZE);
+        (&*core.cast::<Core>(), sample)
+    };
+    match core.display.borrow().as_ref() {
+        Some(display) => {
+            display.read_gamepad(sample);
+            true
+        }
+        None => false,
+    }
+}
+
+/// The sound frames of the title the display belongs to.
+struct TitleSound(*const Core);
+
+impl TitleSound {
+    fn core(&self) -> &Core {
+        // SAFETY: the display is part of the title and is dropped first.
+        unsafe { &*self.0 }
+    }
+}
+
+impl SoundSource for TitleSound {
+    fn queue_frame(&self) -> Result<(), String> {
+        let core = self.core();
+        // SAFETY: the call gets no context.
+        let mixed = unsafe {
+            core.with_console(std::ptr::null_mut(), 0, |mut caller| {
+                core.sound.start_frame(&mut caller)
+            })
+        };
+        mixed.map(|_| ()).map_err(|failure| {
+            *core.sound_failure.borrow_mut() = Some(failure.clone());
+            failure.message()
+        })
+    }
+
+    fn take_frame(&self, samples: &mut [i16]) -> bool {
+        let Some(frame) = self.core().sound.take_frame() else {
+            return false;
+        };
+        samples.copy_from_slice(&frame);
+        true
+    }
+
+    fn frame_samples(&self) -> usize {
+        NL_SOUND_FRAME_SAMPLES
+    }
+
+    fn rate(&self) -> u32 {
+        SOUND_RATE
+    }
+}
+
+impl Title {
+    pub(crate) fn system_libraries(&self) -> Vec<Box<dyn Library>> {
+        let gamepad = NlGamepad {
+            context: self.core_pointer().cast_mut().cast(),
+            read: read_gamepad,
+        };
+        // SAFETY: both functions may be called as long as the title lives,
+        // which holds the libraries.
+        unsafe { system_libraries(ACCOUNT_MII, gamepad) }
+    }
+
+    /// Opens the title's windows. They take over its graphics events, its
+    /// GamePad and the TV's sound.
+    pub fn open_display(
+        &self,
+        shader_pack: &Path,
+        title_root: &Path,
+        program_name: &[u8],
+    ) -> Result<(), Failure> {
+        let options = DisplayOptions {
+            shader_pack: shader_pack.as_os_str().as_encoded_bytes(),
+            title_root: title_root.as_os_str().as_encoded_bytes(),
+            program_name,
+            windows: true,
+            debug: false,
+        };
+        let sound = Box::new(TitleSound(self.core_pointer()));
+        let core = self.core();
+        let display = Bridge::new(&core.gx2, &options, &HELPER_SHADERS, Some(sound))
+            .map_err(Failure::Error)?;
+        *core.display.borrow_mut() = Some(display);
+        Ok(())
+    }
+
+    /// Plays the sound that is due and takes the windows' events. False once a
+    /// window was closed.
+    pub fn pump_events(&self) -> Result<bool, Failure> {
+        let core = self.core();
+        *core.sound_failure.borrow_mut() = None;
+        let display = core.display.borrow();
+        let open = display.as_ref().is_none_or(Bridge::pump_events);
+        match core.sound_failure.borrow_mut().take() {
+            Some(failure) => Err(failure),
+            None => Ok(open),
+        }
+    }
+
+    /// The picture a screen shows as RGBA rows, with its width and height.
+    pub fn read_screen(&self, screen: usize) -> Option<(u32, u32, Vec<u8>)> {
+        let display = self.core().display.borrow();
+        let display = display.as_ref()?;
+        let (width, height) = display.screen_size(screen)?;
+        let mut pixels = vec![0; width as usize * height as usize * BYTES_PER_PIXEL];
+        display
+            .read_screen(screen, &mut pixels)
+            .then_some((width, height, pixels))
+    }
+
+    pub fn frame_count(&self) -> u64 {
+        let display = self.core().display.borrow();
+        display.as_ref().map_or(0, Bridge::frame_count)
+    }
+
+    /// What the display drew and had to leave out.
+    pub fn summary(&self) -> String {
+        let display = self.core().display.borrow();
+        display.as_ref().map_or_else(String::new, Bridge::summary)
+    }
+}

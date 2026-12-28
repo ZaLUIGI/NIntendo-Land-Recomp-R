@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 nl-guest = { path = "../nl-guest" }
 nl-gx2 = { path = "../nl-gx2" }
+nl-input = { path = "../nl-input" }
 nl-render = { path = "../nl-render" }
 nl-shader = { path = "../nl-shader" }
 nl-surface = { path = "../nl-surface" }

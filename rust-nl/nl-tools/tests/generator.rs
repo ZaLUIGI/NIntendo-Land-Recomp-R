@@ -90,10 +90,11 @@ fn assert_has(text: &str, expected: &str) {
     assert!(text.contains(expected), "missing: {expected}");
 }
 
-const FILES: [&str; 5] = [
+const FILES: [&str; 6] = [
     "block_0000.rs",
     "registry.cpp",
-    "main.cpp",
+    "main.rs",
+    "registry.rs",
     "module.cpp",
     "program.cmake",
 ];
@@ -154,7 +155,7 @@ fn blocks_carry_the_relocated_words_and_check_them() {
 }
 
 #[test]
-fn the_project_has_a_registry_a_runner_a_module_and_cmake_targets() {
+fn the_project_has_a_program_a_module_and_cmake_targets() {
     let root = TempDir::new();
     let directory = root.path().join("project");
     relocated_project(&directory);
@@ -166,20 +167,22 @@ fn the_project_has_a_registry_a_runner_a_module_and_cmake_targets() {
     ] {
         assert_has(&registry, expected);
     }
-    let runner = read(&directory.join("main.cpp"));
+    let program = read(&directory.join("main.rs"));
     for expected in [
-        "parse_runner_options",
-        "load_rpx",
-        "nwii::runtime::Machine machine",
-        "register_recompiled_blocks(machine.executor());",
-        "nwii::runtime::kSchedulerQuantum",
-        "format_stop",
-        "Native dispatches: ",
-        "Native fallbacks: ",
-        "nwii::runtime::WwhdRenderer display",
-        "nwii::runtime::Gx2RenderBridge display",
+        "mod registry;",
+        "pub extern \"C\" fn main() -> i32 {",
+        "nl_title::run(&PROFILE, registry::SHARDS)",
+        "pub extern \"C-unwind\" fn nl_recompiled_hook(",
+        "    whole_code: &[],\n",
     ] {
-        assert_has(&runner, expected);
+        assert_has(&program, expected);
+    }
+    let shards = read(&directory.join("registry.rs"));
+    for expected in [
+        "    fn register_recompiled_blocks_0000(executor: *mut c_void);\n",
+        "pub const SHARDS: &[RegisterShard] = &[\n    register_recompiled_blocks_0000,\n];",
+    ] {
+        assert_has(&shards, expected);
     }
     let module = read(&directory.join("module.cpp"));
     for expected in [
@@ -200,22 +203,22 @@ fn the_project_has_a_registry_a_runner_a_module_and_cmake_targets() {
     assert!(state.unwrap() < module.find("    try {").unwrap());
     let cmake = read(&directory.join("program.cmake"));
     for expected in [
-        "add_executable(wwhd-native",
+        "nwiiu_add_title_program(wwhd-native wwhd-code\n",
         "nwiiu_add_recompiled_code(wwhd-code\n",
         "${CMAKE_CURRENT_LIST_DIR}/block_0000.rs",
         "${CMAKE_CURRENT_LIST_DIR}/registry.cpp",
-        "${CMAKE_CURRENT_LIST_DIR}/main.cpp",
+        "${CMAKE_CURRENT_LIST_DIR}/main.rs",
+        "${CMAKE_CURRENT_LIST_DIR}/registry.rs",
         "add_library(wwhd-module SHARED",
         "OUTPUT_NAME wwhd-module",
         "${CMAKE_CURRENT_LIST_DIR}/module.cpp",
-        "SDL3::SDL3",
     ] {
         assert_has(&cmake, expected);
     }
 }
 
 #[test]
-fn a_profile_names_the_targets_and_gates_the_runner() {
+fn a_profile_names_the_targets_and_gates_the_program() {
     let mut config = GameConfig {
         project_name: b"Splatoon 2".to_vec(),
         target: Target {
@@ -237,7 +240,7 @@ fn a_profile_names_the_targets_and_gates_the_runner() {
     generate(&image_of(&[0x6000_0000]), &analysis, &directory, &config).unwrap();
 
     let cmake = read(&directory.join("program.cmake"));
-    assert_has(&cmake, "add_executable(splatoon-2-native");
+    assert_has(&cmake, "nwiiu_add_title_program(splatoon-2-native");
     assert_has(&cmake, "add_library(splatoon-2-module SHARED");
     assert_has(&cmake, "add_library(splatoon-2-recompiled OBJECT");
     assert!(!cmake.contains("wwhd"));
@@ -246,13 +249,12 @@ fn a_profile_names_the_targets_and_gates_the_runner() {
         "0x00050000101C0000ULL",
     );
 
-    let runner = read(&directory.join("main.cpp"));
-    assert_has(&runner, "target.product_code = \"WUP-P-AAAA\"");
-    assert_has(&runner, "target.name = \"Some \\\"Other\\\" G??me\"");
-    assert_has(&runner, "target.entry_point = 0x2000000u");
-    assert_has(&runner, "{0x2000000u, \"Yaz0Decode\"}");
-    assert_has(&runner, "machine.keep_whole(0x2000010u, 0x2000020u);");
-    assert!(!runner.contains("resolve_target"));
+    let program = read(&directory.join("main.rs"));
+    assert_has(&program, "product_code: b\"WUP-P-AAAA\",");
+    assert_has(&program, "name: b\"Some \\\"Other\\\" G\\xc3\\xa9me\",");
+    assert_has(&program, "entry_point: 0x02000000,");
+    assert_has(&program, "(0x02000000, b\"Yaz0Decode\"),");
+    assert_has(&program, "(0x02000010, 0x02000020),");
 
     assert_has(
         &read(&directory.join("registry.cpp")),

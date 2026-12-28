@@ -1,0 +1,27 @@
+[package]
+name = "nl-title"
+description = "Puts a recompiled title together and runs it: the program around its code"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[features]
+# The Nintendo Land core: its hooks and the account's Mii.
+core-hooks = ["dep:nl-ffi"]
+
+[dependencies]
+nl-analyzer = { path = "../nl-analyzer" }
+nl-coreinit = { path = "../nl-coreinit" }
+nl-draw = { path = "../nl-draw" }
+nl-ffi = { path = "../nl-ffi", optional = true }
+nl-files = { path = "../nl-files" }
+nl-guest = { path = "../nl-guest" }
+nl-gx2 = { path = "../nl-gx2" }
+nl-kernel = { path = "../nl-kernel" }
+nl-machine = { path = "../nl-machine" }
+nl-ppc = { path = "../nl-ppc" }
+nl-sound = { path = "../nl-sound" }
+nl-system = { path = "../nl-system" }

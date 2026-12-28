@@ -1,5 +1,5 @@
-//! Writes the project of a recompiled game: its code as Rust, a runner, a
-//! loadable module and the CMake file that builds them.
+//! Writes the project of a recompiled game: its code and program as Rust, a
+//! loadable module in C++ and the CMake file that builds them.
 
 mod output;
 mod sources;
@@ -223,7 +223,7 @@ pub fn generate_native_project(
     let hooks = hooks_on_block_starts(&config.hle_hooks, &translated)?;
 
     let shard_count = translated.len().div_ceil(BLOCKS_PER_SHARD);
-    let mut files = Vec::with_capacity(shard_count + 4);
+    let mut files = Vec::with_capacity(shard_count + 5);
     for (index, blocks) in translated.chunks(BLOCKS_PER_SHARD).enumerate() {
         match shard_text(index, blocks, &hooks) {
             Ok(text) => files.push((sources::shard_name(index), text.into_bytes())),
@@ -238,7 +238,8 @@ pub fn generate_native_project(
     let prefix = config.target_prefix();
     for (name, text) in [
         ("registry.cpp", registry),
-        ("main.cpp", sources::runner(config)),
+        ("main.rs", sources::program(config)),
+        ("registry.rs", sources::shard_list(shard_count)),
         ("module.cpp", sources::module(config)),
         (
             "program.cmake",

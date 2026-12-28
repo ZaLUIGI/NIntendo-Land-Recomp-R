@@ -1,14 +1,11 @@
 //! What the C++ side calls. A bridge belongs to the thread that made it.
 
-use std::rc::Rc;
-
 use nl_guest::NlText;
-use nl_gx2::{NlGx2, Shared, Subscriber};
-use nl_render::api::{NlRenderConfig, NlSpirv};
-use nl_shader::{ShaderStage, compile_renderer_shader};
+use nl_gx2::NlGx2;
 
-use crate::display::Display;
-use crate::host::{Host, NlSoundSource};
+use crate::bridge::{Bridge, DisplayOptions};
+use crate::helper_shaders::HelperShaders;
+use crate::host::{NlSoundSource, SoundSource};
 use crate::state::items;
 
 #[repr(C)]
@@ -30,8 +27,7 @@ pub struct NlBridgeConfig {
 }
 
 struct Running {
-    host: Rc<Host>,
-    gx2: Shared,
+    bridge: Bridge,
     /// Holds the text C++ reads the summary from.
     summary: String,
 }
@@ -40,47 +36,10 @@ struct Running {
 pub struct NlBridge(Result<Running, String>);
 
 /// # Safety
-/// `text` must be readable for its length.
+/// The text must be valid.
 unsafe fn bytes<'a>(text: NlText) -> &'a [u8] {
     // SAFETY: the caller vouches for the text.
     unsafe { items(text.bytes, text.length) }
-}
-
-/// # Safety
-/// The texts of `config` must be readable for their lengths.
-unsafe fn create_display(config: &NlBridgeConfig) -> Result<Display, String> {
-    let compile = |source: NlText, stage| {
-        // SAFETY: the caller vouches for the texts.
-        compile_renderer_shader(unsafe { bytes(source) }, stage).map_err(|message| {
-            let message = String::from_utf8_lossy(&message);
-            format!("cannot compile a renderer shader: {message}")
-        })
-    };
-    let vertex = compile(config.swizzle_vertex, ShaderStage::Vertex)?;
-    let fragment = compile(config.swizzle_fragment, ShaderStage::Fragment)?;
-    let block = compile(config.block_fragment, ShaderStage::Fragment)?;
-    let empty = compile(config.empty_fragment, ShaderStage::Fragment)?;
-    let spirv = |words: &[u32]| NlSpirv {
-        words: words.as_ptr(),
-        count: words.len(),
-    };
-    let render = NlRenderConfig {
-        title_root: config.title_root.bytes,
-        title_root_length: config.title_root.length,
-        program_name: config.program_name.bytes,
-        program_name_length: config.program_name.length,
-        windows: config.windows,
-        debug: config.debug,
-        swizzle_vertex: spirv(&vertex),
-        swizzle_fragment: spirv(&fragment),
-        block_fragment: spirv(&block),
-        empty_fragment: spirv(&empty),
-    };
-    // SAFETY: the caller vouches for the texts.
-    let path = std::str::from_utf8(unsafe { bytes(config.shader_pack) })
-        .map_err(|_| "cannot load the shader pack: its path is not UTF-8")?;
-    // SAFETY: the pointers lead to the texts and the shaders above.
-    unsafe { Display::new(path, &render) }
 }
 
 /// Makes the display and has it told of the events of `gx2`, in place of
@@ -94,22 +53,28 @@ pub unsafe extern "C" fn nl_bridge_create(
     gx2: *const NlGx2,
     config: *const NlBridgeConfig,
 ) -> *mut NlBridge {
-    // SAFETY: the caller vouches for both pointers.
-    let (gx2, config) = unsafe { ((*gx2).shared().clone(), &*config) };
-    // SAFETY: the caller vouches for the texts.
-    let running = unsafe { create_display(config) }.map(|display| {
-        let sound = config.windows.then_some(config.sound);
-        // SAFETY: the caller vouches for the sound functions.
-        let host = Rc::new(unsafe { Host::new(display, sound) });
-        let mut state = gx2.borrow_mut();
-        state.events = Some(Subscriber::Listener(host.clone()));
-        state.gpu_surfaces = true;
-        drop(state);
-        Running {
-            host,
-            gx2,
-            summary: String::new(),
-        }
+    // SAFETY: the caller vouches for both pointers and the config's texts.
+    let (gx2, config, options, shaders) = unsafe {
+        let config = &*config;
+        let options = DisplayOptions {
+            shader_pack: bytes(config.shader_pack),
+            title_root: bytes(config.title_root),
+            program_name: bytes(config.program_name),
+            windows: config.windows,
+            debug: config.debug,
+        };
+        let shaders = HelperShaders {
+            swizzle_vertex: bytes(config.swizzle_vertex),
+            swizzle_fragment: bytes(config.swizzle_fragment),
+            block_fragment: bytes(config.block_fragment),
+            empty_fragment: bytes(config.empty_fragment),
+        };
+        ((*gx2).shared(), config, options, shaders)
+    };
+    let sound: Box<dyn SoundSource> = Box::new(config.sound);
+    let running = Bridge::new(gx2, &options, &shaders, Some(sound)).map(|bridge| Running {
+        bridge,
+        summary: String::new(),
     });
     Box::into_raw(Box::new(NlBridge(running)))
 }
@@ -133,15 +98,9 @@ pub unsafe extern "C" fn nl_bridge_failure(bridge: *const NlBridge) -> NlText {
 /// `bridge` must come from `nl_bridge_create` and not be used again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_bridge_destroy(bridge: *mut NlBridge) {
-    if bridge.is_null() {
-        return;
-    }
-    // SAFETY: the caller hands back what was boxed.
-    let bridge = unsafe { Box::from_raw(bridge) };
-    if let Ok(running) = &bridge.0 {
-        let mut gx2 = running.gx2.borrow_mut();
-        gx2.events = None;
-        gx2.gpu_surfaces = false;
+    if !bridge.is_null() {
+        // SAFETY: the caller hands back what `nl_bridge_create` boxed.
+        drop(unsafe { Box::from_raw(bridge) });
     }
 }
 
@@ -164,8 +123,7 @@ unsafe fn running<'a>(bridge: *mut NlBridge) -> &'a mut Running {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_bridge_pump_events(bridge: *mut NlBridge) -> bool {
     // SAFETY: the caller vouches for the bridge.
-    let host = &unsafe { running(bridge) }.host;
-    host.play_sound().is_err() || host.display.borrow_mut().renderer.pump_events()
+    unsafe { running(bridge) }.bridge.pump_events()
 }
 
 /// Writes the GamePad as the keyboard, mouse and gamepad hold it, in the
@@ -175,11 +133,12 @@ pub unsafe extern "C" fn nl_bridge_pump_events(bridge: *mut NlBridge) -> bool {
 /// As for `nl_bridge_pump_events`; `sample` must be writable for 0xAC bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_bridge_read_gamepad(bridge: *mut NlBridge, sample: *mut u8) {
-    // SAFETY: the caller vouches for the bridge.
-    let host = &unsafe { running(bridge) }.host;
-    let held = host.display.borrow_mut().renderer.input.host.sample();
-    // SAFETY: the caller vouches for the room.
-    unsafe { std::ptr::copy_nonoverlapping(held.0.as_ptr(), sample, held.0.len()) };
+    // SAFETY: the caller vouches for the bridge and the sample's room.
+    let (bridge, sample) = unsafe {
+        let sample = std::slice::from_raw_parts_mut(sample, nl_input::SAMPLE_SIZE);
+        (&running(bridge).bridge, sample)
+    };
+    bridge.read_gamepad(sample);
 }
 
 /// Screen 0 is the TV, 1 the GamePad. False while nothing has been shown there.
@@ -194,8 +153,8 @@ pub unsafe extern "C" fn nl_bridge_screen_size(
     height: *mut u32,
 ) -> bool {
     // SAFETY: the caller vouches for the bridge.
-    let host = &unsafe { running(bridge) }.host;
-    let Some(size) = host.display.borrow().renderer.screen_size(screen as usize) else {
+    let size = unsafe { running(bridge) }.bridge.screen_size(screen as usize);
+    let Some(size) = size else {
         return false;
     };
     // SAFETY: the caller vouches for both outputs.
@@ -218,12 +177,11 @@ pub unsafe extern "C" fn nl_bridge_read_screen(
     length: usize,
 ) -> bool {
     // SAFETY: the caller vouches for the bridge and the room.
-    let (host, out) = unsafe {
+    let (bridge, out) = unsafe {
         let out = std::slice::from_raw_parts_mut(out, length);
-        (&running(bridge).host, out)
+        (&running(bridge).bridge, out)
     };
-    let mut display = host.display.borrow_mut();
-    display.renderer.read_screen(screen as usize, out).is_ok()
+    bridge.read_screen(screen as usize, out)
 }
 
 /// Frames shown so far.
@@ -233,11 +191,7 @@ pub unsafe extern "C" fn nl_bridge_read_screen(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_bridge_frame_count(bridge: *mut NlBridge) -> u64 {
     // SAFETY: the caller vouches for the bridge.
-    unsafe { running(bridge) }
-        .host
-        .display
-        .borrow()
-        .frame_count()
+    unsafe { running(bridge) }.bridge.frame_count()
 }
 
 /// Frames, draws and what was skipped, one line each. The text lasts until
@@ -249,6 +203,6 @@ pub unsafe extern "C" fn nl_bridge_frame_count(bridge: *mut NlBridge) -> u64 {
 pub unsafe extern "C" fn nl_bridge_summary(bridge: *mut NlBridge) -> NlText {
     // SAFETY: the caller vouches for the bridge.
     let running = unsafe { running(bridge) };
-    running.summary = running.host.display.borrow().summary();
+    running.summary = running.bridge.summary();
     running.summary.as_str().into()
 }
