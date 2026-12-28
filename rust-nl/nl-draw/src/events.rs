@@ -58,103 +58,71 @@ pub fn action(state: &NlGx2State, event: Event) -> Option<Action> {
     })
 }
 
-/// The descriptors bound to one stage.
-#[derive(Default)]
-pub struct Descriptors {
-    pub textures: Vec<u8>,
-    pub samplers: Vec<u8>,
-}
-
-/// A copy of what a draw reads, so that nothing of the graphics library stays
-/// borrowed while the game's memory is read.
-#[derive(Default)]
-pub struct Snapshot {
-    pub state: Box<NlGx2State>,
-    pub vertex: Descriptors,
-    pub pixel: Descriptors,
-}
-
-impl Snapshot {
-    pub fn take(&mut self, gx2: &Gx2) {
-        *self.state = gx2.state;
-        for (descriptors, pixel) in [(&mut self.vertex, false), (&mut self.pixel, true)] {
-            descriptors.textures.clear();
-            descriptors
-                .textures
-                .extend_from_slice(gx2.bindings.texture_bytes(pixel));
-            descriptors.samplers.clear();
-            descriptors
-                .samplers
-                .extend_from_slice(gx2.bindings.sampler_bytes(pixel));
-        }
-    }
-
-    /// The pointers lead into the snapshot.
-    pub fn draw_state(&self) -> NlDrawState {
-        let state = &*self.state;
-        let last = &state.last_draw;
-        NlDrawState {
-            primitive: last.mode,
-            count: last.count,
-            indexed: last.indexed,
-            index_type: last.index_type,
-            indices: last.indices,
-            base_vertex: last.offset,
-            instances: last.instances,
-            fetch_shader: state.fetch_shader_address,
-            depth_buffer: state.depth_buffer_address,
-            restart_index: arguments(&state.primitive_restart_index),
-            depth_stencil: arguments(&state.depth_stencil),
-            stencil_mask: arguments(&state.stencil_mask),
-            polygon_control: arguments(&state.polygon_control),
-            polygon_offset: state.polygon_offset.args.as_ptr(),
-            color_control: arguments(&state.color_control),
-            blend_controls: from_fn(|target| arguments(&state.blend_controls[target])),
-            color_buffers: from_fn(|target| arguments(&state.color_buffers[target])),
-            channel_masks: arguments(&state.target_channel_masks),
-            blend_constant: arguments(&state.blend_constant),
-            alpha_test: arguments(&state.alpha_test),
-            viewport: arguments(&state.viewport),
-            scissor: arguments(&state.scissor),
-            attribute_buffers: from_fn(|slot| {
-                let buffer = &state.attribute_buffers[slot];
-                NlAttributeBuffer {
-                    address: buffer.address,
-                    size: buffer.size,
-                    stride: buffer.stride,
+/// What a draw reads. The pointers lead into `gx2`.
+pub fn draw_state(gx2: &Gx2) -> NlDrawState {
+    let (state, bindings) = (&gx2.state, &gx2.bindings);
+    let last = &state.last_draw;
+    NlDrawState {
+        primitive: last.mode,
+        count: last.count,
+        indexed: last.indexed,
+        index_type: last.index_type,
+        indices: last.indices,
+        base_vertex: last.offset,
+        instances: last.instances,
+        fetch_shader: state.fetch_shader_address,
+        depth_buffer: state.depth_buffer_address,
+        restart_index: arguments(&state.primitive_restart_index),
+        depth_stencil: arguments(&state.depth_stencil),
+        stencil_mask: arguments(&state.stencil_mask),
+        polygon_control: arguments(&state.polygon_control),
+        polygon_offset: state.polygon_offset.args.as_ptr(),
+        color_control: arguments(&state.color_control),
+        blend_controls: from_fn(|target| arguments(&state.blend_controls[target])),
+        color_buffers: from_fn(|target| arguments(&state.color_buffers[target])),
+        channel_masks: arguments(&state.target_channel_masks),
+        blend_constant: arguments(&state.blend_constant),
+        alpha_test: arguments(&state.alpha_test),
+        viewport: arguments(&state.viewport),
+        scissor: arguments(&state.scissor),
+        attribute_buffers: from_fn(|slot| {
+            let buffer = &state.attribute_buffers[slot];
+            NlAttributeBuffer {
+                address: buffer.address,
+                size: buffer.size,
+                stride: buffer.stride,
+            }
+        }),
+        vertex: NlStageState {
+            registers: state.vertex_uniform_registers.as_ptr(),
+            textures: state.vertex_texture_addresses.as_ptr(),
+            samplers: state.vertex_sampler_addresses.as_ptr(),
+            texture_bytes: bindings.texture_bytes(false).as_ptr(),
+            sampler_bytes: bindings.sampler_bytes(false).as_ptr(),
+            blocks: from_fn(|slot| {
+                let block = &state.vertex_uniform_blocks[slot];
+                NlUniformBlock {
+                    valid: block.valid,
+                    address: block.address,
+                    size: block.size,
                 }
             }),
-            vertex: NlStageState {
-                registers: state.vertex_uniform_registers.as_ptr(),
-                textures: state.vertex_texture_addresses.as_ptr(),
-                samplers: state.vertex_sampler_addresses.as_ptr(),
-                texture_bytes: self.vertex.textures.as_ptr(),
-                sampler_bytes: self.vertex.samplers.as_ptr(),
-                blocks: from_fn(|slot| {
-                    let block = &state.vertex_uniform_blocks[slot];
-                    NlUniformBlock {
-                        valid: block.valid,
-                        address: block.address,
-                        size: block.size,
-                    }
-                }),
-            },
-            pixel: NlStageState {
-                registers: state.pixel_uniform_registers.as_ptr(),
-                textures: state.pixel_texture_addresses.as_ptr(),
-                samplers: state.pixel_sampler_addresses.as_ptr(),
-                texture_bytes: self.pixel.textures.as_ptr(),
-                sampler_bytes: self.pixel.samplers.as_ptr(),
-                blocks: from_fn(|slot| {
-                    let block = &state.pixel_uniform_blocks[slot];
-                    NlUniformBlock {
-                        valid: block.valid,
-                        address: block.address,
-                        size: block.size,
-                    }
-                }),
-            },
-        }
+        },
+        pixel: NlStageState {
+            registers: state.pixel_uniform_registers.as_ptr(),
+            textures: state.pixel_texture_addresses.as_ptr(),
+            samplers: state.pixel_sampler_addresses.as_ptr(),
+            texture_bytes: bindings.texture_bytes(true).as_ptr(),
+            sampler_bytes: bindings.sampler_bytes(true).as_ptr(),
+            blocks: from_fn(|slot| {
+                let block = &state.pixel_uniform_blocks[slot];
+                NlUniformBlock {
+                    valid: block.valid,
+                    address: block.address,
+                    size: block.size,
+                }
+            }),
+        },
     }
 }
 
@@ -213,16 +181,16 @@ mod tests {
 
     #[test]
     fn a_call_the_game_never_made_has_no_arguments() {
-        let mut snapshot = Snapshot::default();
-        snapshot.state.viewport.set([1, 2, 3, 4, 5, 6]);
-        let draw = snapshot.draw_state();
+        let mut gx2 = Gx2::default();
+        gx2.state.viewport.set([1, 2, 3, 4, 5, 6]);
+        let draw = draw_state(&gx2);
         assert!(!draw.viewport.is_null());
         assert!(draw.scissor.is_null());
         assert!(!draw.polygon_offset.is_null());
     }
 
     #[test]
-    fn a_snapshot_keeps_each_stages_descriptors() {
+    fn a_draw_reads_each_stages_descriptors() {
         let mut ram = Ram(vec![0; 0x400]);
         ram.write(BASE, &[1; 0x100]).unwrap();
         ram.write(BASE + 0x100, &[2; 0x100]).unwrap();
@@ -233,17 +201,14 @@ mod tests {
         bindings.set_sampler(&ram, false, 0, BASE + 0x100).unwrap();
         bindings.set_sampler(&ram, true, 0, BASE).unwrap();
         gx2.state.fetch_shader_address = 7;
-        let mut snapshot = Snapshot::default();
-        snapshot.take(&gx2);
-        gx2.state.fetch_shader_address = 8;
-        assert_eq!(snapshot.draw_state().fetch_shader, 7);
-        assert_eq!(
-            (snapshot.vertex.textures[0], snapshot.pixel.textures[0]),
-            (1, 2)
-        );
-        assert_eq!(
-            (snapshot.vertex.samplers[0], snapshot.pixel.samplers[0]),
-            (2, 1)
-        );
+        let draw = draw_state(&gx2);
+        assert_eq!(draw.fetch_shader, 7);
+        // SAFETY: the pointers lead into the state above.
+        let first = |bytes: *const u8| unsafe { *bytes };
+        let textures = [draw.vertex, draw.pixel].map(|stage| first(stage.texture_bytes));
+        assert_eq!(textures, [1, 2]);
+        let draw = draw_state(&gx2);
+        let samplers = [draw.vertex, draw.pixel].map(|stage| first(stage.sampler_bytes));
+        assert_eq!(samplers, [2, 1]);
     }
 }

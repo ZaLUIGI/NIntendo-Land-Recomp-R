@@ -7,7 +7,7 @@ use nl_guest::{Memory, NlText};
 use nl_gx2::{Event, Listener, Shared};
 
 use crate::display::Display;
-use crate::events::{Action, Snapshot, action};
+use crate::events::{Action, action, draw_state};
 
 /// Where the TV's sound frames come from.
 pub trait SoundSource {
@@ -61,7 +61,6 @@ impl SoundSource for NlSoundSource {
 
 pub struct Host {
     pub display: RefCell<Display>,
-    snapshot: RefCell<Snapshot>,
     sound: Option<Box<dyn SoundSource>>,
 }
 
@@ -69,7 +68,6 @@ impl Host {
     pub fn new(display: Display, sound: Option<Box<dyn SoundSource>>) -> Self {
         Self {
             display: RefCell::new(display),
-            snapshot: RefCell::default(),
             sound,
         }
     }
@@ -135,11 +133,10 @@ impl Listener for Host {
                 pixel_shader,
             } => {
                 self.drain_invalidates(gx2);
-                let mut snapshot = self.snapshot.borrow_mut();
-                snapshot.take(&gx2.borrow());
-                let state = snapshot.draw_state();
+                let gx2 = gx2.borrow();
+                let state = draw_state(&gx2);
                 let shaders = (vertex_shader, pixel_shader);
-                // SAFETY: the pointers lead into the snapshot, held until the
+                // SAFETY: the pointers lead into the state, borrowed until the
                 // draw is done.
                 unsafe { self.display.borrow_mut().draw(memory, &state, shaders) };
             }
