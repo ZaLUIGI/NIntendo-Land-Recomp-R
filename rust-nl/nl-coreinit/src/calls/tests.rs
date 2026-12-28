@@ -196,3 +196,30 @@ fn a_heap_gives_out_the_memory_it_was_made_over() {
         .unwrap();
     assert!((OBJECT..OBJECT + 0x400).contains(&block));
 }
+
+#[test]
+fn coreinit_system_queries_and_mutex_trylock_work() {
+    let (mut game, mut calls) = setup();
+    assert_eq!(game.call(&mut calls, "OSGetMainCoreId", &[]), Ok(1));
+    assert_eq!(game.call(&mut calls, "OSIsDebuggerPresent", &[]), Ok(0));
+    assert_eq!(game.call(&mut calls, "OSEnableHomeButtonMenu", &[1]), Ok(1));
+    assert!(calls.0.borrow().home_button_menu);
+    assert_eq!(
+        game.call(&mut calls, "OSIsAddressRangeDCValid", &[BASE, 0x100]),
+        Ok(1)
+    );
+
+    // Contended OSTryLockMutex returns FALSE without mutating owner or recursion.
+    game.call(&mut calls, "OSInitMutex", &[OBJECT]).unwrap();
+    game.call(&mut calls, "OSLockMutex", &[OBJECT]).unwrap();
+    game.clock.thread = OTHER;
+    assert_eq!(game.call(&mut calls, "OSTryLockMutex", &[OBJECT]), Ok(0));
+    assert_eq!(calls.0.borrow().sync.mutex_owner(OBJECT), CALLER);
+    assert_eq!(calls.0.borrow().sync.mutex_recursion(OBJECT), 1);
+
+    // Joining an ended thread returns its exit value.
+    game.clock.threads.push((OTHER, NlThreadStatus::Ended));
+    game.set_word(OTHER + 0x334, 42);
+    assert_eq!(game.call(&mut calls, "OSJoinThread", &[OTHER, BASE]), Ok(1));
+    assert_eq!(game.word(BASE), 42);
+}

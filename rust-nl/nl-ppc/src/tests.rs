@@ -375,3 +375,30 @@ fn a_block_with_a_changed_instruction_is_found() {
     set(&[]);
     assert!(!range_has_patch(0x0200_0200, 1));
 }
+
+#[test]
+fn condition_logic_divwo_and_ps_sum1_match_semantics() {
+    let mut cpu = Cpu::new(CODE);
+    cpu.cr[0] = EQUAL;
+    crxor(&mut cpu, 2, 2, 2);
+    assert_eq!(cpu.cr[0], 0);
+
+    cpu.gpr[4] = 0x8000_0000;
+    cpu.gpr[5] = u32::MAX;
+    divw(&mut cpu, 3, 4, 5, true, true);
+    assert_eq!(
+        (cpu.gpr[3], cpu.xer, cpu.cr[0]),
+        (0x8000_0000, OVERFLOWS, LESS | 1)
+    );
+
+    let mut ps = Cpu::new(CODE);
+    ps.fpr[2][0] = (1.0f64 + f64::from_bits(0x3E70_0000_0000_0000)).to_bits(); // 1 + 2^-24
+    ps.fpr[3][0] = (1.0f64 + f64::from_bits(0x3E10_0000_0000_0000)).to_bits(); // 1 + 2^-30
+    ps.fpr[4][1] = f64::from_bits(0x3E70_0000_0000_0000).to_bits(); // 2^-24
+    ps_sum1(&mut ps, 1, 2, 3, 4);
+    assert_eq!(f64::from_bits(ps.fpr[1][0]), 1.0);
+    assert_eq!(
+        f64::from_bits(ps.fpr[1][1]),
+        1.0 + f64::from_bits(0x3E80_0000_0000_0000)
+    );
+}

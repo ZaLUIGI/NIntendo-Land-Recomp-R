@@ -167,18 +167,3 @@ function(nwiiu_add_title_program target code main)
     endif()
 endfunction()
 
-add_executable(executor_test tests/executor_test.cpp)
-target_link_libraries(executor_test PRIVATE nwiiu_runtime)
-target_include_directories(executor_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME executor_test COMMAND executor_test)
-
-add_executable(gx2_runtime_test tests/gx2_runtime_test.cpp)
-target_link_libraries(gx2_runtime_test PRIVATE nwiiu_runtime)
-target_include_directories(gx2_runtime_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME gx2_runtime_test COMMAND gx2_runtime_test)
-
-add_executable(cafe_coreinit_test tests/cafe_coreinit_test.cpp)
-target_link_libraries(cafe_coreinit_test PRIVATE nwiiu_runtime)
-target_include_directories(cafe_coreinit_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME cafe_coreinit_test COMMAND cafe_coreinit_test)
-
