@@ -202,4 +202,35 @@ mod tests {
              RETURN thread=0x00000001 import=m:s address=0x00000004\n"
         ));
     }
+
+    #[test]
+    fn deadlock_budget_and_truncated_trace_format_cleanly() {
+        let deadlock = ExecutionStop {
+            category: Category::Deadlock,
+            reason: "Cafe scheduler deadlock".to_owned(),
+            ..ExecutionStop::default()
+        };
+        assert!(
+            String::from_utf8(format_stop(&deadlock))
+                .unwrap()
+                .starts_with("STOP deadlock: Cafe scheduler deadlock\n")
+        );
+
+        let budget = ExecutionStop {
+            category: Category::InstructionBudget,
+            reason: "global instruction budget exhausted".to_owned(),
+            calls_truncated: true,
+            ..ExecutionStop::default()
+        };
+        assert!(
+            String::from_utf8(format_stop(&budget))
+                .unwrap()
+                .starts_with("STOP instruction_budget: instruction budget exhausted\n")
+        );
+        assert!(
+            String::from_utf8(format_trace(&budget))
+                .unwrap()
+                .contains("last 32, truncated):")
+        );
+    }
 }

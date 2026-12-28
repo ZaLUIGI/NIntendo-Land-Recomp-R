@@ -1,11 +1,3 @@
-add_library(nwiiu_recomp STATIC
-    src/runner_cli.cpp)
-set_target_properties(nwiiu_recomp PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(nwiiu_recomp PUBLIC include)
-target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime)
-target_compile_options(nwiiu_recomp PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-
 # The command line programs are written in Rust; they go where the build keeps
 # the rest of their component.
 set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
@@ -52,20 +44,13 @@ nwiiu_add_recompiled_code(recompiled_instructions "${instructions_fixture}")
 add_executable(recompiled_code_test tests/recompiled_code_test.cpp
     $<TARGET_PROPERTY:recompiled_instructions,RECOMPILED_OBJECTS>)
 add_dependencies(recompiled_code_test recompiled_instructions)
-target_link_libraries(recompiled_code_test PRIVATE nwiiu_recomp)
-target_include_directories(recompiled_code_test PRIVATE ../nWiiUAnalyzer/tests)
+target_link_libraries(recompiled_code_test PRIVATE nwiiu_runtime)
+target_include_directories(recompiled_code_test PRIVATE include ../nWiiUAnalyzer/tests)
 target_compile_definitions(recompiled_code_test PRIVATE
     NWIIU_INSTRUCTIONS_FIXTURE="${instructions_fixture}")
 target_compile_options(recompiled_code_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 add_test(NAME recompiled_code_test COMMAND recompiled_code_test)
-
-add_executable(runner_cli_test tests/runner_cli_test.cpp)
-target_link_libraries(runner_cli_test PRIVATE nwiiu_recomp)
-target_include_directories(runner_cli_test PRIVATE ../nWiiUAnalyzer/tests)
-target_compile_options(runner_cli_test PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-add_test(NAME runner_cli_test COMMAND runner_cli_test)
 
 add_test(NAME rust_tools_test
     COMMAND ${cargo_environment}
