@@ -18,6 +18,7 @@ pub const EVENT_WINDOW_FOCUS_GAINED: u32 = 0x20E;
 pub const EVENT_WINDOW_FOCUS_LOST: u32 = 0x20F;
 pub const EVENT_KEY_DOWN: u32 = 0x300;
 pub const EVENT_KEY_UP: u32 = 0x301;
+pub const SCANCODE_F3: u32 = 60;
 pub const EVENT_MOUSE_MOTION: u32 = 0x400;
 pub const EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
 pub const EVENT_MOUSE_BUTTON_UP: u32 = 0x402;

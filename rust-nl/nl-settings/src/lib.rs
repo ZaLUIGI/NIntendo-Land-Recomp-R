@@ -87,6 +87,14 @@ impl FpsCounter {
             _ => None,
         }
     }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Off => Self::On,
+            Self::On => Self::Dev,
+            Self::Dev => Self::Off,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -73,6 +73,8 @@ struct RecordedList {
     commands: Rc<[RecordedCommand]>,
     called_in_place: bool,
     copied: bool,
+    /// True once payload bytes have been written to `replay_address`.
+    data_written: bool,
 }
 
 fn contents_hash(commands: &[RecordedCommand]) -> u64 {
@@ -104,10 +106,12 @@ pub struct Replayed<'a> {
 /// One stored list and how much of it a call covers.
 pub struct Part {
     pub len: u32,
+    id: u32,
     address: u32,
     list_size: u32,
     replay_address: u32,
     replay_capacity: u32,
+    skip_data_write: bool,
     commands: Rc<[RecordedCommand]>,
 }
 
@@ -249,6 +253,7 @@ impl DisplayLists {
                 previous.size = size;
                 previous.commands = commands;
                 previous.called_in_place = false;
+                previous.data_written = false;
                 return id;
             }
             // Built but not called here: the game built it to copy it.
@@ -276,6 +281,7 @@ impl DisplayLists {
                 commands,
                 called_in_place: false,
                 copied: false,
+                data_written: false,
             },
         );
         self.built_at.insert(address, id);
@@ -317,6 +323,7 @@ impl DisplayLists {
         }
         list.replay_address = REPLAY_SCRATCH_BASE.wrapping_add(self.replay_cursor);
         list.replay_capacity = required as u32;
+        list.data_written = false;
         self.replay_cursor += list.replay_capacity;
         Ok(())
     }
@@ -340,16 +347,32 @@ impl DisplayLists {
         let list = &self.lists[&id];
         Ok(Some(Part {
             len: size.min(list.size),
+            id,
             address: list.address,
             list_size: list.size,
             replay_address: list.replay_address,
             replay_capacity: list.replay_capacity,
+            skip_data_write: list.data_written && size >= list.size,
             commands: Rc::clone(&list.commands),
         }))
+    }
+
+    pub fn mark_data_written(&mut self, id: u32) {
+        if let Some(list) = self.lists.get_mut(&id) {
+            list.data_written = true;
+        }
     }
 }
 
 impl Part {
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    pub fn finished_full_data(&self) -> bool {
+        !self.skip_data_write && self.len == self.list_size
+    }
+
     /// Writes each command's data back and hands it to `run`, which returns
     /// false to stop.
     pub fn replay(
@@ -396,7 +419,9 @@ impl Part {
                         NlAccess::Write,
                     ));
                 }
-                memory.write(data_address, &recorded.data)?;
+                if !self.skip_data_write {
+                    memory.write(data_address, &recorded.data)?;
+                }
                 replay_data_offset += recorded.data.len() as u32;
                 gpr[recorded.data_register] = data_address;
             }

@@ -203,6 +203,18 @@ impl Renderer {
                         _ => {}
                     }
                 }
+                if head.kind == sdl::EVENT_KEY_DOWN {
+                    let key: sdl::KeyboardEvent = event.read();
+                    if key.down && !key.repeat && key.scancode == sdl::SCANCODE_F3 {
+                        let next = self.settings.display.fps_counter.next();
+                        self.settings.display.fps_counter = next;
+                        self.screens.fps_started = Instant::now();
+                        self.screens.fps_frames = 0;
+                        if next == FpsCounter::Off {
+                            self.screens.set_title(&self.screens.base_title);
+                        }
+                    }
+                }
                 open &= self.input.handle(&event, touch);
             }
             let bg = !self.screens.hidden && self.screens.focused_windows == 0;

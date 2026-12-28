@@ -145,6 +145,9 @@ pub fn call_display_list(
             break;
         };
         part.replay(memory, run)?;
+        if part.finished_full_data() {
+            shared.borrow_mut().lists.mark_data_written(part.id());
+        }
         address = address.wrapping_add(part.len);
         size -= part.len;
     }
