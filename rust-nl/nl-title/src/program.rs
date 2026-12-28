@@ -85,10 +85,7 @@ pub fn load(
 
 /// Runs with windows until the title stops or a window is closed, which the
 /// second value says.
-fn run_in_windows(
-    title: &mut Title,
-    options: &Options,
-) -> Result<(ExecutionStop, bool), Failure> {
+fn run_in_windows(title: &mut Title, options: &Options) -> Result<(ExecutionStop, bool), Failure> {
     let shader_pack = options
         .shader_pack
         .as_deref()

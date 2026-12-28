@@ -102,11 +102,7 @@ impl Host {
 
 /// Mixes the frames that are due and plays all that are mixed. A frame that
 /// cannot be mixed ends it with nothing played.
-fn frames(
-    source: &dyn SoundSource,
-    due: u32,
-    mut play: impl FnMut(&[i16]),
-) -> Result<(), String> {
+fn frames(source: &dyn SoundSource, due: u32, mut play: impl FnMut(&[i16])) -> Result<(), String> {
     for _ in 0..due {
         source.queue_frame()?;
     }

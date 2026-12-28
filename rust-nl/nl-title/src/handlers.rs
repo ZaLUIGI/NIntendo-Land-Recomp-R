@@ -63,11 +63,7 @@ impl Handlers {
         Ok(())
     }
 
-    pub fn add_library(
-        &mut self,
-        library: Box<dyn Library>,
-        gx2: &Shared,
-    ) -> Result<(), Failure> {
+    pub fn add_library(&mut self, library: Box<dyn Library>, gx2: &Shared) -> Result<(), Failure> {
         let place = self.libraries.len();
         for call in 0..library.len() {
             let name = library.name(call);
@@ -100,11 +96,7 @@ impl Core {
     ///
     /// # Safety
     /// `cpu` must be the context of the running thread.
-    pub unsafe fn call_handler(
-        &self,
-        index: usize,
-        cpu: *mut Context,
-    ) -> Result<Action, Failure> {
+    pub unsafe fn call_handler(&self, index: usize, cpu: *mut Context) -> Result<Action, Failure> {
         let handler = &self.handlers.list[index];
         // SAFETY: the caller vouches for the context.
         unsafe {
@@ -182,8 +174,7 @@ impl Core {
     /// As for `call_handler`.
     unsafe fn run_display_list(&self, cpu: *mut Context) -> Result<Action, Failure> {
         // SAFETY: the caller vouches for the context.
-        let (address, size, pc) =
-            unsafe { ((*cpu).cpu.gpr[3], (*cpu).cpu.gpr[4], (*cpu).cpu.pc) };
+        let (address, size, pc) = unsafe { ((*cpu).cpu.gpr[3], (*cpu).cpu.gpr[4], (*cpu).cpu.pc) };
         self.memory()
             .validate_range(address, size, pc, Access::Read)?;
         if std::env::var_os("NWIIU_DL_TRACE").is_some() {

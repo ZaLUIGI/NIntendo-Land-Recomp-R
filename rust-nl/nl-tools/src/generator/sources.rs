@@ -161,7 +161,9 @@ fn profile(config: &GameConfig) -> String {
 
 /// The program's `main.rs`.
 pub fn program(config: &GameConfig) -> Vec<u8> {
-    PROGRAM.replace("@PROFILE@\n", &profile(config)).into_bytes()
+    PROGRAM
+        .replace("@PROFILE@\n", &profile(config))
+        .into_bytes()
 }
 
 /// The program's list of the functions that register its blocks.

@@ -133,8 +133,14 @@ mod tests {
     #[test]
     fn a_flag_is_refused_when_repeated_empty_or_unknown() {
         assert_eq!(refusal(&[]), USAGE);
-        assert_eq!(refusal(&["a", "--trace", "--trace"]), "duplicate --trace option");
-        assert_eq!(refusal(&["a", "--save-root"]), "runner option requires a value");
+        assert_eq!(
+            refusal(&["a", "--trace", "--trace"]),
+            "duplicate --trace option"
+        );
+        assert_eq!(
+            refusal(&["a", "--save-root"]),
+            "runner option requires a value"
+        );
         assert_eq!(
             refusal(&["a", "--save-root", ""]),
             "--save-root must be specified once with a nonempty path"

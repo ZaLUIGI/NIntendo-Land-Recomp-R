@@ -95,7 +95,12 @@ static CALLS: &[Call] = &[
     command("nn_save", "SAVEOpenFile", 9, Files::open_save),
     command("nn_save", "SAVEOpenDir", 8, Files::open_save_folder),
     command("nn_save", "SAVEMakeDir", 7, Files::make_save_dir),
-    command("nn_save", "SAVEChangeGroupAndOthersMode", 8, Files::change_save_mode),
+    command(
+        "nn_save",
+        "SAVEChangeGroupAndOthersMode",
+        8,
+        Files::change_save_mode,
+    ),
     command("nn_save", "SAVERemove", 7, Files::remove_save),
     plain("nn_save", "SAVEGetSharedDataTitlePath", |_, guest| {
         shared_path(guest, "/vol/storage_mlc01/sys/title/", "content/")

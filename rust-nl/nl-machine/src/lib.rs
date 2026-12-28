@@ -27,7 +27,7 @@ pub use executor_ffi::{
     nl_executor_trace,
 };
 pub use fault::{NlFault, NlThrow, raise, set_throw};
-pub use memory::{MemoryError, MemoryState};
 pub use memory::NlPermissions;
-pub use native::nl_native_yaz0_decode;
+pub use memory::{MemoryError, MemoryState};
 pub use memory_ffi::{NlMemory, nl_memory_free, nl_memory_map, nl_memory_new, state};
+pub use native::nl_native_yaz0_decode;

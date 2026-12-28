@@ -6,8 +6,8 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::ffi::{CStr, c_void};
+use std::ops::Range;
 use std::ptr::{self, NonNull};
 
 use nl_coreinit::NlCoreinit;
@@ -348,9 +348,7 @@ impl NlScheduler {
     }
 
     pub fn arm_alarm(&self, alarm: u32, tick: u64, period: u64, handler: u32) {
-        self.state()
-            .machine
-            .arm_alarm(alarm, tick, period, handler);
+        self.state().machine.arm_alarm(alarm, tick, period, handler);
     }
 
     /// False if the alarm was not set.

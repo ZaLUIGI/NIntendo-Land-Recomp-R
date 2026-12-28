@@ -66,13 +66,24 @@ impl Playback {
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let error = |reason| ParseError { line: index + 1, reason };
-            let (read, hex) = line.split_once(' ').ok_or(error("expected a read and a sample"))?;
-            let read: u64 = read.parse().map_err(|_| error("the read is not a number"))?;
-            if changes.last().is_some_and(|(previous, _)| *previous >= read) {
+            let error = |reason| ParseError {
+                line: index + 1,
+                reason,
+            };
+            let (read, hex) = line
+                .split_once(' ')
+                .ok_or(error("expected a read and a sample"))?;
+            let read: u64 = read
+                .parse()
+                .map_err(|_| error("the read is not a number"))?;
+            if changes
+                .last()
+                .is_some_and(|(previous, _)| *previous >= read)
+            {
                 return Err(error("reads must go up"));
             }
-            let sample = parse_sample(hex.trim()).ok_or(error("the sample is not 172 bytes of hex"))?;
+            let sample =
+                parse_sample(hex.trim()).ok_or(error("the sample is not 172 bytes of hex"))?;
             changes.push((read, sample));
         }
         Ok(Self { changes })
@@ -119,7 +130,11 @@ mod tests {
 
         let playback = Playback::parse(&text).unwrap();
         for (read, first) in [(0, 1), (2, 1), (3, 7), (4, 7), (5, 1), (900, 1)] {
-            assert_eq!(playback.sample_at(read), Some(&sample(first)), "read {read}");
+            assert_eq!(
+                playback.sample_at(read),
+                Some(&sample(first)),
+                "read {read}"
+            );
         }
     }
 
@@ -135,13 +150,24 @@ mod tests {
     fn bad_lines_are_reported_with_their_number() {
         let good = format!("4 {}", "00".repeat(SAMPLE_SIZE));
         let cases = [
-            ("# note\nnonsense".to_string(), 2, "expected a read and a sample"),
+            (
+                "# note\nnonsense".to_string(),
+                2,
+                "expected a read and a sample",
+            ),
             ("x 00".to_string(), 1, "the read is not a number"),
-            ("3 00ff".to_string(), 1, "the sample is not 172 bytes of hex"),
+            (
+                "3 00ff".to_string(),
+                1,
+                "the sample is not 172 bytes of hex",
+            ),
             (format!("{good}\n{good}"), 2, "reads must go up"),
         ];
         for (text, line, reason) in cases {
-            assert_eq!(Playback::parse(&text).err(), Some(ParseError { line, reason }));
+            assert_eq!(
+                Playback::parse(&text).err(),
+                Some(ParseError { line, reason })
+            );
         }
     }
 }

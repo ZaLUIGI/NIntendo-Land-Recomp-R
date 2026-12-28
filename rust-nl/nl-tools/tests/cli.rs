@@ -252,9 +252,15 @@ fn a_generated_program_runs_its_blocks_and_reports_the_stop() {
     assert_eq!(ran.status.code(), Some(3), "{report}{}", text(&ran.stderr));
     // The program ends in a call through a count register that holds zero.
     assert!(report.starts_with("STOP guest_fault: "), "{report}");
-    assert!(report.contains("\nPC: 0x00000000\nLR: 0x02000014\n"), "{report}");
+    assert!(
+        report.contains("\nPC: 0x00000000\nLR: 0x02000014\n"),
+        "{report}"
+    );
     assert!(report.contains("\nAccess: execute\nInstruction: unavailable\n"));
-    assert!(report.ends_with("Native dispatches: 1\nNative fallbacks: 0\n"), "{report}");
+    assert!(
+        report.ends_with("Native dispatches: 1\nNative fallbacks: 0\n"),
+        "{report}"
+    );
 
     let refused = Command::new(&program).arg(&fixture.rpx).output().unwrap();
     assert_eq!(refused.status.code(), Some(2));

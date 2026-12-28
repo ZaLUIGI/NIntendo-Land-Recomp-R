@@ -144,7 +144,10 @@ mod tests {
     fn pressed_and_released_follow_the_held_before() {
         let both = remote::A | remote::RIGHT;
         let sample = remote_from_gamepad(&pad(gamepad::A | gamepad::UP), 0);
-        assert_eq!((sample.held(), sample.pressed(), sample.released()), (both, both, 0));
+        assert_eq!(
+            (sample.held(), sample.pressed(), sample.released()),
+            (both, both, 0)
+        );
 
         let sample = remote_from_gamepad(&pad(gamepad::A | gamepad::UP), both);
         assert_eq!((sample.pressed(), sample.released()), (0, 0));

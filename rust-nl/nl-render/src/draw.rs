@@ -7,9 +7,9 @@ use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl::{self, Handle};
 use crate::state::{clip_scissor, override_sampler};
-use nl_settings::TextureFiltering;
 use crate::targets::{ViewKey, color_attachment, depth_attachment};
 use crate::textures::{KIND_ARRAY, KIND_DEPTH_COMPARE, suits_kind};
+use nl_settings::TextureFiltering;
 use std::borrow::Cow;
 use std::ptr::null;
 
@@ -186,9 +186,7 @@ impl Renderer {
                 self.settings.graphics.texture_filtering == TextureFiltering::Linear,
                 compare,
             );
-            let sampler = self
-                .pipelines
-                .sampler(self.gpu, &sampler_state, compare)?;
+            let sampler = self.pipelines.sampler(self.gpu, &sampler_state, compare)?;
             bound.push(sdl::TextureSamplerBinding {
                 texture: texture.raw,
                 sampler,

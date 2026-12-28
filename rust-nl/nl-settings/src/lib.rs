@@ -493,9 +493,17 @@ impl Settings {
     pub fn format(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "[display]");
-        let _ = writeln!(out, "window_mode = \"{}\"", self.display.window_mode.as_str());
+        let _ = writeln!(
+            out,
+            "window_mode = \"{}\"",
+            self.display.window_mode.as_str()
+        );
         let _ = writeln!(out, "vsync = \"{}\"", self.display.vsync.as_str());
-        let _ = writeln!(out, "fps_counter = \"{}\"", self.display.fps_counter.as_str());
+        let _ = writeln!(
+            out,
+            "fps_counter = \"{}\"",
+            self.display.fps_counter.as_str()
+        );
         let _ = writeln!(out, "frame_cap = {}", self.display.frame_cap);
         let _ = writeln!(
             out,

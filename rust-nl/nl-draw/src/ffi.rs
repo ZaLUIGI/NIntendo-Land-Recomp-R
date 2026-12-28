@@ -153,7 +153,9 @@ pub unsafe extern "C" fn nl_bridge_screen_size(
     height: *mut u32,
 ) -> bool {
     // SAFETY: the caller vouches for the bridge.
-    let size = unsafe { running(bridge) }.bridge.screen_size(screen as usize);
+    let size = unsafe { running(bridge) }
+        .bridge
+        .screen_size(screen as usize);
     let Some(size) = size else {
         return false;
     };

@@ -135,7 +135,8 @@ mod tests {
 
     #[test]
     fn the_runtime_has_the_same_shaders() {
-        let header = include_str!("../../../nWiiURuntime/src/gx2_helper_shaders.h").replace("\r\n", "\n");
+        let header =
+            include_str!("../../../nWiiURuntime/src/gx2_helper_shaders.h").replace("\r\n", "\n");
         for source in [SWIZZLE_VERTEX, SWIZZLE_FRAGMENT, BLOCK_FRAGMENT] {
             assert!(header.contains(&format!("R\"({source})\"")));
         }
