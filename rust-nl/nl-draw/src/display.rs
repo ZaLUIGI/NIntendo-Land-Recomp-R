@@ -112,7 +112,9 @@ impl Display {
         let [buffer, color @ ..] = args;
         let cleared = read_target(memory, buffer).and_then(|target| {
             let color = color.map(f32::from_bits);
-            let cleared = self.renderer.clear_color(&target.image(), color);
+            let cleared = target
+                .images()
+                .try_for_each(|image| self.renderer.clear_color(&image, color));
             cleared.map_err(|why| format!("clear: {why}"))
         });
         self.count(cleared);
@@ -123,18 +125,19 @@ impl Display {
     pub fn clear_depth(&mut self, memory: &dyn Memory, args: [u32; 4]) {
         let [buffer, depth, stencil, flags] = args;
         let cleared = read_target(memory, buffer).and_then(|target| {
-            let image = NlImage {
-                depth: true,
-                ..target.image()
-            };
             let which = (
                 flags & CLEAR_DEPTH_FLAG != 0,
                 flags & CLEAR_STENCIL_FLAG != 0,
             );
             let depth = f32::from_bits(depth);
-            let cleared = self
-                .renderer
-                .clear_depth(&image, depth, stencil as u8, which);
+            let cleared = target.images().try_for_each(|image| {
+                let image = NlImage {
+                    depth: true,
+                    ..image
+                };
+                self.renderer
+                    .clear_depth(&image, depth, stencil as u8, which)
+            });
             cleared.map_err(|why| format!("clear: {why}"))
         });
         self.count(cleared);
@@ -192,16 +195,21 @@ impl Display {
     }
 }
 
-/// The surface, level and slice a colour or depth buffer names.
+/// The surface, level and slices a colour or depth buffer names.
 struct Target {
     surface: NlSurface,
     mip: u32,
     slice: u32,
+    slice_count: u32,
 }
 
 impl Target {
-    fn image(&self) -> NlImage {
-        image(&self.surface, self.mip, self.slice)
+    /// One for each slice, and never none.
+    fn images(&self) -> impl Iterator<Item = NlImage> + '_ {
+        let after_first = self.slice.saturating_add(1);
+        let end = self.slice.saturating_add(self.slice_count);
+        let end = end.min(self.surface.description.depth).max(after_first);
+        (self.slice..end).map(|slice| image(&self.surface, self.mip, slice))
     }
 }
 
@@ -209,11 +217,12 @@ fn read_target(memory: &dyn Memory, address: u32) -> Result<Target, String> {
     let surface = read_surface(memory, address)?;
     // The view fields follow the surface in both kinds of buffer.
     let view = address.wrapping_add(SURFACE_BYTES as u32);
-    let [mip, slice] = read_words(memory, view, "render target view")?;
+    let [mip, slice, slice_count] = read_words(memory, view, "render target view")?;
     Ok(Target {
         surface,
         mip,
         slice,
+        slice_count,
     })
 }
 
@@ -237,9 +246,19 @@ mod tests {
     fn a_buffer_names_its_level_and_slice() {
         let target = read_target(&memory(0x80, &BUFFER), BASE).unwrap();
         assert_eq!((target.mip, target.slice), (2, 5));
-        let image = target.image();
+        let image = target.images().next().unwrap();
         assert_eq!((image.mip, image.slice), (2, 5));
         assert_eq!((image.width, image.height), (16, 8));
+    }
+
+    #[test]
+    fn a_buffer_of_several_slices_names_each_that_exists() {
+        for (count, slices) in [(0, 5..6), (1, 5..6), (2, 5..7), (u32::MAX, 5..8)] {
+            let words = [&BUFFER[..], &[(0x0C, 8), (0x7C, count)]].concat();
+            let target = read_target(&memory(0x80, &words), BASE).unwrap();
+            let named = target.images().map(|image| image.slice);
+            assert!(named.eq(slices), "{count}");
+        }
     }
 
     #[test]
