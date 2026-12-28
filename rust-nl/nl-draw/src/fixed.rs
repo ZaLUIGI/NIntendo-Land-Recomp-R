@@ -34,12 +34,15 @@ pub struct Fixed {
     pub alpha_test: [f32; 4],
 }
 
+/// `outputs` are the colour targets the pixel shader writes.
+///
 /// # Safety
 /// The pointers in `state` must be as its fields say.
 pub unsafe fn read(
     memory: &dyn Memory,
     state: &NlDrawState,
     topology: u8,
+    outputs: &[u32],
 ) -> Result<Fixed, String> {
     let mut pipeline = NlPipelineState {
         topology,
@@ -51,7 +54,7 @@ pub unsafe fn read(
         let stencil_reference = set_depth_stencil(state, &mut pipeline);
         set_polygons(state, &mut pipeline);
         set_colors(state, &mut pipeline)?;
-        let colors = color_targets(memory, state, &pipeline)?;
+        let colors = color_targets(memory, state, &pipeline, outputs)?;
         for (blend, target) in pipeline.color.iter_mut().zip(&colors) {
             // Integer colour targets hold raw bits (for example compressed blocks)
             // and hardware never blends them, even when mapped to a float target.
@@ -205,10 +208,11 @@ unsafe fn color_targets(
     memory: &dyn Memory,
     state: &NlDrawState,
     pipeline: &NlPipelineState,
+    outputs: &[u32],
 ) -> Result<[NlImage; TARGETS], String> {
     let mut images = [NlImage::default(); TARGETS];
     for (index, image) in images.iter_mut().enumerate() {
-        if pipeline.color[index].write_mask == 0 {
+        if pipeline.color[index].write_mask == 0 || !outputs.contains(&(index as u32)) {
             continue;
         }
         if let Some([address]) = unsafe { arguments(state.color_buffers[index]) } {
@@ -283,7 +287,7 @@ mod tests {
     use crate::test_game::{COLOR, DEPTH, TestGame, UNMAPPED};
 
     fn fixed(game: &TestGame) -> Result<Fixed, String> {
-        unsafe { read(&game.ram, &game.state, 2) }
+        unsafe { read(&game.ram, &game.state, 2, &[0, 1, 2, 3, 4, 5, 6, 7]) }
     }
 
     fn game() -> TestGame {
@@ -417,6 +421,18 @@ mod tests {
         game.state.color_control = control.as_ptr();
         let fixed = fixed(&game).unwrap();
         assert!(!fixed.colors[0].bound && fixed.pipeline.color[1].write_mask == 0);
+    }
+
+    #[test]
+    fn a_target_the_shader_leaves_alone_is_not_read() {
+        let mut game = game();
+        let unmapped = [UNMAPPED];
+        game.state.color_buffers[1] = unmapped.as_ptr();
+        let read = |outputs: &[u32]| unsafe { read(&game.ram, &game.state, 0, outputs) };
+        let colors = read(&[0]).unwrap().colors;
+        assert!(colors[0].bound && !colors[1].bound);
+        assert!(!read(&[]).unwrap().colors[0].bound);
+        assert!(read(&[0, 1]).is_err());
     }
 
     #[test]

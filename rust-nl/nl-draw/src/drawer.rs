@@ -8,7 +8,7 @@ use crate::streams::{self, Stream};
 use crate::textures::View;
 use nl_guest::Memory;
 use nl_render::api::{
-    NlBinding, NlDraw, NlImage, NlShader, NlSpirv, NlStage, NlStageParameters, NlTextureState,
+    NlBinding, NlDraw, NlShader, NlSpirv, NlStage, NlStageParameters, NlTextureState,
     NlVertexStream,
 };
 use nl_render::{FastMap, Renderer};
@@ -68,9 +68,8 @@ impl Drawer {
         }
         let inputs = self.fetch_shader(frame, memory, state.fetch_shader)?;
         let vertices = (self.indices.first, self.indices.vertex_count);
-        let mut fixed = unsafe { fixed::read(memory, state, self.indices.topology) }?;
         let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
-        keep_written(&mut fixed.colors, outputs);
+        let fixed = unsafe { fixed::read(memory, state, self.indices.topology, outputs) }?;
         let slots = &vertex.interface.slots;
         let stream_count = streams::read_into(
             memory,
@@ -253,15 +252,6 @@ impl TextureScratch {
         let read =
             |address, bytes: &mut Vec<u8>| bytes.is_empty() || memory.read(address, bytes).is_ok();
         read(surface.image_address, &mut self.image) && read(surface.mip_start(), &mut self.mips)
-    }
-}
-
-/// Only the buffers the pixel shader writes are attached.
-fn keep_written(colors: &mut [NlImage], outputs: &[u32]) {
-    for (index, image) in colors.iter_mut().enumerate() {
-        if !outputs.contains(&(index as u32)) {
-            *image = NlImage::default();
-        }
     }
 }
 
