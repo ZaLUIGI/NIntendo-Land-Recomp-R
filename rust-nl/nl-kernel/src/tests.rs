@@ -351,3 +351,34 @@ fn a_firing_alarm_wakes_the_threads_waiting_on_it() {
     machine.end_turn(true);
     assert_eq!((machine.start_turn(&mut now), now), (turn(1), 5));
 }
+
+#[test]
+fn a_callback_that_waits_on_a_lent_thread_can_be_woken() {
+    let (mut machine, mut now) = (machine(1), 0);
+    machine.start_turn(&mut now);
+    machine.arm_alarm(OBJECT, 100, 0, HANDLER);
+    machine.block(1, 0x2000);
+    machine.end_turn(true);
+    machine.start_turn(&mut now);
+    machine.block(1, 0x3000);
+    machine.end_turn(true);
+    assert!(machine.wake(1));
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    assert!(machine.end_callback());
+}
+
+#[test]
+fn an_alarm_that_falls_behind_calls_its_handler_once() {
+    let (mut machine, mut now) = (machine(1), 1000);
+    machine.arm_alarm(OBJECT, 100, 40, HANDLER);
+    assert_eq!(machine.start_turn(&mut now), turn_with(1, OBJECT, 0, true));
+    machine.end_turn(true);
+    now = 2000;
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    machine.end_callback();
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(1, OBJECT, 0, true));
+    machine.end_callback();
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+}

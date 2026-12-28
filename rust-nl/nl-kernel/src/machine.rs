@@ -216,6 +216,10 @@ impl Machine {
         };
         if let Some(lent) = self.lent.as_mut().filter(|lent| lent.thread == index) {
             lent.woken = true;
+            // The callback may be what waits. A thread woken too soon waits again.
+            if self.threads[index].waits() {
+                self.make_ready(index);
+            }
             return true;
         }
         if !self.threads[index].waits() {
@@ -295,13 +299,14 @@ impl Machine {
                 value: fired.next_tick,
             });
             self.wake_waiters(fired.alarm);
-            if fired.handler != 0 {
-                self.queued.push_back(Callback {
-                    function: fired.handler,
-                    argument: fired.alarm,
-                    owner: 0,
-                    alarm: true,
-                });
+            let callback = Callback {
+                function: fired.handler,
+                argument: fired.alarm,
+                owner: 0,
+                alarm: true,
+            };
+            if fired.handler != 0 && !self.queued.contains(&callback) {
+                self.queued.push_back(callback);
             }
         }
     }

@@ -52,7 +52,8 @@ impl Alarms {
         self.disarm(alarm);
         let mut next_tick = 0;
         if period != 0 {
-            next_tick = tick.wrapping_add(period);
+            // Periods that have passed unseen count as one.
+            next_tick = tick.wrapping_add(period.wrapping_mul((now - tick) / period + 1));
             self.arm(alarm, next_tick, period, handler);
         }
         Some(Fired {
