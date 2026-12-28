@@ -185,7 +185,7 @@ fn check_volume_gains_levels_drawn_later(renderer: &mut Renderer) {
     assert!(renderer.find_texture(&key).state == NlTextureState::Ready);
 }
 
-fn draw_triangle(renderer: &mut Renderer, shaders: &Shaders, texture: u64) {
+fn draw_triangle(renderer: &mut Renderer, shaders: &Shaders, texture: u64, keep: bool) {
     let bits = f32::to_bits;
     let positions = [
         bits(-1.0),
@@ -201,12 +201,19 @@ fn draw_triangle(renderer: &mut Renderer, shaders: &Shaders, texture: u64) {
         0,
         0,
     ];
+    let place = keep.then(|| renderer.keep_vertices(&positions).unwrap());
     let stream = NlVertexStream {
-        words: positions.as_ptr(),
-        element_count: 3,
+        words: if keep {
+            ptr::null()
+        } else {
+            positions.as_ptr()
+        },
+        element_count: if keep { 0 } else { 3 },
         location: 0,
         per_instance: false,
         integer: false,
+        kept: keep,
+        place: place.unwrap_or(0),
     };
     let indices = [0u32, 1, 2];
     let registers = [0u32; 1024];
@@ -279,7 +286,7 @@ fn check_srgb_and_plain_share_memory(renderer: &mut Renderer, shaders: &Shaders,
     let mut image = screen_buffer();
     image.format = 0x41A;
     renderer.clear_color(&image, [1.0, 1.0, 1.0, 1.0]).unwrap();
-    draw_triangle(renderer, shaders, texture);
+    draw_triangle(renderer, shaders, texture, true);
     let key = NlTextureKey {
         image: image.address,
         format: 0x1A,
@@ -381,7 +388,7 @@ fn headless_renderer_draws_and_unpacks_surfaces() {
     renderer.clear_color(&image, [1.0, 0.0, 0.0, 1.0]).unwrap();
     check_drawn_slices_form_a_volume(&mut renderer);
     check_volume_gains_levels_drawn_later(&mut renderer);
-    draw_triangle(&mut renderer, &shaders, texture);
+    draw_triangle(&mut renderer, &shaders, texture, false);
 
     let key = NlTextureKey {
         image: image.address,

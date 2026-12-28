@@ -13,7 +13,7 @@ const CF_BYTES: usize = 8;
 const FETCH_BYTES: usize = 16;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct NlVertexInput {
     pub semantic: u32,
     pub buffer: u32,

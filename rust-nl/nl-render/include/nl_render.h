@@ -235,6 +235,12 @@ typedef struct NlVertexStream {
    * The words are integers rather than floats.
    */
   bool integer;
+  /**
+   * The renderer keeps the vertices, at `place`, and `words` is not read.
+   * Rectangles cannot be drawn from kept ones.
+   */
+  bool kept;
+  uint32_t place;
 } NlVertexStream;
 
 /**

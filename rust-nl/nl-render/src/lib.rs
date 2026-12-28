@@ -23,6 +23,8 @@ mod surfaces;
 mod targets;
 mod textures;
 mod title;
+mod vertices;
 
 pub use fast_hash::FastMap;
 pub use renderer::{Renderer, TextureId};
+pub use textures::hash_bytes;

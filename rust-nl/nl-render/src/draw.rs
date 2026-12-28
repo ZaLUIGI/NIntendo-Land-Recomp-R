@@ -1,7 +1,7 @@
 //! One draw: its targets, pipeline, data and bindings.
 
 use crate::api::{NlDraw, NlImage, NlStage, NlVertexStream};
-use crate::arena::ARENA_BYTES;
+use crate::arena::{ARENA_BYTES, word_bytes};
 use crate::pipelines::{MAX_COLOR_TARGETS, PipelineKey, SmallList};
 use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
@@ -71,11 +71,6 @@ impl Geometry<'_> {
             }
         }
     }
-}
-
-fn word_bytes(words: &[u32]) -> &[u8] {
-    // Words have no padding and any alignment serves bytes.
-    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), words.len() * 4) }
 }
 
 unsafe fn geometry(draw: &NlDraw) -> Geometry<'_> {
@@ -359,6 +354,13 @@ impl Renderer {
         match geometry {
             Geometry::Direct { streams, .. } => {
                 for s in *streams {
+                    if s.kept {
+                        vertex_buffers.push(sdl::BufferBinding {
+                            buffer: self.kept_vertices.buffer,
+                            offset: s.place,
+                        });
+                        continue;
+                    }
                     let words = unsafe { slice(s.words, s.element_count as usize * 4) };
                     vertex_buffers.push(sdl::BufferBinding {
                         buffer,

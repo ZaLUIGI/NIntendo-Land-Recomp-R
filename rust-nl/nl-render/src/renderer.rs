@@ -11,6 +11,7 @@ use crate::sdl::{self, Handle};
 use crate::targets::Targets;
 use crate::textures::Cache;
 use crate::title::window_title;
+use crate::vertices::KeptVertices;
 use nl_settings::Settings;
 use std::path::Path;
 
@@ -62,6 +63,7 @@ impl Store {
 pub struct Renderer {
     pub gpu: Gpu,
     pub batch: Batch,
+    pub kept_vertices: KeptVertices,
     pub store: Store,
     pub cache: Cache,
     pub targets: Targets,
@@ -136,6 +138,7 @@ impl Renderer {
         let mut renderer = Self {
             gpu,
             batch: Batch::new(gpu)?,
+            kept_vertices: KeptVertices::new(gpu)?,
             store: Store::default(),
             cache: Cache::default(),
             targets: Targets::default(),
@@ -187,6 +190,7 @@ impl Drop for Renderer {
         self.input.release();
         self.audio.release();
         self.batch.release();
+        self.kept_vertices.release(self.gpu);
         self.screens.release(self.gpu);
         self.pipelines.release(self.gpu);
         for texture in std::mem::take(&mut self.store).textures() {

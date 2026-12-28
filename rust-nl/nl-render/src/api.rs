@@ -147,6 +147,10 @@ pub struct NlVertexStream {
     pub per_instance: bool,
     /// The words are integers rather than floats.
     pub integer: bool,
+    /// The renderer keeps the vertices, at `place`, and `words` is not read.
+    /// Rectangles cannot be drawn from kept ones.
+    pub kept: bool,
+    pub place: u32,
 }
 
 #[repr(C)]

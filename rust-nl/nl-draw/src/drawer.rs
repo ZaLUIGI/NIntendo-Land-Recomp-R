@@ -4,7 +4,7 @@ use crate::fixed::{self, DEPTH_ADJUSTMENT, Fixed};
 use crate::primitives::{self, Indices};
 use crate::stages::{self, Stage};
 use crate::state::{NlDrawState, StageShader, arguments};
-use crate::streams::{self, Stream};
+use crate::streams::{self, Stream, Streams};
 use crate::textures::View;
 use nl_guest::Memory;
 use nl_render::api::{
@@ -32,8 +32,7 @@ pub struct Drawer {
     tex_scratch: TextureScratch,
     indices: Indices,
     index_scratch: Vec<u32>,
-    streams: Vec<Stream>,
-    instance_scratch: Vec<u32>,
+    streams: Streams,
     stream_descs: Vec<NlVertexStream>,
     vertex_stage: Stage,
     pixel_stage: Stage,
@@ -71,15 +70,11 @@ impl Drawer {
         let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
         let fixed = unsafe { fixed::read(memory, state, self.indices.topology, outputs) }?;
         let slots = &vertex.interface.slots;
-        let stream_count = streams::read_into(
-            memory,
-            state,
-            slots,
-            &inputs,
-            vertices,
-            &mut self.streams,
-            &mut self.instance_scratch,
-        )?;
+        // The renderer needs the words of rectangles to find their last corner.
+        let keeper = (!self.indices.rects).then_some(&mut *renderer);
+        let streams = self
+            .streams
+            .read(memory, state, slots, &inputs, vertices, keeper)?;
         unsafe {
             stages::read_into(memory, &state.vertex, vertex, &mut self.vertex_stage)?;
             if let Some(shader) = pixel {
@@ -108,8 +103,7 @@ impl Drawer {
             self.pixel_bindings.clear();
         }
         self.stream_descs.clear();
-        self.stream_descs
-            .extend(self.streams[..stream_count].iter().map(stream));
+        self.stream_descs.extend(streams.iter().map(stream));
         let Fixed { alpha_test, .. } = fixed;
         let draw = NlDraw {
             vertex: stage(
@@ -262,6 +256,8 @@ fn stream(stream: &Stream) -> NlVertexStream {
         location: stream.location,
         per_instance: stream.per_instance,
         integer: stream.integer,
+        kept: stream.place.is_some(),
+        place: stream.place.unwrap_or(0),
     }
 }
 

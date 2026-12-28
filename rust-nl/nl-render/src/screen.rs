@@ -358,6 +358,7 @@ impl Renderer {
             }
         }
         self.batch.submit(false);
+        self.renew_kept_vertices();
         self.frame += 1;
 
         let cap = self.settings.display.frame_cap;

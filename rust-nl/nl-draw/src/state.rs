@@ -8,10 +8,11 @@ pub const TEXTURE_UNITS: usize = 32;
 pub const SAMPLER_UNITS: usize = 18;
 pub const BLOCKS: usize = 16;
 pub const TARGETS: usize = 8;
+pub const ATTRIBUTE_BUFFERS: usize = 16;
 
 /// Of no size when the game set none, so everything in it reads as zero.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct NlAttributeBuffer {
     pub address: u32,
     pub size: u32,
@@ -81,7 +82,7 @@ pub struct NlDrawState {
     pub viewport: *const u32,
     /// GX2SetScissor, 4 words.
     pub scissor: *const u32,
-    pub attribute_buffers: [NlAttributeBuffer; 16],
+    pub attribute_buffers: [NlAttributeBuffer; ATTRIBUTE_BUFFERS],
     pub vertex: NlStageState,
     pub pixel: NlStageState,
 }

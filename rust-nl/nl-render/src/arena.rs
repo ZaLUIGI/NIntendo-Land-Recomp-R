@@ -18,14 +18,28 @@ struct Slot {
     fence: Handle,
 }
 
+struct Copy {
+    offset: u32,
+    size: u32,
+    buffer: Handle,
+    place: u32,
+}
+
 pub struct Batch {
     gpu: Gpu,
     slots: Vec<Slot>,
     current: usize,
     bytes: Vec<u8>,
+    /// Parts of the arena that go on to buffers of their own.
+    copies: Vec<Copy>,
     draws: Handle,
     uploads: Handle,
     pass: Handle,
+}
+
+pub fn word_bytes(words: &[u32]) -> &[u8] {
+    // Words have no padding and any alignment serves bytes.
+    unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), size_of_val(words)) }
 }
 
 impl Batch {
@@ -45,6 +59,7 @@ impl Batch {
             slots,
             current: 0,
             bytes: Vec::new(),
+            copies: Vec::new(),
             draws: null_mut(),
             uploads: null_mut(),
             pass: null_mut(),
@@ -66,6 +81,23 @@ impl Batch {
         self.bytes.resize(offset, 0);
         self.bytes.extend_from_slice(data);
         offset as u32
+    }
+
+    /// Puts `words` at `place` in `buffer` ahead of the draws. The caller has
+    /// checked `room_for` them.
+    pub fn push_copy(&mut self, words: &[u32], buffer: Handle, place: u32) {
+        let bytes = word_bytes(words);
+        let offset = self.push(bytes);
+        self.copies.push(Copy {
+            offset,
+            size: bytes.len() as u32,
+            buffer,
+            place,
+        });
+    }
+
+    pub fn has_copies(&self) -> bool {
+        !self.copies.is_empty()
     }
 
     fn begin(&mut self) {
@@ -129,6 +161,7 @@ impl Batch {
             self.draws = null_mut();
             self.uploads = null_mut();
             self.bytes.clear();
+            self.copies.clear();
             self.current = (self.current + 1) % self.slots.len();
         }
         if wait {
@@ -142,19 +175,27 @@ impl Batch {
         }
         let slot = &self.slots[self.current];
         self.gpu.write(slot.staging, &self.bytes)?;
-        let source = sdl::TransferBufferLocation {
-            transfer_buffer: slot.staging,
-            offset: 0,
-        };
-        let destination = sdl::BufferRegion {
-            buffer: slot.buffer,
+        let whole = Copy {
             offset: 0,
             size: self.bytes.len() as u32,
+            buffer: slot.buffer,
+            place: 0,
         };
         unsafe {
-            let copy = sdl::SDL_BeginGPUCopyPass(self.uploads);
-            sdl::SDL_UploadToGPUBuffer(copy, &source, &destination, false);
-            sdl::SDL_EndGPUCopyPass(copy);
+            let pass = sdl::SDL_BeginGPUCopyPass(self.uploads);
+            for copy in std::iter::once(&whole).chain(&self.copies) {
+                let source = sdl::TransferBufferLocation {
+                    transfer_buffer: slot.staging,
+                    offset: copy.offset,
+                };
+                let destination = sdl::BufferRegion {
+                    buffer: copy.buffer,
+                    offset: copy.place,
+                    size: copy.size,
+                };
+                sdl::SDL_UploadToGPUBuffer(pass, &source, &destination, false);
+            }
+            sdl::SDL_EndGPUCopyPass(pass);
         }
         Ok(())
     }
