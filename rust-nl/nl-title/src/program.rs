@@ -4,7 +4,7 @@
 use std::io::{self, Write};
 use std::panic::catch_unwind;
 
-use nl_analyzer::{Target, load_rpx, make_execution_image};
+use nl_analyzer::{GameConfig, Target, load_rpx, make_execution_image};
 
 use crate::SCHEDULER_QUANTUM;
 use crate::fault::Failure;
@@ -62,8 +62,39 @@ pub fn load(
     options: &Options,
     shards: &[RegisterShard],
 ) -> Result<Title, Failure> {
+    load_parts(
+        profile.target(),
+        options,
+        profile.hooks,
+        profile.whole_code,
+        shards,
+    )
+}
+
+/// Loads an uncompiled title using a parsed profile configuration.
+pub fn load_config(config: &GameConfig, options: &Options) -> Result<Title, Failure> {
+    let hooks: Vec<(u32, &[u8])> = config
+        .hle_hooks
+        .iter()
+        .map(|(address, name)| (*address, name.as_slice()))
+        .collect();
+    let whole_code: Vec<(u32, u32)> = config
+        .whole_code
+        .iter()
+        .map(|(&start, &end)| (start, end))
+        .collect();
+    load_parts(config.target.clone(), options, &hooks, &whole_code, &[])
+}
+
+fn load_parts(
+    target: Target,
+    options: &Options,
+    hooks: &[(u32, &[u8])],
+    whole_code: &[(u32, u32)],
+    shards: &[RegisterShard],
+) -> Result<Title, Failure> {
     let refused = |error: nl_analyzer::Error| Failure::Error(error.to_string());
-    let rpx = load_rpx(&options.input, profile.target()).map_err(refused)?;
+    let rpx = load_rpx(&options.input, target).map_err(refused)?;
     let mut image = make_execution_image(&rpx).map_err(refused)?;
     image
         .memory
@@ -73,8 +104,8 @@ pub fn load(
         title_root: &options.title_root,
         save_root: options.save_root.as_deref(),
         shared_font: options.shared_font.as_deref(),
-        hooks: profile.hooks,
-        whole_code: profile.whole_code,
+        hooks,
+        whole_code,
     };
     let title = Title::new(image, &config)?;
     // SAFETY: the program passes the functions of its recompiled blocks.
@@ -124,6 +155,39 @@ fn run_title(profile: &Profile, shards: &[RegisterShard]) -> Result<i32, Failure
     let _ = output.write_all(&format_stop(&stop));
     let _ = writeln!(output, "Native dispatches: {}", title.dispatch_count());
     let _ = writeln!(output, "Native fallbacks: {}", title.fallback_count());
+    let _ = output.flush();
+    if options.trace {
+        let _ = io::stderr().write_all(&format_trace(&stop));
+    }
+    let exited = closed || stop.category == Category::GuestExit;
+    Ok(if exited { 0 } else { EXIT_STOPPED })
+}
+
+/// Runs an uncompiled title using a parsed profile configuration.
+pub fn run_config(config: &GameConfig, options: &Options) -> i32 {
+    let code = catch_unwind(|| match run_loaded(config, options) {
+        Ok(code) => code,
+        Err(failure) => {
+            eprintln!("INPUT ERROR: {}", failure.message());
+            EXIT_INPUT_ERROR
+        }
+    });
+    let _ = io::stdout().flush();
+    code.unwrap_or(EXIT_PANIC)
+}
+
+fn run_loaded(config: &GameConfig, options: &Options) -> Result<i32, Failure> {
+    let mut title = load_config(config, options)?;
+    let mut output = io::stdout().lock();
+    let (stop, closed) = if options.window {
+        let ran = run_in_windows(&mut title, options)?;
+        let _ = output.write_all(title.summary().as_bytes());
+        ran
+    } else {
+        let stop = title.run(options.max_instructions, SCHEDULER_QUANTUM)?;
+        (stop, false)
+    };
+    let _ = output.write_all(&format_stop(&stop));
     let _ = output.flush();
     if options.trace {
         let _ = io::stderr().write_all(&format_trace(&stop));

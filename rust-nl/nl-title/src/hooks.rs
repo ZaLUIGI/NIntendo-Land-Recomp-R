@@ -51,3 +51,7 @@ pub fn find_native_hook(name: &[u8]) -> Option<NativeThunk> {
     let found = HOOKS.iter().find(|(known, _)| *known == name);
     found.map(|&(_, thunk)| thunk)
 }
+
+pub fn native_hook_names() -> impl Iterator<Item = &'static [u8]> {
+    HOOKS.iter().map(|&(name, _)| name)
+}

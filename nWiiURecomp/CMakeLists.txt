@@ -6,19 +6,16 @@ target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime)
 target_compile_options(nwiiu_recomp PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
-add_executable(nwiiu-run src/main.cpp)
-target_link_libraries(nwiiu-run PRIVATE nwiiu_recomp)
-target_compile_options(nwiiu-run PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-
 # The command line programs are written in Rust; they go where the build keeps
 # the rest of their component.
 set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
 set(cargo_environment "${CMAKE_COMMAND}" -E env
     "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}")
 set(tool_features)
+set(run_features)
 if(NWIIU_NL_CORE)
     set(tool_features --features nl-tools/core-hooks)
+    set(run_features --features nl-title/core-hooks)
 endif()
 
 function(nwiiu_add_cargo_program name package directory)
@@ -38,6 +35,16 @@ endfunction()
 
 nwiiu_add_cargo_program(nwiiu-analyze nl-analyzer nWiiUAnalyzer)
 nwiiu_add_cargo_program(nwiiu-recompile nl-tools nWiiURecomp ${tool_features})
+nwiiu_add_cargo_program(nwiiu-run nl-title nWiiURecomp --bin nwiiu-run ${run_features})
+if(WIN32)
+    find_package(SDL3 3.2 REQUIRED CONFIG)
+    add_custom_target(nwiiu-run-sdl ALL
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:SDL3::SDL3>"
+            "${PROJECT_BINARY_DIR}/nWiiURecomp/SDL3.dll"
+        VERBATIM)
+    add_dependencies(nwiiu-run nwiiu-run-sdl)
+endif()
 
 set(instructions_fixture
     "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/fixtures/instructions.rs")

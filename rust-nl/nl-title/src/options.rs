@@ -15,7 +15,7 @@ pub struct Options {
     pub title_root: PathBuf,
     pub save_root: Option<PathBuf>,
     pub shared_font: Option<PathBuf>,
-    /// Accepted and not read: the program's profile is part of it.
+    /// Loaded by `nwiiu-run`; ignored by recompiled programs whose profile is built in.
     pub config: Option<PathBuf>,
     pub max_instructions: u64,
     pub trace: bool,

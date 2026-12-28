@@ -4,7 +4,7 @@
 #   cmake -DCARGO=<cargo> -DFEATURES=<features> -DARGUMENTS=<file> -P build_title.cmake
 #
 # Cargo keeps every library in a folder of its own, and only it knows which.
-set(command "${CARGO}" build --release --package nl-title
+set(command "${CARGO}" build --release --package nl-title --lib
     --message-format=json-render-diagnostics)
 if(FEATURES)
     list(APPEND command --features "${FEATURES}")

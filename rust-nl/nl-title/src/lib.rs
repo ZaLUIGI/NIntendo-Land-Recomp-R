@@ -14,9 +14,9 @@ mod report;
 mod title;
 
 pub use fault::Failure;
-pub use hooks::{NativeThunk, find_native_hook};
+pub use hooks::{NativeThunk, find_native_hook, native_hook_names};
 pub use options::{Options, parse_options};
-pub use program::{Profile, load, recompiled_hook, run};
+pub use program::{Profile, load, load_config, recompiled_hook, run, run_config};
 pub use report::{Category, ExecutionStop, HleCall, format_stop, format_trace};
 pub use title::{RegisterShard, Title, TitleConfig};
 
