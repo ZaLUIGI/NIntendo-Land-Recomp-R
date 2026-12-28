@@ -122,6 +122,17 @@ impl Renderer {
         if config.windows {
             screens.apply_display(gpu, &settings.display);
         }
+        let mut input = Input::default();
+        let c = &settings.controls;
+        input.host.apply_settings(nl_input::InputSettings {
+            swap_a_b: c.swap_a_b,
+            pointer_speed: c.pointer_speed,
+            pointer_invert_y: c.pointer_invert_y,
+            turn_to_point: c.turn_to_point,
+            touchpad_pointer: c.touchpad_pointer,
+            shake: c.shake,
+            tilt_to_steer: c.tilt_to_steer,
+        });
         let mut renderer = Self {
             gpu,
             batch: Batch::new(gpu)?,
@@ -131,7 +142,7 @@ impl Renderer {
             pipelines,
             screens,
             audio: Audio::silent(),
-            input: Input::default(),
+            input,
             settings,
             frame: 1,
             has_d24,

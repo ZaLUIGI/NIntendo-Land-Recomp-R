@@ -143,7 +143,6 @@ fn reading(pose: Rotation) -> MotionReading {
     }
 }
 
-#[derive(Default)]
 pub struct Motion {
     dragging: bool,
     /// The mouse's turn to the left and tilt towards the player: asked for,
@@ -156,17 +155,68 @@ pub struct Motion {
     last_pose: Rotation,
     last_acceleration: Option<Vector>,
     turned: Vector,
+    turn_to_point: bool,
+    speed_scale: f32,
+    invert_y: bool,
+    shake: bool,
+    tilt_to_steer: bool,
+}
+
+impl Default for Motion {
+    fn default() -> Self {
+        Self {
+            dragging: false,
+            wanted: (0.0, 0.0),
+            reached: (0.0, 0.0),
+            pad: Rotation::default(),
+            levelled: false,
+            last_turn: None,
+            last_pose: Rotation::default(),
+            last_acceleration: None,
+            turned: [0.0; 3],
+            turn_to_point: true,
+            speed_scale: 1.0,
+            invert_y: false,
+            shake: true,
+            tilt_to_steer: true,
+        }
+    }
 }
 
 impl Motion {
+    pub fn configure(
+        &mut self,
+        turn_to_point: bool,
+        pointer_speed: u32,
+        invert_y: bool,
+        shake: bool,
+        tilt_to_steer: bool,
+    ) {
+        self.turn_to_point = turn_to_point;
+        self.speed_scale = (pointer_speed.clamp(10, 400) as f32) / 100.0;
+        self.invert_y = invert_y;
+        self.shake = shake;
+        self.tilt_to_steer = tilt_to_steer;
+        if !turn_to_point {
+            self.drag_end();
+        }
+        if !tilt_to_steer {
+            self.pad_removed();
+        }
+    }
+
     pub fn drag_start(&mut self) {
-        self.dragging = true;
+        if self.turn_to_point {
+            self.dragging = true;
+        }
     }
 
     pub fn drag(&mut self, right: f32, down: f32) {
-        if self.dragging {
-            self.wanted.0 -= right * DRAG_SPEED;
-            self.wanted.1 = (self.wanted.1 - down * DRAG_SPEED).clamp(-MAX_PITCH, MAX_PITCH);
+        if self.dragging && self.turn_to_point {
+            let speed = DRAG_SPEED * self.speed_scale;
+            let dy = if self.invert_y { -down } else { down };
+            self.wanted.0 -= right * speed;
+            self.wanted.1 = (self.wanted.1 - dy * speed).clamp(-MAX_PITCH, MAX_PITCH);
         }
     }
 
@@ -178,6 +228,9 @@ impl Motion {
 
     /// A gyroscope reading in radians a second, taken at `time` nanoseconds.
     pub fn pad_turning(&mut self, rate: Vector, time: u64) {
+        if !self.tilt_to_steer {
+            return;
+        }
         if let Some(last) = self.last_turn.replace(time) {
             let step = time.saturating_sub(last) as f32 / 1e9;
             if step < MAX_STEP {
@@ -189,6 +242,9 @@ impl Motion {
 
     /// An accelerometer reading in metres a second squared.
     pub fn pad_acceleration(&mut self, acceleration: Vector) {
+        if !self.tilt_to_steer {
+            return;
+        }
         let size = length(acceleration);
         if (size / GRAVITY - 1.0).abs() > STEADY {
             return;
@@ -228,9 +284,13 @@ impl Motion {
 
         let mut reading = reading(pose);
         let last = self.last_acceleration.replace(reading.acceleration);
-        reading.acceleration_change = last.map_or(0.0, |last| {
-            length([0, 1, 2].map(|i| reading.acceleration[i] - last[i]))
-        });
+        reading.acceleration_change = if self.shake {
+            last.map_or(0.0, |last| {
+                length([0, 1, 2].map(|i| reading.acceleration[i] - last[i]))
+            })
+        } else {
+            0.0
+        };
         reading.turning = step.map(|part| part * READS_PER_SECOND);
         reading.turned = self.turned;
         reading

@@ -98,6 +98,31 @@ impl Held {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSettings {
+    pub swap_a_b: bool,
+    pub pointer_speed: u32,
+    pub pointer_invert_y: bool,
+    pub turn_to_point: bool,
+    pub touchpad_pointer: bool,
+    pub shake: bool,
+    pub tilt_to_steer: bool,
+}
+
+impl Default for InputSettings {
+    fn default() -> Self {
+        Self {
+            swap_a_b: false,
+            pointer_speed: 100,
+            pointer_invert_y: false,
+            turn_to_point: true,
+            touchpad_pointer: true,
+            shake: true,
+            tilt_to_steer: true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct HostInput {
     keys: Held,
@@ -107,10 +132,25 @@ pub struct HostInput {
     /// top left corner.
     touch: Option<(f32, f32)>,
     unread_touch: Option<(f32, f32)>,
+    settings: InputSettings,
     pub motion: Motion,
 }
 
 impl HostInput {
+    pub fn apply_settings(&mut self, settings: InputSettings) {
+        self.settings = settings;
+        self.motion.configure(
+            settings.turn_to_point,
+            settings.pointer_speed,
+            settings.pointer_invert_y,
+            settings.shake,
+            settings.tilt_to_steer,
+        );
+        if !settings.touchpad_pointer {
+            self.touch = None;
+            self.unread_touch = None;
+        }
+    }
     pub fn key(&mut self, scancode: u32, down: bool) {
         self.keys.set(scancode, down);
     }
@@ -187,7 +227,23 @@ impl HostInput {
             right,
             [R_STICK_LEFT, R_STICK_RIGHT, R_STICK_UP, R_STICK_DOWN],
         );
-        let touch = self.touch.or(self.unread_touch.take());
+        if self.settings.swap_a_b {
+            let a = held & A != 0;
+            let b = held & B != 0;
+            held &= !(A | B);
+            if a {
+                held |= B;
+            }
+            if b {
+                held |= A;
+            }
+        }
+        let touch = if self.settings.touchpad_pointer {
+            self.touch.or(self.unread_touch.take())
+        } else {
+            self.unread_touch = None;
+            None
+        };
         self.unread_touch = None;
         GamepadSample::new(&Controls {
             held,
@@ -334,5 +390,26 @@ mod tests {
         input.release_all();
         let sample = input.sample();
         assert_eq!((sample.held(), sample.touch()), (0, None));
+    }
+
+    #[test]
+    fn control_settings_swap_buttons_and_gate_touch_and_motion() {
+        let mut input = HostInput::default();
+        input.apply_settings(InputSettings {
+            swap_a_b: true,
+            pointer_speed: 200,
+            pointer_invert_y: true,
+            turn_to_point: true,
+            touchpad_pointer: false,
+            shake: false,
+            tilt_to_steer: false,
+        });
+        input.key(SPACE, true);
+        input.touch_down(0.5, 0.5);
+        input.motion.drag_start();
+        input.motion.drag(10.0, 10.0);
+        let sample = input.sample();
+        assert_eq!(sample.held(), B);
+        assert_eq!(sample.touch(), None);
     }
 }
