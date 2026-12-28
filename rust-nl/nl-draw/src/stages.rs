@@ -28,34 +28,67 @@ pub struct Stage {
     pub block_base: [i32; BLOCKS],
 }
 
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            shader: NlShader {
+                code: NlSpirv {
+                    words: std::ptr::null(),
+                    count: 0,
+                },
+                id: [0; 16],
+                sampler_count: 0,
+                storage_count: 0,
+            },
+            units: Vec::new(),
+            blocks: Vec::new(),
+            block_base: [0; BLOCKS],
+        }
+    }
+}
+
 /// # Safety
 /// The pointers in `state` must be as its fields say.
+#[cfg(test)]
 pub unsafe fn read(
     memory: &dyn Memory,
     state: &NlStageState,
     shader: &StageShader,
 ) -> Result<Stage, String> {
+    let mut stage = Stage::default();
+    unsafe { read_into(memory, state, shader, &mut stage) }?;
+    Ok(stage)
+}
+
+/// Fills `out`, reusing its unit and block buffers.
+///
+/// # Safety
+/// The pointers in `state` must be as its fields say.
+pub unsafe fn read_into(
+    memory: &dyn Memory,
+    state: &NlStageState,
+    shader: &StageShader,
+    out: &mut Stage,
+) -> Result<(), String> {
     let (samplers, blocks) = (&shader.interface.samplers, &shader.interface.blocks);
-    let units = samplers.iter().map(|used| {
-        unsafe { read_unit(memory, state, used) }
-            .map_err(|why| format!("texture unit {}: {why}", used.unit))
-    });
-    let units = units.collect::<Result<_, _>>()?;
-    let (bytes, block_base) = read_blocks(memory, state, blocks)?;
-    Ok(Stage {
-        shader: NlShader {
-            code: NlSpirv {
-                words: shader.code.as_ptr(),
-                count: shader.code.len(),
-            },
-            id: shader.id,
-            sampler_count: samplers.len() as u32,
-            storage_count: u32::from(!blocks.is_empty()),
+    out.units.clear();
+    out.units.reserve(samplers.len());
+    for used in samplers {
+        let unit = unsafe { read_unit(memory, state, used) }
+            .map_err(|why| format!("texture unit {}: {why}", used.unit))?;
+        out.units.push(unit);
+    }
+    read_blocks_into(memory, state, blocks, &mut out.blocks, &mut out.block_base)?;
+    out.shader = NlShader {
+        code: NlSpirv {
+            words: shader.code.as_ptr(),
+            count: shader.code.len(),
         },
-        units,
-        blocks: bytes,
-        block_base,
-    })
+        id: shader.id,
+        sampler_count: samplers.len() as u32,
+        storage_count: u32::from(!blocks.is_empty()),
+    };
+    Ok(())
 }
 
 unsafe fn read_unit(
@@ -103,19 +136,22 @@ unsafe fn read_unit(
     })
 }
 
-fn read_blocks(
+fn read_blocks_into(
     memory: &dyn Memory,
     state: &NlStageState,
     used: &[u32],
-) -> Result<(Vec<u8>, [i32; BLOCKS]), String> {
+    bytes: &mut Vec<u8>,
+    base: &mut [i32; BLOCKS],
+) -> Result<(), String> {
     let total: usize = used
         .iter()
         .filter_map(|&id| state.blocks.get(id as usize).filter(|b| b.valid))
         .filter(|b| b.size <= LARGEST_BLOCK)
         .map(|b| (b.size as usize).next_multiple_of(VECTOR_BYTES))
         .sum();
-    let mut bytes = Vec::with_capacity(total);
-    let mut base = [0; BLOCKS];
+    bytes.clear();
+    bytes.reserve(total);
+    *base = [0; BLOCKS];
     for &id in used {
         let block = state
             .blocks
@@ -138,7 +174,7 @@ fn read_blocks(
         }
         bytes.resize(bytes.len().next_multiple_of(VECTOR_BYTES), 0);
     }
-    Ok((bytes, base))
+    Ok(())
 }
 
 #[cfg(test)]

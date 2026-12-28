@@ -37,47 +37,61 @@ pub struct Indices {
     pub vertex_count: u32,
 }
 
+#[cfg(test)]
 pub fn build(
     memory: &dyn Memory,
     draw: &NlDrawState,
     restart: Option<u32>,
 ) -> Result<Indices, String> {
+    let mut indices = Indices::default();
+    let mut scratch = Vec::new();
+    build_into(memory, draw, restart, &mut indices, &mut scratch)?;
+    Ok(indices)
+}
+
+/// Fills `out`, reusing its buffer and `values_scratch`.
+pub fn build_into(
+    memory: &dyn Memory,
+    draw: &NlDrawState,
+    restart: Option<u32>,
+    out: &mut Indices,
+    values_scratch: &mut Vec<u32>,
+) -> Result<(), String> {
     if draw.count > MAX_VERTICES {
         return Err("draw has too many vertices".into());
     }
     let mode = draw.primitive;
     let topology = topology(mode).ok_or_else(|| format!("unsupported primitive mode {mode}"))?;
-    let mut list = Vec::new();
+    let list = &mut out.list;
+    list.clear();
     if draw.indexed {
-        let values = read_indices(memory, draw)?;
+        read_indices_into(memory, draw, values_scratch)?;
         let narrow = matches!(draw.index_type, INDEX_U16 | INDEX_U16_LITTLE);
         let restart = restart.unwrap_or(NO_RESTART) & if narrow { 0xFFFF } else { u32::MAX };
         if matches!(mode, LINE_STRIP | LINE_LOOP | TRIANGLE_STRIP | TRIANGLE_FAN) {
-            list.reserve(values.len().saturating_mul(2));
-            for run in values.split(|&index| index == restart) {
-                append(mode, run, &mut list);
+            list.reserve(values_scratch.len().saturating_mul(2));
+            for run in values_scratch.split(|&index| index == restart) {
+                append(mode, run, list);
             }
         } else {
-            append(mode, &values, &mut list);
+            append(mode, values_scratch, list);
         }
     } else {
-        append_linear(mode, draw.count, &mut list);
+        append_linear(mode, draw.count, list);
     }
-    for index in &mut list {
+    for index in list.iter_mut() {
         *index = index.wrapping_add(draw.base_vertex);
     }
     let first = list.iter().copied().min().unwrap_or(0);
     let last = list.iter().copied().max().unwrap_or(0);
-    for index in &mut list {
+    for index in list.iter_mut() {
         *index -= first;
     }
-    Ok(Indices {
-        topology,
-        rects: mode == RECTS,
-        list,
-        first,
-        vertex_count: (last - first).saturating_add(1),
-    })
+    out.topology = topology;
+    out.rects = mode == RECTS;
+    out.first = first;
+    out.vertex_count = (last - first).saturating_add(1);
+    Ok(())
 }
 
 fn topology(mode: u32) -> Option<u8> {
@@ -89,7 +103,11 @@ fn topology(mode: u32) -> Option<u8> {
     }
 }
 
-fn read_indices(memory: &dyn Memory, draw: &NlDrawState) -> Result<Vec<u32>, String> {
+fn read_indices_into(
+    memory: &dyn Memory,
+    draw: &NlDrawState,
+    out: &mut Vec<u32>,
+) -> Result<(), String> {
     let size = match draw.index_type {
         INDEX_U16 | INDEX_U16_LITTLE => 2,
         INDEX_U32 | INDEX_U32_LITTLE => 4,
@@ -98,18 +116,26 @@ fn read_indices(memory: &dyn Memory, draw: &NlDrawState) -> Result<Vec<u32>, Str
     let length = draw.count as usize * size;
     let bytes = slice_or_read(memory, draw.indices, length, "index buffer")?;
     let (halves, words) = (bytes.as_chunks::<2>().0, bytes.as_chunks::<4>().0);
-    Ok(match draw.index_type {
-        INDEX_U16 => halves
-            .iter()
-            .map(|&b| u16::from_be_bytes(b).into())
-            .collect(),
-        INDEX_U16_LITTLE => halves
-            .iter()
-            .map(|&b| u16::from_le_bytes(b).into())
-            .collect(),
-        INDEX_U32 => words.iter().map(|&b| u32::from_be_bytes(b)).collect(),
-        _ => words.iter().map(|&b| u32::from_le_bytes(b)).collect(),
-    })
+    out.clear();
+    match draw.index_type {
+        INDEX_U16 => {
+            out.reserve(halves.len());
+            out.extend(halves.iter().map(|&b| u32::from(u16::from_be_bytes(b))));
+        }
+        INDEX_U16_LITTLE => {
+            out.reserve(halves.len());
+            out.extend(halves.iter().map(|&b| u32::from(u16::from_le_bytes(b))));
+        }
+        INDEX_U32 => {
+            out.reserve(words.len());
+            out.extend(words.iter().map(|&b| u32::from_be_bytes(b)));
+        }
+        _ => {
+            out.reserve(words.len());
+            out.extend(words.iter().map(|&b| u32::from_le_bytes(b)));
+        }
+    }
+    Ok(())
 }
 
 /// Appends a non-indexed `0..count` sequence without an intermediate index buffer.

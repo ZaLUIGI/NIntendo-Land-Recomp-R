@@ -5,7 +5,7 @@ use crate::primitives::MAX_VERTICES;
 use crate::state::{NlAttributeBuffer, NlDrawState};
 use nl_guest::Memory;
 use nl_shader::{
-    NlVertexInput, NlVertexSlot, convert, format_layout, is_integer, parse_fetch_shader,
+    NlVertexInput, NlVertexSlot, convert_into, format_layout, is_integer, parse_fetch_shader,
 };
 
 const FETCH_SIZE_OFFSET: u32 = 0x08;
@@ -13,6 +13,7 @@ const FETCH_DIVISORS_OFFSET: u32 = 0x18;
 const LARGEST_FETCH_SHADER: u32 = 64 * 1024;
 const ELEMENT_WORDS: usize = 4;
 
+#[derive(Default)]
 pub struct Stream {
     pub location: u32,
     pub per_instance: bool,
@@ -36,48 +37,86 @@ pub fn read_fetch_shader(memory: &dyn Memory, address: u32) -> Result<Vec<NlVert
 
 /// One stream for each input of the shader. An input that no attribute feeds
 /// reads as zero.
+#[cfg(test)]
 pub fn read(
     memory: &dyn Memory,
     state: &NlDrawState,
     slots: &[NlVertexSlot],
     inputs: &[NlVertexInput],
-    (first, count): (u32, u32),
+    range: (u32, u32),
 ) -> Result<Vec<Stream>, String> {
+    let mut streams = Vec::new();
+    let mut scratch = Vec::new();
+    let count = read_into(
+        memory,
+        state,
+        slots,
+        inputs,
+        range,
+        &mut streams,
+        &mut scratch,
+    )?;
+    streams.truncate(count);
+    Ok(streams)
+}
+
+/// Populates `pool[..len]` in place, retaining inner vector capacities across
+/// draws, and returns `len`.
+pub fn read_into(
+    memory: &dyn Memory,
+    state: &NlDrawState,
+    slots: &[NlVertexSlot],
+    inputs: &[NlVertexInput],
+    (first, count): (u32, u32),
+    pool: &mut Vec<Stream>,
+    instance_scratch: &mut Vec<u32>,
+) -> Result<usize, String> {
     if count > MAX_VERTICES || state.instances > MAX_VERTICES {
         return Err("draw is too large".into());
     }
-    let stream = |slot: &NlVertexSlot| {
+    if pool.len() < slots.len() {
+        pool.resize_with(slots.len(), Stream::default);
+    }
+    for (dst, slot) in pool.iter_mut().zip(slots) {
         let input = inputs.iter().find(|input| input.semantic == slot.semantic);
-        let words = match input {
-            None => vec![0; count as usize * ELEMENT_WORDS],
+        match input {
+            None => {
+                dst.words.clear();
+                dst.words.resize(count as usize * ELEMENT_WORDS, 0);
+            }
             Some(input) => {
                 let buffer = state.attribute_buffers.get(input.buffer as usize);
                 let buffer = buffer.ok_or("attribute buffer index is out of range")?;
                 if input.per_instance {
-                    instances(memory, input, buffer, state.instances)?
+                    instances_into(
+                        memory,
+                        input,
+                        buffer,
+                        state.instances,
+                        &mut dst.words,
+                        instance_scratch,
+                    )?;
                 } else {
-                    elements(memory, input, buffer, first, count)?
+                    elements_into(memory, input, buffer, first, count, &mut dst.words)?;
                 }
             }
-        };
-        Ok(Stream {
-            location: slot.slot,
-            per_instance: input.is_some_and(|input| input.per_instance),
-            integer: input.is_some_and(is_integer),
-            words,
-        })
-    };
-    slots.iter().map(stream).collect()
+        }
+        dst.location = slot.slot;
+        dst.per_instance = input.is_some_and(|input| input.per_instance);
+        dst.integer = input.is_some_and(is_integer);
+    }
+    Ok(slots.len())
 }
 
 /// Reads no more of the buffer than the elements cover.
-fn elements(
+fn elements_into(
     memory: &dyn Memory,
     input: &NlVertexInput,
     buffer: &NlAttributeBuffer,
     first: u32,
     count: u32,
-) -> Result<Vec<u32>, String> {
+    out: &mut Vec<u32>,
+) -> Result<(), String> {
     let stride = u64::from(buffer.stride);
     let start = u64::from(first) * stride;
     let element = u64::from(input.offset) + format_layout(input.data_format)?.bytes as u64;
@@ -85,27 +124,28 @@ fn elements(
     let length = wanted.min(u64::from(buffer.size).saturating_sub(start));
     let address = buffer.address.wrapping_add(start as u32);
     let bytes = slice_or_read(memory, address, length as usize, "vertex data")?;
-    convert(input, &bytes, buffer.stride, count)
+    convert_into(input, &bytes, buffer.stride, count, out)
 }
 
 /// The renderer steps once for each instance, so a slower rate is spread out.
-fn instances(
+fn instances_into(
     memory: &dyn Memory,
     input: &NlVertexInput,
     buffer: &NlAttributeBuffer,
     instances: u32,
-) -> Result<Vec<u32>, String> {
+    out: &mut Vec<u32>,
+    scratch: &mut Vec<u32>,
+) -> Result<(), String> {
     let count = instances.div_ceil(input.step_rate);
-    let elements = elements(memory, input, buffer, 0, count)?;
-    let elements = elements.as_chunks::<ELEMENT_WORDS>().0;
+    elements_into(memory, input, buffer, 0, count, scratch)?;
+    let elements = scratch.as_chunks::<ELEMENT_WORDS>().0;
     let repeated = elements
         .iter()
         .flat_map(|element| std::iter::repeat_n(element, input.step_rate as usize));
-    Ok(repeated
-        .take(instances as usize)
-        .flatten()
-        .copied()
-        .collect())
+    out.clear();
+    out.reserve(instances as usize * ELEMENT_WORDS);
+    out.extend(repeated.take(instances as usize).flatten().copied());
+    Ok(())
 }
 
 #[cfg(test)]

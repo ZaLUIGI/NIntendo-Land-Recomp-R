@@ -25,4 +25,4 @@ pub use stage::{
     NlPixelInput, NlSamplerEntry, NlSamplerKind, NlUniformBlockRef, NlVertexSlot, PixelStage,
     Translation, VertexStage, translate_latte, translate_latte_pixel, translate_latte_vertex,
 };
-pub use vertices::{convert, format_layout, is_integer};
+pub use vertices::{convert, convert_into, format_layout, is_integer};

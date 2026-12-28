@@ -62,6 +62,20 @@ pub fn convert(
     stride: u32,
     count: u32,
 ) -> Result<Vec<u32>, String> {
+    let mut words = Vec::new();
+    convert_into(input, stream, stride, count, &mut words)?;
+    Ok(words)
+}
+
+/// Converts the first `count` elements of `stream` into `words`, reusing its
+/// capacity. Elements past the end read as zero.
+pub fn convert_into(
+    input: &NlVertexInput,
+    stream: &[u8],
+    stride: u32,
+    count: u32,
+    words: &mut Vec<u32>,
+) -> Result<(), String> {
     let layout = format_layout(input.data_format)?;
     if input.num_format > NUMBER_SCALED && !layout.is_float {
         let format = input.num_format;
@@ -77,7 +91,8 @@ pub fn convert(
         return Err("vertex byte order does not fit the element".into());
     }
     let n = count as usize;
-    let mut words = vec![0u32; n * 4];
+    words.clear();
+    words.resize(n * 4, 0);
     let out = words.as_chunks_mut::<4>().0;
     let one = if input.num_format == NUMBER_INTEGER && !layout.is_float {
         1
@@ -120,7 +135,7 @@ pub fn convert(
             };
             off = off.wrapping_add(stride);
         }
-        return Ok(words);
+        return Ok(());
     }
 
     // Fast path for 16-bit floats (R16G16F / R16G16B16A16F).
@@ -147,7 +162,7 @@ pub fn convert(
             };
             off = off.wrapping_add(stride);
         }
-        return Ok(words);
+        return Ok(());
     }
 
     // Fast path for RGBA8 (0x1A).
@@ -171,7 +186,7 @@ pub fn convert(
             };
             off = off.wrapping_add(stride);
         }
-        return Ok(words);
+        return Ok(());
     }
 
     // Fast path for R10G10B10A2 (0x19).
@@ -202,7 +217,7 @@ pub fn convert(
             };
             off = off.wrapping_add(stride);
         }
-        return Ok(words);
+        return Ok(());
     }
 
     // Fast path for 16-bit integer/norm/scaled (R16, RG16, RGBA16).
@@ -230,7 +245,7 @@ pub fn convert(
             };
             off = off.wrapping_add(stride);
         }
-        return Ok(words);
+        return Ok(());
     }
 
     let mut off = base_offset;
@@ -248,7 +263,7 @@ pub fn convert(
         *dst = select(&layout, input, u128::from_le_bytes(element), one);
         off = off.wrapping_add(stride);
     }
-    Ok(words)
+    Ok(())
 }
 
 #[inline]

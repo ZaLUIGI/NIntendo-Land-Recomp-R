@@ -19,21 +19,26 @@ use std::rc::Rc;
 /// Tells the host about something that was left out of the picture.
 pub type Note<'a> = &'a mut dyn FnMut(&str);
 
-/// What a draw needs, read from the game's memory.
-struct Parts {
-    indices: Indices,
-    fixed: Fixed,
-    streams: Vec<Stream>,
-    vertex: Stage,
-    pixel: Option<Stage>,
+#[derive(Default)]
+struct TextureScratch {
+    image: Vec<u8>,
+    mips: Vec<u8>,
 }
 
 #[derive(Default)]
 pub struct Drawer {
     /// By address, with the frame they were read in; read again once a frame.
     fetch_shaders: FastMap<u32, (u64, Rc<[NlVertexInput]>)>,
-    image: Vec<u8>,
-    mips: Vec<u8>,
+    tex_scratch: TextureScratch,
+    indices: Indices,
+    index_scratch: Vec<u32>,
+    streams: Vec<Stream>,
+    instance_scratch: Vec<u32>,
+    stream_descs: Vec<NlVertexStream>,
+    vertex_stage: Stage,
+    pixel_stage: Stage,
+    vertex_bindings: Vec<NlBinding>,
+    pixel_bindings: Vec<NlBinding>,
 }
 
 impl Drawer {
@@ -50,85 +55,91 @@ impl Drawer {
         note: Note,
     ) -> Result<bool, String> {
         let frame = renderer.frame;
-        let Some(parts) = (unsafe { self.read(frame, memory, state, (vertex, pixel)) })? else {
+        let restart = unsafe { arguments(state.restart_index) }.map(|[index]| index);
+        primitives::build_into(
+            memory,
+            state,
+            restart,
+            &mut self.indices,
+            &mut self.index_scratch,
+        )?;
+        if self.indices.list.is_empty() || state.instances == 0 {
             return Ok(false);
-        };
-        let mut bind = |stage: &Stage| -> Vec<NlBinding> {
-            let units = stage.units.iter();
-            units
-                .map(|unit| NlBinding {
-                    texture: match &unit.view {
-                        Some(view) => self.texture(renderer, memory, view, note),
-                        None => 0,
-                    },
-                    kind: unit.kind.into(),
-                    sampler: unit.sampler,
-                })
-                .collect()
-        };
-        let vertex_bindings = bind(&parts.vertex);
-        let pixel_bindings = parts.pixel.as_ref().map(&mut bind).unwrap_or_default();
-        let streams: Vec<_> = parts.streams.iter().map(stream).collect();
-        let Fixed { alpha_test, .. } = parts.fixed;
+        }
+        let inputs = self.fetch_shader(frame, memory, state.fetch_shader)?;
+        let vertices = (self.indices.first, self.indices.vertex_count);
+        let mut fixed = unsafe { fixed::read(memory, state, self.indices.topology) }?;
+        let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
+        keep_written(&mut fixed.colors, outputs);
+        let slots = &vertex.interface.slots;
+        let stream_count = streams::read_into(
+            memory,
+            state,
+            slots,
+            &inputs,
+            vertices,
+            &mut self.streams,
+            &mut self.instance_scratch,
+        )?;
+        unsafe {
+            stages::read_into(memory, &state.vertex, vertex, &mut self.vertex_stage)?;
+            if let Some(shader) = pixel {
+                stages::read_into(memory, &state.pixel, shader, &mut self.pixel_stage)?;
+            }
+        }
+
+        fill_bindings(
+            &mut self.tex_scratch,
+            &self.vertex_stage,
+            &mut self.vertex_bindings,
+            renderer,
+            memory,
+            note,
+        );
+        if pixel.is_some() {
+            fill_bindings(
+                &mut self.tex_scratch,
+                &self.pixel_stage,
+                &mut self.pixel_bindings,
+                renderer,
+                memory,
+                note,
+            );
+        } else {
+            self.pixel_bindings.clear();
+        }
+        self.stream_descs.clear();
+        self.stream_descs
+            .extend(self.streams[..stream_count].iter().map(stream));
+        let Fixed { alpha_test, .. } = fixed;
         let draw = NlDraw {
             vertex: stage(
-                Some(&parts.vertex),
+                Some(&self.vertex_stage),
                 state.vertex.registers,
-                &vertex_bindings,
+                &self.vertex_bindings,
                 DEPTH_ADJUSTMENT,
             ),
             pixel: stage(
-                parts.pixel.as_ref(),
+                pixel.is_some().then_some(&self.pixel_stage),
                 state.pixel.registers,
-                &pixel_bindings,
+                &self.pixel_bindings,
                 alpha_test,
             ),
-            pipeline: parts.fixed.pipeline,
-            streams: streams.as_ptr(),
-            stream_count: streams.len() as u32,
-            indices: parts.indices.list.as_ptr(),
-            index_count: parts.indices.list.len() as u32,
-            rects: parts.indices.rects,
+            pipeline: fixed.pipeline,
+            streams: self.stream_descs.as_ptr(),
+            stream_count: self.stream_descs.len() as u32,
+            indices: self.indices.list.as_ptr(),
+            index_count: self.indices.list.len() as u32,
+            rects: self.indices.rects,
             instance_count: state.instances,
-            viewport: parts.fixed.viewport,
-            scissor: parts.fixed.scissor,
-            blend_constant: parts.fixed.blend_constant,
-            stencil_reference: parts.fixed.stencil_reference,
-            colors: parts.fixed.colors,
-            depth: parts.fixed.depth,
+            viewport: fixed.viewport,
+            scissor: fixed.scissor,
+            blend_constant: fixed.blend_constant,
+            stencil_reference: fixed.stencil_reference,
+            colors: fixed.colors,
+            depth: fixed.depth,
         };
         unsafe { renderer.draw(&draw) }.map(|()| true)
-    }
-
-    unsafe fn read(
-        &mut self,
-        frame: u64,
-        memory: &dyn Memory,
-        state: &NlDrawState,
-        (vertex, pixel): (&StageShader, Option<&StageShader>),
-    ) -> Result<Option<Parts>, String> {
-        let restart = unsafe { arguments(state.restart_index) }.map(|[index]| index);
-        let indices = primitives::build(memory, state, restart)?;
-        if indices.list.is_empty() || state.instances == 0 {
-            return Ok(None);
-        }
-        let inputs = self.fetch_shader(frame, memory, state.fetch_shader)?;
-        let vertices = (indices.first, indices.vertex_count);
-        unsafe {
-            let mut fixed = fixed::read(memory, state, indices.topology)?;
-            let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
-            keep_written(&mut fixed.colors, outputs);
-            let slots = &vertex.interface.slots;
-            Ok(Some(Parts {
-                streams: streams::read(memory, state, slots, &inputs, vertices)?,
-                vertex: stages::read(memory, &state.vertex, vertex)?,
-                pixel: pixel
-                    .map(|shader| stages::read(memory, &state.pixel, shader))
-                    .transpose()?,
-                indices,
-                fixed,
-            }))
-        }
     }
 
     fn fetch_shader(
@@ -155,47 +166,81 @@ impl Drawer {
         view: &View,
         note: Note,
     ) -> u64 {
-        if view.surface.image_address == 0 {
-            return 0;
-        }
-        let mut answer = renderer.find_texture(&view.key);
-        let mut direct: Option<(&[u8], &[u8])> = None;
-        if answer.state == NlTextureState::NeedBytes {
-            let surface = &view.surface;
-            let mip_size = if surface.mip_address == 0 {
-                0
-            } else {
-                surface.mip_size as usize
-            };
-            let img_len = surface.image_size as usize;
-            let img_slice = memory.slice(surface.image_address, img_len);
-            let mip_slice = if mip_size == 0 {
-                Some(&[][..])
-            } else {
-                memory.slice(surface.mip_start(), mip_size)
-            };
-            if let (Some(img), Some(mips)) = (img_slice, mip_slice) {
-                answer = renderer.check_texture(&view.key, img, mips);
-                direct = Some((img, mips));
-            } else {
-                if !self.read_picture(memory, view) {
-                    note("texture: data is not readable");
-                    return 0;
-                }
-                answer = renderer.check_texture(&view.key, &self.image, &self.mips);
-            }
-        }
-        if answer.state != NlTextureState::NeedData {
-            return answer.handle;
-        }
-        let (img, mips) = direct.unwrap_or((&self.image, &self.mips));
-        let (texture, decoded) = renderer.decode_texture(&view.key, &view.surface, img, mips);
-        if let Err(why) = decoded {
-            note(&format!("texture: {why}"));
-        }
-        texture
+        texture_with(&mut self.tex_scratch, renderer, memory, view, note)
     }
+}
 
+fn fill_bindings(
+    scratch: &mut TextureScratch,
+    stage: &Stage,
+    out: &mut Vec<NlBinding>,
+    renderer: &mut Renderer,
+    memory: &dyn Memory,
+    note: Note,
+) {
+    out.clear();
+    out.reserve(stage.units.len());
+    for unit in &stage.units {
+        out.push(NlBinding {
+            texture: match &unit.view {
+                Some(view) => texture_with(scratch, renderer, memory, view, note),
+                None => 0,
+            },
+            kind: unit.kind.into(),
+            sampler: unit.sampler,
+        });
+    }
+}
+
+fn texture_with(
+    scratch: &mut TextureScratch,
+    renderer: &mut Renderer,
+    memory: &dyn Memory,
+    view: &View,
+    note: Note,
+) -> u64 {
+    if view.surface.image_address == 0 {
+        return 0;
+    }
+    let mut answer = renderer.find_texture(&view.key);
+    let mut direct: Option<(&[u8], &[u8])> = None;
+    if answer.state == NlTextureState::NeedBytes {
+        let surface = &view.surface;
+        let mip_size = if surface.mip_address == 0 {
+            0
+        } else {
+            surface.mip_size as usize
+        };
+        let img_len = surface.image_size as usize;
+        let img_slice = memory.slice(surface.image_address, img_len);
+        let mip_slice = if mip_size == 0 {
+            Some(&[][..])
+        } else {
+            memory.slice(surface.mip_start(), mip_size)
+        };
+        if let (Some(img), Some(mips)) = (img_slice, mip_slice) {
+            answer = renderer.check_texture(&view.key, img, mips);
+            direct = Some((img, mips));
+        } else {
+            if !scratch.read_picture(memory, view) {
+                note("texture: data is not readable");
+                return 0;
+            }
+            answer = renderer.check_texture(&view.key, &scratch.image, &scratch.mips);
+        }
+    }
+    if answer.state != NlTextureState::NeedData {
+        return answer.handle;
+    }
+    let (img, mips) = direct.unwrap_or((&scratch.image, &scratch.mips));
+    let (texture, decoded) = renderer.decode_texture(&view.key, &view.surface, img, mips);
+    if let Err(why) = decoded {
+        note(&format!("texture: {why}"));
+    }
+    texture
+}
+
+impl TextureScratch {
     fn read_picture(&mut self, memory: &dyn Memory, view: &View) -> bool {
         let surface = &view.surface;
         let mip_size = if surface.mip_address == 0 {
