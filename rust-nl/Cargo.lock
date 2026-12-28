@@ -211,7 +211,6 @@ dependencies = [
  "nl-mii",
  "nl-online",
  "nl-ppc",
- "nl-recompiler",
  "nl-render",
  "nl-shader",
  "nl-sound",
@@ -299,10 +298,6 @@ dependencies = [
 [[package]]
 name = "nl-recompiler"
 version = "0.1.0"
-dependencies = [
- "cbindgen",
- "nl-guest",
-]
 
 [[package]]
 name = "nl-render"
@@ -348,6 +343,16 @@ version = "0.1.0"
 dependencies = [
  "cbindgen",
  "nl-guest",
+ "zlib-rs",
+]
+
+[[package]]
+name = "nl-tools"
+version = "0.1.0"
+dependencies = [
+ "nl-analyzer",
+ "nl-recompiler",
+ "nl-shader",
  "zlib-rs",
 ]
 

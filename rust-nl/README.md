@@ -151,10 +151,19 @@ writes that file again when the output changes, and the runtime's
 `nl-analyzer` is the program analyzer. It reads a game profile and an RPX,
 finds the functions and their basic blocks, writes the manifest and lays the
 program out in guest memory with `nl-machine`, with its imports, branch
-overrides and the processor's start values. Its binary `nl-analyze` takes the
-arguments of `nwiiu-analyze`; without `--config` or `--any-title` it accepts
-only the build in `configs/analyze-default.toml`. The recompiler tools and the runtime
-still call the C++ analyzer in `nWiiUAnalyzer`.
+overrides and the processor's start values. Its binary is `nwiiu-analyze`;
+without `--config` or `--any-title` it accepts only the build in
+`configs/analyze-default.toml`. The runtime and the interpreter runner still
+call the C++ analyzer in `nWiiUAnalyzer`.
+
+`nl-tools` is `nwiiu-recompile`. It looks through a game's content folder for
+shaders, inside Yaz0 and SARC files and the GFD, SHARC-FB, model and particle
+containers, translates them with `nl-shader` into a pack, and writes the project
+of a recompiled game: the code through `nl-recompiler`, the runner, the module
+and the CMake file. Without `--config` it uses the profile in
+`configs/analyze-default.toml`. The `core-hooks` feature, which CMake turns on
+with `NWIIU_NL_CORE`, lets a profile bind the core's hooks. CMake builds both
+programs with cargo and copies them into the build folder.
 
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the

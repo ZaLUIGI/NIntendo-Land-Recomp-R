@@ -2,7 +2,6 @@
 
 #include "nwiiu/analyzer/game_config.h"
 #include "nwiiu/analyzer/rpx.h"
-#include "nwiiu/recomp/recompile_cli.h"
 #include "runtime/machine.h"
 #include "runtime/native_hooks.h"
 

@@ -1,5 +1,0 @@
-language = "C"
-cpp_compat = true
-pragma_once = true
-header = "/* Written by cbindgen from nl-recompiler/src; change the Rust and rebuild. */"
-includes = ["nl_guest.h"]

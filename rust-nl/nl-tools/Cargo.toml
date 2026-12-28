@@ -1,0 +1,22 @@
+[package]
+name = "nl-tools"
+description = "Finds and translates a game's shaders and writes the recompiled project"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nwiiu-recompile"
+path = "src/main.rs"
+
+[features]
+# Set when the runtime has the Rust core, which brings its own hooks.
+core-hooks = []
+
+[dependencies]
+nl-analyzer = { path = "../nl-analyzer" }
+nl-recompiler = { path = "../nl-recompiler" }
+nl-shader = { path = "../nl-shader" }
+
+[dev-dependencies]
+zlib-rs = "0.6"

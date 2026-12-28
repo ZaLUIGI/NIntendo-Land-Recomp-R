@@ -229,7 +229,8 @@ fn string_fits(t: u32, a: u32, bytes: u32) -> bool {
 fn displaced(i: Instruction) -> Result<Option<String>, Refusal> {
     const NAMES: [&str; 24] = [
         "lwz", "lwzu", "lbz", "lbzu", "stw", "stwu", "stb", "stbu", "lhz", "lhzu", "lha", "lhau",
-        "sth", "sthu", "lmw", "stmw", "lfs", "lfsu", "lfd", "lfdu", "stfs", "stfsu", "stfd", "stfdu",
+        "sth", "sthu", "lmw", "stmw", "lfs", "lfsu", "lfd", "lfdu", "stfs", "stfsu", "stfd",
+        "stfdu",
     ];
     const FIRST_FLOAT: u32 = 48;
 

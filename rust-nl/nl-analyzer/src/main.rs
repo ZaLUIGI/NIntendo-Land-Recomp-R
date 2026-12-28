@@ -1,20 +1,18 @@
-//! `nl-analyze [--config <profile.toml>] [--any-title] <game.rpx> <manifest.json>`
+//! `nwiiu-analyze [--config <profile.toml>] [--any-title] <game.rpx> <manifest.json>`
 //!
 //! Exit code 0 for a complete analysis, 3 if something is unresolved and 2 for
 //! bad arguments or input.
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::process::ExitCode;
 
 use nl_analyzer::{
-    Result, Target, analyze, load_game_config, load_rpx, parse_game_config, write_manifest_file,
+    DEFAULT_PROFILE, Result, Target, analyze, load_game_config, load_rpx, parse_game_config,
+    write_manifest_file, write_text as print,
 };
 
 const USAGE: &str =
     "usage: nwiiu-analyze [--config <profile.toml>] [--any-title] <game.rpx> <manifest.json>";
-/// Without `--config` or `--any-title` only this build is accepted.
-const DEFAULT_PROFILE: &[u8] = include_bytes!("../../../configs/analyze-default.toml");
 const EXIT_FAILED: u8 = 2;
 const EXIT_UNRESOLVED: u8 = 3;
 
@@ -55,14 +53,6 @@ fn parse_arguments(mut arguments: impl Iterator<Item = OsString>) -> Option<Argu
         input,
         output,
     })
-}
-
-/// Writes as a text stream does, with the host's line ends. A closed pipe does
-/// not change the result.
-fn print(mut out: impl Write, text: &[u8]) {
-    let lines: Vec<&[u8]> = text.split(|&byte| byte == b'\n').collect();
-    let newline: &[u8] = if cfg!(windows) { b"\r\n" } else { b"\n" };
-    let _ = out.write_all(&lines.join(newline));
 }
 
 fn chosen_target(arguments: &Arguments) -> Result<Target> {

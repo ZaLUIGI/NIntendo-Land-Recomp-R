@@ -10,6 +10,7 @@ mod execution_image;
 mod hash;
 mod manifest;
 mod rpx;
+mod text;
 
 pub use analysis::{
     Analysis, BasicBlock, DiscoveryReason, DynamicTransfer, Function, TransferKind, Unresolved,
@@ -28,3 +29,4 @@ pub use rpx::{
     SHT_RPL_FILE_INFO, SHT_RPL_IMPORTS, SHT_STRTAB, SHT_SYMTAB, Section, Symbol, load_rpx,
     parse_rpx,
 };
+pub use text::{DEFAULT_PROFILE, write_text};

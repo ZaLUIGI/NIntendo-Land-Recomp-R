@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nwiiu/analyzer/game_config.h"
 #include "runtime/executor.h"
 
 #include <cstdint>
@@ -10,6 +11,10 @@
 #include <string_view>
 
 namespace nwiiu::recomp {
+// The profile without `--config`: WWHD's target and hooks, as in
+// configs/analyze-default.toml.
+const analyzer::GameConfig& builtin_profile();
+
 struct RunnerOptions {
     std::filesystem::path input;
     std::filesystem::path title_root;

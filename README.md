@@ -30,8 +30,8 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
 ```text
 .
 ├── configs/         Per-game TOML profiles
-├── nWiiUAnalyzer/   RPX/RPL parser and control-flow analyzer
-├── nWiiURecomp/     Recompiler CLI, shader extraction and pack tools
+├── nWiiUAnalyzer/   C++ RPX/RPL parser and control-flow analyzer
+├── nWiiURecomp/     Interpreter runner of the recompiler
 ├── nWiiURuntime/    Thin C++ trampolines, memory map, and execution harness
 ├── rust-nl/         Rust workspace (default offline build)
 │   ├── nl-coreinit  Heaps, mutexes, events, queues, threads, time, Yaz0
@@ -49,7 +49,8 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
 │   ├── nl-shader    Latte shader translator, pack format and program IDs
 │   ├── nl-sound     AX voice mixing and frame protection
 │   ├── nl-surface   Surface layout, tiling, format decoding and copies
-│   └── nl-system    Small Cafe OS libraries (VPAD, KPAD, alarms, proc, zlib)
+│   ├── nl-system    Small Cafe OS libraries (VPAD, KPAD, alarms, proc, zlib)
+│   └── nl-tools     Shader extraction and packs, project generator
 ├── tools/           Build and packaging helpers
 └── nWiiUStudio/     Optional Raylib/ImGui inspection tool (off by default)
 ```
@@ -92,7 +93,7 @@ To test the optional online integration (requires `../nl-online`):
 cargo test --manifest-path rust-nl/Cargo.toml -p nl-ffi --features online
 ```
 
-### Runtime, recompiler CLI, and C++ tests
+### Runtime, command line programs and tests
 
 ```sh
 cmake -S . -B build-nl -G Ninja -DCMAKE_BUILD_TYPE=Release -DNWIIU_NL_CORE=ON
@@ -103,6 +104,10 @@ ctest --test-dir build-nl --output-on-failure
 Pass the vcpkg toolchain file and `PKG_CONFIG_PATH` pointing to your `shaderc`
 pkg-config file when configuring on Windows. `nWiiUStudio` is off by default
 (`-DNWIIU_BUILD_STUDIO=ON`).
+
+`nwiiu-analyze` and `nwiiu-recompile` are written in Rust (`rust-nl/nl-analyzer`
+and `rust-nl/nl-tools`). The CMake build makes them with cargo, and `ctest` runs
+their tests.
 
 ## Usage
 

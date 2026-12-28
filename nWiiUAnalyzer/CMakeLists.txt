@@ -9,9 +9,6 @@ set_target_properties(nwiiu_analyzer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_analyzer PUBLIC include)
 target_link_libraries(nwiiu_analyzer PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
 
-add_executable(nwiiu-analyze src/main.cpp)
-target_link_libraries(nwiiu-analyze PRIVATE nwiiu_analyzer)
-
 target_compile_options(nwiiu_analyzer PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>
 )

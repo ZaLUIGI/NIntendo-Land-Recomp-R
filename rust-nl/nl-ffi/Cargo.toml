@@ -26,7 +26,6 @@ nl-machine = { path = "../nl-machine" }
 nl-mii = { path = "../nl-mii" }
 nl-online = { path = "../../../nl-online/nl-online", optional = true }
 nl-ppc = { path = "../nl-ppc" }
-nl-recompiler = { path = "../nl-recompiler" }
 nl-render = { path = "../nl-render" }
 nl-shader = { path = "../nl-shader" }
 nl-sound = { path = "../nl-sound" }

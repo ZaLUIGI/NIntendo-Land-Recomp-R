@@ -215,4 +215,17 @@ std::string format_trace(const nwii::runtime::ExecutionStop& stop) {
     }
     return output.str();
 }
+
+const analyzer::GameConfig& builtin_profile() {
+    static const analyzer::GameConfig profile = [] {
+        analyzer::GameConfig config;
+        config.project_name = "Wind Waker HD";
+        config.target_prefix_override = "wwhd";
+        config.target = analyzer::kWwhdEuV0;
+        // nwii::runtime::default_hle_hooks() is the runtime's copy of the hooks.
+        config.hle_hooks = {{0x0275F480u, "Yaz0Decode"}};
+        return config;
+    }();
+    return profile;
+}
 } // namespace nwiiu::recomp

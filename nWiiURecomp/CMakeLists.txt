@@ -1,23 +1,8 @@
 add_library(nwiiu_recomp STATIC
-    src/project_generator.cpp
-    src/recompile_cli.cpp
-    src/runner_cli.cpp
-    src/shader_corpus.cpp
-    src/shader_gfd.cpp
-    src/shader_identity.cpp
-    src/shader_pack_build.cpp
-    src/shader_sarc.cpp
-    src/shader_sharcfb.cpp
-    src/shader_translate.cpp
-    src/shader_walk.cpp
-    src/shader_yaz0.cpp)
+    src/runner_cli.cpp)
 set_target_properties(nwiiu_recomp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(nwiiu_recomp PUBLIC include)
-find_package(Threads REQUIRED)
-target_include_directories(nwiiu_recomp PRIVATE
-    "${PROJECT_SOURCE_DIR}/rust-nl/nl-guest/include"
-    "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/include")
-target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime Threads::Threads)
+target_link_libraries(nwiiu_recomp PUBLIC nwiiu_runtime)
 target_compile_options(nwiiu_recomp PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
@@ -26,10 +11,33 @@ target_link_libraries(nwiiu-run PRIVATE nwiiu_recomp)
 target_compile_options(nwiiu-run PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 
-add_executable(nwiiu-recompile src/recompile_main.cpp)
-target_link_libraries(nwiiu-recompile PRIVATE nwiiu_recomp)
-target_compile_options(nwiiu-recompile PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
+# The command line programs are written in Rust; they go where the build keeps
+# the rest of their component.
+set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
+set(cargo_environment "${CMAKE_COMMAND}" -E env
+    "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}")
+set(tool_features)
+if(NWIIU_NL_CORE)
+    set(tool_features --features nl-tools/core-hooks)
+endif()
+
+function(nwiiu_add_cargo_program name package directory)
+    set(file "${name}${CMAKE_EXECUTABLE_SUFFIX}")
+    set(program "${PROJECT_BINARY_DIR}/${directory}/${file}")
+    add_custom_target(${name} ALL
+        COMMAND ${cargo_environment}
+            "${CARGO}" build --release --package ${package} ${ARGN}
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "${nl_workspace}/target/release/${file}" "${program}"
+        WORKING_DIRECTORY "${nl_workspace}"
+        BYPRODUCTS "${program}"
+        COMMENT "Building ${name}"
+        VERBATIM)
+    add_dependencies(${name} nl_core_build)
+endfunction()
+
+nwiiu_add_cargo_program(nwiiu-analyze nl-analyzer nWiiUAnalyzer)
+nwiiu_add_cargo_program(nwiiu-recompile nl-tools nWiiURecomp ${tool_features})
 
 set(instructions_fixture
     "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/fixtures/instructions.rs")
@@ -52,41 +60,28 @@ target_compile_options(runner_cli_test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
 add_test(NAME runner_cli_test COMMAND runner_cli_test)
 
-add_executable(project_generator_test tests/project_generator_test.cpp)
-target_link_libraries(project_generator_test PRIVATE nwiiu_recomp)
-target_include_directories(project_generator_test PRIVATE ../nWiiUAnalyzer/tests)
-target_compile_options(project_generator_test PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-add_test(NAME project_generator_test COMMAND project_generator_test)
+add_test(NAME rust_tools_test
+    COMMAND ${cargo_environment}
+        "${CARGO}" test --release --package nl-analyzer --package nl-tools
+        ${tool_features}
+    WORKING_DIRECTORY "${nl_workspace}")
 
-add_executable(recompile_cli_test tests/recompile_cli_test.cpp)
-target_link_libraries(recompile_cli_test PRIVATE nwiiu_recomp)
-target_include_directories(recompile_cli_test PRIVATE ../nWiiUAnalyzer/tests)
-target_compile_definitions(recompile_cli_test PRIVATE
-    NWIIU_CMAKE_COMMAND="${CMAKE_COMMAND}"
-    NWIIU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-target_compile_options(recompile_cli_test PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-add_test(NAME recompile_cli_test COMMAND recompile_cli_test)
+# Configures this tree with a project that nwiiu-recompile wrote.
+add_test(NAME recompile_cli_test
+    COMMAND ${cargo_environment}
+        "NWIIU_CMAKE_COMMAND=${CMAKE_COMMAND}"
+        "NWIIU_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
+        "${CARGO}" test --release --package nl-tools ${tool_features}
+        --test cli -- --ignored
+    WORKING_DIRECTORY "${nl_workspace}")
 
-# Shader AOT tests. Helper defined once; every later shader test is one line.
-# Mirrors add_nwiiu_test in nWiiUAnalyzer/CMakeLists.txt:20-26.
-function(add_shader_test name source)
-    add_executable(${name} ${source})
-    target_link_libraries(${name} PRIVATE nwiiu_recomp)
-    target_include_directories(${name} PRIVATE ../nWiiUAnalyzer/tests)
-    target_compile_options(${name} PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-    add_test(NAME ${name} COMMAND ${name})
-endfunction()
+# Passes without doing anything unless NWIIU_WWHD_CONTENT names the content of
+# Wind Waker HD (EU v0), whose Common/Shaders holds 292 VS and 292 PS.
+add_test(NAME shader_corpus_gate_test
+    COMMAND ${cargo_environment} "NWIIU_EXPECTED_SHADERS=292,292"
+        "${CARGO}" test --release --package nl-tools ${tool_features}
+        --test corpus_gate -- --nocapture
+    WORKING_DIRECTORY "${nl_workspace}")
 
-add_shader_test(shader_yaz0_test tests/shader_yaz0_test.cpp)
-add_shader_test(shader_sarc_test tests/shader_sarc_test.cpp)
-add_shader_test(shader_gfd_test tests/shader_gfd_test.cpp)
-add_shader_test(shader_sharcfb_test tests/shader_sharcfb_test.cpp)
-add_shader_test(shader_walk_test tests/shader_walk_test.cpp)
-add_shader_test(shader_identity_test tests/shader_identity_test.cpp)
-add_shader_test(shader_corpus_test tests/shader_corpus_test.cpp)
-add_shader_test(shader_corpus_gate_test tests/shader_corpus_gate_test.cpp)
-add_shader_test(shader_translate_test tests/shader_translate_test.cpp)
-add_shader_test(shader_pack_build_test tests/shader_pack_build_test.cpp)
+set_tests_properties(rust_tools_test recompile_cli_test shader_corpus_gate_test
+    PROPERTIES RUN_SERIAL TRUE TIMEOUT 1800)

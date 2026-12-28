@@ -1,5 +1,6 @@
 // Runs each instruction as recompiled code and in the interpreter, from the
 // same random state, and compares what is left.
+#include "nwiiu/static_module.h"
 #include "runtime/cpu_context.h"
 #include "runtime/execution_image.h"
 #include "runtime/executor.h"
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -18,6 +20,12 @@
 #include <string>
 #include <tuple>
 #include <vector>
+
+// The host reads a module through this layout.
+static_assert(sizeof(nwiiu_static_module::title_version) == sizeof(uint32_t));
+static_assert(offsetof(nwiiu_static_module, title_version) == 16);
+static_assert(offsetof(nwiiu_static_module, reserved) == 20);
+static_assert(offsetof(nwiiu_static_module, run) == 24);
 
 extern "C" void dispatch_recompiled_blocks_0000(nwii::runtime::CPUContext&,
                                                 nwii::runtime::GuestMemory&);

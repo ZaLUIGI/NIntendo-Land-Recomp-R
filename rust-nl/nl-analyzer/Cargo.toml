@@ -6,7 +6,7 @@ version.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "nl-analyze"
+name = "nwiiu-analyze"
 path = "src/main.rs"
 
 [dependencies]
