@@ -1,6 +1,6 @@
 //! Turns the windows' events into the GamePad the game reads.
 
-use crate::screen::letterbox;
+use crate::screen::{letterbox, pip_rect};
 use crate::sdl::{self, Handle};
 use nl_input::HostInput;
 use std::ptr::null_mut;
@@ -31,16 +31,17 @@ impl Default for Input {
     }
 }
 
-/// The GamePad's window and the size of the picture shown in it.
+/// The window showing the GamePad picture and the picture's size.
 #[derive(Clone, Copy)]
 pub struct TouchScreen {
     pub window: Handle,
     pub picture: (u32, u32),
+    pub corner: bool,
 }
 
 impl TouchScreen {
     /// A point of the window as fractions of the picture, when the event came
-    /// from this window.
+    /// from this window (and lies inside the inset when in corner mode).
     fn point(&self, window: u32, x: f32, y: f32) -> Option<(f32, f32)> {
         let (mut width, mut height) = (0, 0);
         unsafe {
@@ -52,11 +53,19 @@ impl TouchScreen {
             }
         }
         let size = (width.max(1) as u32, height.max(1) as u32);
-        let (left, top, w, h) = letterbox(self.picture, size);
-        Some((
+        let (left, top, w, h) = if self.corner {
+            pip_rect(self.picture, size)
+        } else {
+            letterbox(self.picture, size)
+        };
+        let (u, v) = (
             (x - left as f32) / w.max(1) as f32,
             (y - top as f32) / h.max(1) as f32,
-        ))
+        );
+        if self.corner && !(0.0..=1.0).contains(&u) || self.corner && !(0.0..=1.0).contains(&v) {
+            return None;
+        }
+        Some((u, v))
     }
 }
 

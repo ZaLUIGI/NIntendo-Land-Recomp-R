@@ -122,6 +122,14 @@ impl GamepadLayout {
             _ => None,
         }
     }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Window => Self::Corner,
+            Self::Corner => Self::Swap,
+            Self::Swap => Self::Window,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -687,5 +695,12 @@ pointer_speed = 1
         assert_eq!(parsed.audio.master_volume, 100);
         assert_eq!(parsed.audio.music_volume, 100);
         assert_eq!(parsed.controls.pointer_speed, 10);
+    }
+
+    #[test]
+    fn gamepad_layout_cycles_through_all_modes() {
+        assert_eq!(GamepadLayout::Window.next(), GamepadLayout::Corner);
+        assert_eq!(GamepadLayout::Corner.next(), GamepadLayout::Swap);
+        assert_eq!(GamepadLayout::Swap.next(), GamepadLayout::Window);
     }
 }

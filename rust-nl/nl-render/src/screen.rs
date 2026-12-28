@@ -7,7 +7,9 @@ use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
 use crate::targets::ViewKey;
-use nl_settings::{BackgroundMode, DisplaySettings, FpsCounter, VsyncMode, WindowMode};
+use nl_settings::{
+    BackgroundMode, DisplaySettings, FpsCounter, GamepadLayout, VsyncMode, WindowMode,
+};
 use std::ffi::CString;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -129,6 +131,24 @@ impl Screens {
         unsafe {
             sdl::SDL_SetGPUSwapchainParameters(gpu.device, tv, sdl::SWAPCHAIN_SDR, desired_mode);
         }
+        self.apply_layout(display.gamepad_layout);
+    }
+
+    pub fn apply_layout(&self, layout: GamepadLayout) {
+        if self.hidden {
+            return;
+        }
+        let pad = self.screens[1].window;
+        if pad.is_null() {
+            return;
+        }
+        unsafe {
+            if layout == GamepadLayout::Corner {
+                sdl::SDL_HideWindow(pad);
+            } else {
+                sdl::SDL_ShowWindow(pad);
+            }
+        }
     }
 
     pub fn release(&mut self, gpu: Gpu) {
@@ -160,29 +180,66 @@ pub(crate) fn letterbox(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u
     )
 }
 
+/// Bottom-right inset rectangle for the GamePad screen inside the TV window.
+pub(crate) fn pip_rect(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u32, u32) {
+    let (pw, ph) = (u64::from(picture.0.max(1)), u64::from(picture.1.max(1)));
+    let (ww, wh) = (u64::from(window.0.max(1)), u64::from(window.1.max(1)));
+    let mut w = (ww * 28 / 100).max(1);
+    let mut h = (w * ph / pw).max(1);
+    let max_h = (wh * 40 / 100).max(1);
+    if h > max_h {
+        h = max_h;
+        w = (h * pw / ph).max(1);
+    }
+    w = w.min(ww);
+    h = h.min(wh);
+    let margin = 16u64;
+    let mx = margin.min(ww - w);
+    let my = margin.min(wh - h);
+    (
+        (ww - w - mx) as u32,
+        (wh - h - my) as u32,
+        w as u32,
+        h as u32,
+    )
+}
+
 impl Renderer {
     /// False once a window has been asked to close.
     pub fn pump_events(&mut self) -> bool {
-        let screen = self.screens.screens[1];
+        let pad_screen = self.screens.screens[1];
         let tv_id = if self.screens.screens[0].window.is_null() {
             0
         } else {
             unsafe { sdl::SDL_GetWindowID(self.screens.screens[0].window) }
         };
-        let pad_id = if screen.window.is_null() {
+        let pad_id = if pad_screen.window.is_null() {
             0
         } else {
-            unsafe { sdl::SDL_GetWindowID(screen.window) }
+            unsafe { sdl::SDL_GetWindowID(pad_screen.window) }
         };
         let picture = self
             .store
-            .get(screen.picture)
+            .get(pad_screen.picture)
             .map_or((GAMEPAD_SIZE.0 as u32, GAMEPAD_SIZE.1 as u32), |p| {
                 (p.width, p.height)
             });
-        let touch = TouchScreen {
-            window: screen.window,
-            picture,
+        let touch_for = |layout: GamepadLayout| match layout {
+            GamepadLayout::Window => TouchScreen {
+                window: self.screens.screens[1].window,
+                picture,
+                corner: false,
+            },
+            GamepadLayout::Swap => TouchScreen {
+                window: self.screens.screens[0].window,
+                picture,
+                corner: false,
+            },
+            GamepadLayout::Corner => TouchScreen {
+                window: self.screens.screens[0].window,
+                picture,
+                corner: true,
+            },
         };
         let mut event: Event = unsafe { std::mem::zeroed() };
         let mut open = true;
@@ -205,16 +262,27 @@ impl Renderer {
                 }
                 if head.kind == sdl::EVENT_KEY_DOWN {
                     let key: sdl::KeyboardEvent = event.read();
-                    if key.down && !key.repeat && key.scancode == sdl::SCANCODE_F3 {
-                        let next = self.settings.display.fps_counter.next();
-                        self.settings.display.fps_counter = next;
-                        self.screens.fps_started = Instant::now();
-                        self.screens.fps_frames = 0;
-                        if next == FpsCounter::Off {
-                            self.screens.set_title(&self.screens.base_title);
+                    if key.down && !key.repeat {
+                        match key.scancode {
+                            sdl::SCANCODE_F3 => {
+                                let next = self.settings.display.fps_counter.next();
+                                self.settings.display.fps_counter = next;
+                                self.screens.fps_started = Instant::now();
+                                self.screens.fps_frames = 0;
+                                if next == FpsCounter::Off {
+                                    self.screens.set_title(&self.screens.base_title);
+                                }
+                            }
+                            sdl::SCANCODE_F4 => {
+                                let next = self.settings.display.gamepad_layout.next();
+                                self.settings.display.gamepad_layout = next;
+                                self.screens.apply_layout(next);
+                            }
+                            _ => {}
                         }
                     }
                 }
+                let touch = touch_for(self.settings.display.gamepad_layout);
                 open &= self.input.handle(&event, touch);
             }
             let bg = !self.screens.hidden && self.screens.focused_windows == 0;
@@ -276,8 +344,18 @@ impl Renderer {
     pub fn swap(&mut self) {
         self.batch.end_pass();
         // The TV's swapchain sets the pace; the GamePad never holds it back.
-        for (index, wait) in [(0, true), (1, false)] {
-            self.present(index, wait);
+        match self.settings.display.gamepad_layout {
+            GamepadLayout::Window => {
+                self.present(0, 0, true, None);
+                self.present(1, 1, false, None);
+            }
+            GamepadLayout::Swap => {
+                self.present(0, 1, true, None);
+                self.present(1, 0, false, None);
+            }
+            GamepadLayout::Corner => {
+                self.present(0, 0, true, Some(1));
+            }
         }
         self.batch.submit(false);
         self.frame += 1;
@@ -317,12 +395,18 @@ impl Renderer {
         }
     }
 
-    fn present(&mut self, index: usize, wait: bool) {
-        let screen = self.screens.screens[index];
-        let Some(picture) = self.store.get(screen.picture) else {
+    fn present(
+        &mut self,
+        window_index: usize,
+        picture_index: usize,
+        wait: bool,
+        inset: Option<usize>,
+    ) {
+        let window = self.screens.screens[window_index].window;
+        let Some(picture) = self.store.get(self.screens.screens[picture_index].picture) else {
             return;
         };
-        if screen.window.is_null() || self.screens.hidden {
+        if window.is_null() || self.screens.hidden {
             return;
         }
         let commands = self.batch.commands();
@@ -333,15 +417,7 @@ impl Renderer {
         } else {
             sdl::SDL_AcquireGPUSwapchainTexture
         };
-        let acquired = unsafe {
-            acquire(
-                commands,
-                screen.window,
-                &mut texture,
-                &mut width,
-                &mut height,
-            )
-        };
+        let acquired = unsafe { acquire(commands, window, &mut texture, &mut width, &mut height) };
         // A minimised window has no texture to draw to.
         if !acquired || texture.is_null() {
             return;
@@ -376,6 +452,40 @@ impl Renderer {
             padding3: 0,
         };
         unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
+        if let Some(pip_index) = inset
+            && let Some(pip) = self.store.get(self.screens.screens[pip_index].picture)
+        {
+            let (px, py, pw, ph) = pip_rect((pip.width, pip.height), (width, height));
+            let overlay = sdl::BlitInfo {
+                source: sdl::BlitRegion {
+                    texture: pip.raw,
+                    mip_level: 0,
+                    layer_or_depth_plane: 0,
+                    x: 0,
+                    y: 0,
+                    w: pip.width,
+                    h: pip.height,
+                },
+                destination: sdl::BlitRegion {
+                    texture,
+                    mip_level: 0,
+                    layer_or_depth_plane: 0,
+                    x: px,
+                    y: py,
+                    w: pw,
+                    h: ph,
+                },
+                load_op: sdl::LOAD,
+                clear_color: sdl::Color::default(),
+                flip_mode: 0,
+                filter: sdl::FILTER_LINEAR,
+                cycle: false,
+                padding1: 0,
+                padding2: 0,
+                padding3: 0,
+            };
+            unsafe { sdl::SDL_BlitGPUTexture(commands, &overlay) };
+        }
     }
 
     pub fn screen_size(&self, index: usize) -> Option<(u32, u32)> {
@@ -442,12 +552,23 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::letterbox;
+    use super::{letterbox, pip_rect};
 
     #[test]
     fn pictures_keep_their_shape() {
         assert_eq!(letterbox((1280, 720), (1280, 720)), (0, 0, 1280, 720));
         assert_eq!(letterbox((1280, 720), (1280, 800)), (0, 40, 1280, 720));
         assert_eq!(letterbox((854, 480), (2000, 480)), (573, 0, 854, 480));
+    }
+
+    #[test]
+    fn pip_sits_in_bottom_right_corner_and_fits_window() {
+        let (x, y, w, h) = pip_rect((854, 480), (1280, 720));
+        assert_eq!((x, y, w, h), (906, 503, 358, 201));
+        assert_eq!(x + w + 16, 1280);
+        assert_eq!(y + h + 16, 720);
+        let (tx, ty, tw, th) = pip_rect((854, 480), (400, 200));
+        assert!(tx + tw <= 400 && ty + th <= 200);
+        assert!(th <= 80);
     }
 }

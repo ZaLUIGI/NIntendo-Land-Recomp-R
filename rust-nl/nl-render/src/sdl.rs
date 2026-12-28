@@ -19,6 +19,7 @@ pub const EVENT_WINDOW_FOCUS_LOST: u32 = 0x20F;
 pub const EVENT_KEY_DOWN: u32 = 0x300;
 pub const EVENT_KEY_UP: u32 = 0x301;
 pub const SCANCODE_F3: u32 = 60;
+pub const SCANCODE_F4: u32 = 61;
 pub const EVENT_MOUSE_MOTION: u32 = 0x400;
 pub const EVENT_MOUSE_BUTTON_DOWN: u32 = 0x401;
 pub const EVENT_MOUSE_BUTTON_UP: u32 = 0x402;
@@ -551,6 +552,8 @@ unsafe extern "C" {
     pub fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32) -> bool;
     pub fn SDL_SetWindowTitle(window: Handle, title: *const c_char) -> bool;
     pub fn SDL_SetWindowFullscreen(window: Handle, fullscreen: bool) -> bool;
+    pub fn SDL_ShowWindow(window: Handle) -> bool;
+    pub fn SDL_HideWindow(window: Handle) -> bool;
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
     pub fn SDL_GetGamepadID(gamepad: Handle) -> u32;
     pub fn SDL_CloseGamepad(gamepad: Handle);
