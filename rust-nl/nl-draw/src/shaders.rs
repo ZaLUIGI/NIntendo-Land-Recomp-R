@@ -8,10 +8,12 @@ use nl_render::FastMap;
 use nl_shader::ProgramId;
 use nl_shader::pack::{STAGE_VERTEX, ShaderPack};
 
+type CachedShader = Option<(ProgramId, Option<usize>)>;
+
 /// By address and stage, with the frame they were read in; read again once a
-/// frame. No id when the structure could not be read.
+/// frame. Also caches the pack index so steady-state draws avoid searching.
 #[derive(Default)]
-pub struct ShaderCache(FastMap<(u32, u8), (u64, Option<ProgramId>)>);
+pub struct ShaderCache(FastMap<(u32, u8), (u64, CachedShader)>);
 
 impl ShaderCache {
     pub fn find<'a>(
@@ -22,21 +24,24 @@ impl ShaderCache {
         (stage, address): (u8, u32),
         tally: &mut Tally,
     ) -> Option<StageShader<'a>> {
-        let id = match self.0.get(&(address, stage)) {
-            Some(&(read, id)) if read == frame => id,
+        let entry = match self.0.get(&(address, stage)) {
+            Some(&(read, entry)) if read == frame => entry,
             _ => {
                 let read = GuestShader::read(memory, stage, address);
-                let id = read.as_ref().ok().map(GuestShader::id);
-                self.0.insert((address, stage), (frame, id));
+                let entry = read.as_ref().ok().map(|shader| {
+                    let id = shader.id();
+                    (id, pack.find_index(&id, stage))
+                });
+                self.0.insert((address, stage), (frame, entry));
                 if let Err(why) = read {
                     tally.skip(&format!("shader: {why}"));
                     return None;
                 }
-                id
+                entry
             }
         };
-        let found = id.and_then(|id| {
-            let found = pack.find(&id, stage)?;
+        let found = entry.and_then(|(id, index)| {
+            let found = pack.get_index(index?)?;
             Some(StageShader {
                 id,
                 code: found.spirv,

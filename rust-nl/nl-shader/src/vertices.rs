@@ -90,9 +90,12 @@ pub fn convert_into(
     if group == 0 || !layout.bytes.is_multiple_of(group) {
         return Err("vertex byte order does not fit the element".into());
     }
-    let n = count as usize;
-    words.clear();
-    words.resize(n * 4, 0);
+    let needed = count as usize * 4;
+    if words.len() < needed {
+        words.resize(needed, 0);
+    } else {
+        words.truncate(needed);
+    }
     let out = words.as_chunks_mut::<4>().0;
     let one = if input.num_format == NUMBER_INTEGER && !layout.is_float {
         1

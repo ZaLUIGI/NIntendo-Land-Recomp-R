@@ -102,9 +102,20 @@ impl ShaderPack {
     }
 
     pub fn find(&self, id: &[u8; 16], stage: u8) -> Option<FoundShader<'_>> {
-        let at = self.records.binary_search_by_key(id, |record| record.id);
-        let record = &self.records[at.ok()?];
-        (record.stage == stage).then(|| FoundShader {
+        self.get_index(self.find_index(id, stage)?)
+    }
+
+    pub fn find_index(&self, id: &[u8; 16], stage: u8) -> Option<usize> {
+        let index = self
+            .records
+            .binary_search_by_key(id, |record| record.id)
+            .ok()?;
+        (self.records[index].stage == stage).then_some(index)
+    }
+
+    pub fn get_index(&self, index: usize) -> Option<FoundShader<'_>> {
+        let record = self.records.get(index)?;
+        Some(FoundShader {
             spirv: &self.words[record.spirv.clone()],
             interface: &record.interface,
         })
