@@ -60,7 +60,7 @@ if(NWIIU_NL_CORE)
     add_test(NAME gx2_render_test
         COMMAND "${CMAKE_COMMAND}" -E env
             "NWIIU_SHADERC_LIB_DIR=${SHADERC_LIBRARY_DIRS}"
-            "LIB=$<TARGET_LINKER_FILE_DIR:SDL3::SDL3>"
+            "LIB=$<TARGET_LINKER_FILE_DIR:SDL3::SDL3>\;$ENV{LIB}"
             "PATH=$<TARGET_FILE_DIR:SDL3::SDL3>\;$ENV{PATH}"
             "${CARGO}" test --release --package nl-draw --test render_smoke
         WORKING_DIRECTORY "${nl_workspace}")
