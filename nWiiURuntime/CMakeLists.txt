@@ -1,25 +1,6 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
 
-add_library(nwiiu_runtime STATIC src/memory.cpp src/execution_image.cpp
-                                  src/executor.cpp
-                                  src/cafe_runtime.cpp
-                                  src/cafe_audio.cpp
-                                  src/gx2_runtime.cpp
-                                  src/latte_shader.cpp
-                                  src/latte_shader_pack.cpp
-                                  src/latte_program_id.cpp
-                                  src/cafe_coreinit.cpp
-                                  src/rust_library.cpp
-                                  src/machine.cpp
-                                  src/machine_threads.cpp
-                                  src/native_hooks.cpp)
-set_target_properties(nwiiu_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(nwiiu_runtime PUBLIC include)
-target_link_libraries(nwiiu_runtime PUBLIC nwiiu_analyzer)
-target_compile_options(nwiiu_runtime PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
-
 find_program(CARGO cargo REQUIRED)
 set(nl_workspace "${PROJECT_SOURCE_DIR}/rust-nl")
 set(nl_core_library
@@ -32,23 +13,7 @@ add_custom_target(nl_core_build
     WORKING_DIRECTORY "${nl_workspace}"
     BYPRODUCTS "${nl_core_library}" "${nl_ppc_library}"
     COMMENT "Building the Nintendo Land core")
-add_dependencies(nwiiu_runtime nl_core_build)
-target_include_directories(nwiiu_runtime PRIVATE
-    "${nl_workspace}/nl-coreinit/include"
-    "${nl_workspace}/nl-files/include"
-    "${nl_workspace}/nl-gx2/include"
-    "${nl_workspace}/nl-kernel/include"
-    "${nl_workspace}/nl-machine/include"
-    "${nl_workspace}/nl-shader/include"
-    "${nl_workspace}/nl-sound/include"
-    "${nl_workspace}/nl-system/include")
-target_include_directories(nwiiu_runtime PUBLIC
-    "${nl_workspace}/nl-guest/include"
-    "${nl_workspace}/nl-ppc/include"
-    "${nl_workspace}/nl-surface/include")
-# After the core, which calls it.
-target_link_libraries(nwiiu_runtime PUBLIC "${nl_core_library}"
-    PkgConfig::SHADERC)
+set(NWIIU_CORE_LIBRARY "${nl_core_library}" CACHE INTERNAL "Rust core static library")
 
 # The rustup shim would look the toolchain up again for every file.
 execute_process(COMMAND rustc --print sysroot
@@ -81,31 +46,26 @@ function(nwiiu_add_recompiled_code target)
     add_dependencies(${target} nl_core_build)
     set_target_properties(${target} PROPERTIES RECOMPILED_OBJECTS "${objects}")
 endfunction()
-# What Rust's standard library needs from the system.
-if(WIN32)
-    target_link_libraries(nwiiu_runtime PUBLIC
-        kernel32 ntdll userenv ws2_32 dbghelp synchronization)
-else()
-    find_package(SDL3 3.2 REQUIRED CONFIG)
-    target_link_libraries(nwiiu_runtime PUBLIC $<LINK_ONLY:SDL3::SDL3>
-        ${CMAKE_DL_LIBS} pthread m)
-endif()
 
 option(NWIIU_NL_CORE "Link the Nintendo Land core from rust-nl for the nl_* hooks" OFF)
 if(NWIIU_NL_CORE)
-    target_sources(nwiiu_runtime PRIVATE src/gx2_render_bridge.cpp)
-    target_compile_definitions(nwiiu_runtime PRIVATE NWIIU_NL_CORE)
-    target_include_directories(nwiiu_runtime PRIVATE "${nl_workspace}/nl-ffi/include"
-        "${nl_workspace}/nl-draw/include"
-        "${nl_workspace}/nl-render/include")
     # The renderer test compares the Rust declarations with SDL's headers.
     find_package(SDL3 3.2 REQUIRED CONFIG)
     add_executable(gx2_render_test tests/gx2_render_test.cpp)
-    target_link_libraries(gx2_render_test PRIVATE nwiiu_runtime SDL3::SDL3)
-    target_include_directories(gx2_render_test PRIVATE ../nWiiUAnalyzer/tests src
+    add_dependencies(gx2_render_test nl_core_build)
+    target_link_libraries(gx2_render_test PRIVATE "${nl_core_library}"
+        PkgConfig::SHADERC SDL3::SDL3)
+    if(WIN32)
+        target_link_libraries(gx2_render_test PRIVATE
+            kernel32 ntdll userenv ws2_32 dbghelp synchronization)
+    else()
+        target_link_libraries(gx2_render_test PRIVATE ${CMAKE_DL_LIBS} pthread m)
+    endif()
+    target_include_directories(gx2_render_test PRIVATE ../nWiiUAnalyzer/tests tests
         "${nl_workspace}/nl-draw/include"
         "${nl_workspace}/nl-render/include"
-        "${nl_workspace}/nl-shader/include")
+        "${nl_workspace}/nl-shader/include"
+        "${nl_workspace}/nl-surface/include")
     add_test(NAME gx2_render_test COMMAND gx2_render_test)
     set_tests_properties(gx2_render_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
@@ -166,4 +126,3 @@ function(nwiiu_add_title_program target code main)
         target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS} pthread m)
     endif()
 endfunction()
-

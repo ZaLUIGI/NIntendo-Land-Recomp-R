@@ -41,15 +41,37 @@ endif()
 set(instructions_fixture
     "${PROJECT_SOURCE_DIR}/rust-nl/nl-recompiler/fixtures/instructions.rs")
 nwiiu_add_recompiled_code(recompiled_instructions "${instructions_fixture}")
-add_executable(recompiled_code_test tests/recompiled_code_test.cpp
+set(recompiled_test_obj
+    "${CMAKE_CURRENT_BINARY_DIR}/recompiled_code_test.dir/recompiled_code_test${CMAKE_CXX_OUTPUT_EXTENSION}")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/recompiled_code_test.dir")
+add_custom_command(OUTPUT "${recompiled_test_obj}"
+    COMMAND "${CMAKE_COMMAND}" -E env
+        "NWIIU_INSTRUCTIONS_FIXTURE=${instructions_fixture}"
+        "${NWIIU_RUSTC}" --edition 2024 --crate-name recompiled_code_test
+        --emit "obj=${recompiled_test_obj}" -C opt-level=2
+        --extern "nl_ppc=${NWIIU_PPC_LIBRARY}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/recompiled_code_test.rs"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/recompiled_code_test.rs"
+        "${NWIIU_PPC_LIBRARY}" "${instructions_fixture}"
+    COMMENT "Building recompiled_code_test"
+    VERBATIM)
+add_executable(recompiled_code_test "${recompiled_test_obj}"
     $<TARGET_PROPERTY:recompiled_instructions,RECOMPILED_OBJECTS>)
-add_dependencies(recompiled_code_test recompiled_instructions)
-target_link_libraries(recompiled_code_test PRIVATE nwiiu_runtime)
-target_include_directories(recompiled_code_test PRIVATE include ../nWiiUAnalyzer/tests)
-target_compile_definitions(recompiled_code_test PRIVATE
-    NWIIU_INSTRUCTIONS_FIXTURE="${instructions_fixture}")
-target_compile_options(recompiled_code_test PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic;-Werror>)
+set_target_properties(recompiled_code_test PROPERTIES LINKER_LANGUAGE CXX)
+add_dependencies(recompiled_code_test recompiled_instructions nl_core_build)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
+target_link_libraries(recompiled_code_test PRIVATE "${NWIIU_CORE_LIBRARY}"
+    PkgConfig::SHADERC)
+if(WIN32)
+    target_link_libraries(recompiled_code_test PRIVATE
+        kernel32 ntdll userenv ws2_32 dbghelp synchronization
+        msvcrt vcruntime ucrt)
+else()
+    find_package(SDL3 3.2 REQUIRED CONFIG)
+    target_link_libraries(recompiled_code_test PRIVATE SDL3::SDL3
+        ${CMAKE_DL_LIBS} pthread m)
+endif()
 add_test(NAME recompiled_code_test COMMAND recompiled_code_test)
 
 add_test(NAME rust_tools_test

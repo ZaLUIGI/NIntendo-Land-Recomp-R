@@ -10,11 +10,7 @@ if(WIN32)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 endif()
 
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
-find_package(ZLIB REQUIRED)
-
 enable_testing()
-add_subdirectory(nWiiUAnalyzer)
 add_subdirectory(nWiiURuntime)
 add_subdirectory(nWiiURecomp)
 

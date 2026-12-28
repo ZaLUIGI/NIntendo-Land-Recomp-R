@@ -369,7 +369,7 @@ fn the_output_path_must_end_in_a_name() {
 
 #[test]
 fn every_hook_name_is_one_the_runtime_has() {
-    let runtime = include_str!("../../../nWiiURuntime/src/native_hooks.cpp");
+    let runtime = include_str!("../../nl-title/src/hooks.rs");
     for name in NATIVE_HOOKS {
         assert_has(runtime, &format!("\"{name}\""));
     }
