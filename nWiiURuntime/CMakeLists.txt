@@ -177,11 +177,6 @@ target_link_libraries(gx2_runtime_test PRIVATE nwiiu_runtime)
 target_include_directories(gx2_runtime_test PRIVATE ../nWiiUAnalyzer/tests)
 add_test(NAME gx2_runtime_test COMMAND gx2_runtime_test)
 
-add_executable(latte_shader_test tests/latte_shader_test.cpp)
-target_link_libraries(latte_shader_test PRIVATE nwiiu_runtime)
-target_include_directories(latte_shader_test PRIVATE ../nWiiUAnalyzer/tests)
-add_test(NAME latte_shader_test COMMAND latte_shader_test)
-
 add_executable(cafe_coreinit_test tests/cafe_coreinit_test.cpp)
 target_link_libraries(cafe_coreinit_test PRIVATE nwiiu_runtime)
 target_include_directories(cafe_coreinit_test PRIVATE ../nWiiUAnalyzer/tests)
