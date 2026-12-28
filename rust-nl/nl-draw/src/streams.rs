@@ -1,6 +1,6 @@
 //! The vertex attributes of one draw, converted for the renderer.
 
-use crate::guest::{read_bytes, read_words};
+use crate::guest::{read_words, slice_or_read};
 use crate::primitives::MAX_VERTICES;
 use crate::state::{NlAttributeBuffer, NlDrawState};
 use nl_guest::Memory;
@@ -28,7 +28,10 @@ pub fn read_fetch_shader(memory: &dyn Memory, address: u32) -> Result<Vec<NlVert
     if size > LARGEST_FETCH_SHADER {
         return Err("fetch shader is too large".into());
     }
-    parse_fetch_shader(&read_bytes(memory, program, size as usize, what)?, divisors)
+    parse_fetch_shader(
+        &slice_or_read(memory, program, size as usize, what)?,
+        divisors,
+    )
 }
 
 /// One stream for each input of the shader. An input that no attribute feeds
@@ -81,7 +84,7 @@ fn elements(
     let wanted = u64::from(count.saturating_sub(1)) * stride + element;
     let length = wanted.min(u64::from(buffer.size).saturating_sub(start));
     let address = buffer.address.wrapping_add(start as u32);
-    let bytes = read_bytes(memory, address, length as usize, "vertex data")?;
+    let bytes = slice_or_read(memory, address, length as usize, "vertex data")?;
     convert(input, &bytes, buffer.stride, count)
 }
 

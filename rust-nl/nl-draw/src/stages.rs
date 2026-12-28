@@ -1,6 +1,5 @@
 //! What a shader reads apart from vertices: textures and uniform blocks.
 
-use crate::guest::read_bytes;
 use crate::state::{BLOCKS, NlStageState, SAMPLER_UNITS, StageShader, TEXTURE_UNITS, items};
 use crate::textures::{
     SAMPLER_BYTES, TEXTURE_BYTES, View, parse_sampler, parse_view, read_sampler, read_view,
@@ -112,19 +111,25 @@ fn read_blocks(
     let mut bytes = Vec::new();
     let mut base = [0; BLOCKS];
     for &id in used {
-        let name = format!("uniform block {id}");
-        let block = state.blocks.get(id as usize).filter(|block| block.valid);
-        let block = block.ok_or_else(|| format!("{name} is not bound"))?;
+        let block = state
+            .blocks
+            .get(id as usize)
+            .filter(|block| block.valid)
+            .ok_or_else(|| format!("uniform block {id} is not bound"))?;
         if block.size > LARGEST_BLOCK {
-            return Err(format!("{name} is too large"));
+            return Err(format!("uniform block {id} is too large"));
         }
         base[id as usize] = (bytes.len() / VECTOR_BYTES) as i32;
-        bytes.extend(read_bytes(
-            memory,
-            block.address,
-            block.size as usize,
-            &name,
-        )?);
+        let len = block.size as usize;
+        if let Some(slice) = memory.slice(block.address, len) {
+            bytes.extend_from_slice(slice);
+        } else {
+            let start = bytes.len();
+            bytes.resize(start + len, 0);
+            if len != 0 && memory.read(block.address, &mut bytes[start..]).is_err() {
+                return Err(format!("uniform block {id} is not readable"));
+            }
+        }
         bytes.resize(bytes.len().next_multiple_of(VECTOR_BYTES), 0);
     }
     Ok((bytes, base))

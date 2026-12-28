@@ -1,6 +1,6 @@
 //! Strips, fans, loops and quads become lists, which is all a PC draws.
 
-use crate::guest::read_bytes;
+use crate::guest::slice_or_read;
 use crate::state::NlDrawState;
 use nl_guest::Memory;
 
@@ -96,7 +96,7 @@ fn read_indices(memory: &dyn Memory, draw: &NlDrawState) -> Result<Vec<u32>, Str
         _ => return Err("invalid index type".into()),
     };
     let length = draw.count as usize * size;
-    let bytes = read_bytes(memory, draw.indices, length, "index buffer")?;
+    let bytes = slice_or_read(memory, draw.indices, length, "index buffer")?;
     let (halves, words) = (bytes.as_chunks::<2>().0, bytes.as_chunks::<4>().0);
     Ok(match draw.index_type {
         INDEX_U16 => halves

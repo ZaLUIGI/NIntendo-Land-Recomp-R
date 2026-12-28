@@ -2,13 +2,13 @@
 //! hash of their bytes.
 
 use crate::api::{NlTextureAnswer, NlTextureData, NlTextureKey, NlTextureState};
+use crate::fast_hash::FastMap;
 use crate::gpu::{TextureShape, View};
 use crate::layered::Place;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl;
 use crate::signed_blocks::{unpack_levels, unpacked_format};
 use crate::state::{host_format, select_is_identity, swizzled_format};
-use std::collections::HashMap;
 
 pub const KIND_DEPTH_COMPARE: u32 = 1;
 pub const KIND_CUBE: u32 = 2;
@@ -41,29 +41,47 @@ pub fn suits_kind(view: View, kind: u32) -> bool {
 struct Cached {
     texture: TextureId,
     hash: u64,
+    image_size: u64,
+    mip_size: u64,
     checked: u64,
+    dirty: bool,
 }
 
 #[derive(Default)]
 pub struct Cache {
-    entries: HashMap<NlTextureKey, Cached>,
-    /// Hashes of textures that were asked for and are not yet decoded.
-    pending: HashMap<NlTextureKey, u64>,
+    entries: FastMap<NlTextureKey, Cached>,
+    /// Hashes and byte lengths of textures asked for and not yet decoded.
+    pending: FastMap<NlTextureKey, (u64, u64, u64)>,
     /// Stand-ins for units without a usable texture, by sampler kind.
     pub fallbacks: [TextureId; 6],
 }
 
 /// A quick 64-bit mix; it only has to notice that bytes changed.
 pub fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
-    const PRIME: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mix = |hash: u64, word: u64| (hash ^ word).wrapping_mul(PRIME).rotate_left(29);
-    let (chunks, rest) = bytes.as_chunks::<8>();
-    let mut hash = seed ^ bytes.len() as u64;
+    const P0: u64 = 0x9E37_79B9_7F4A_7C15;
+    const P1: u64 = 0xC2B2_AE3D_27D4_EB4F;
+    const P2: u64 = 0x1656_67B1_9E37_79F9;
+    const P3: u64 = 0x85EB_CA77_C2B2_AE63;
+    let mix = |hash: u64, word: u64, prime: u64| (hash ^ word).wrapping_mul(prime).rotate_left(29);
+    let len = bytes.len() as u64;
+    let (stripes, tail) = bytes.as_chunks::<32>();
+    let mut h0 = seed ^ len;
+    let mut h1 = seed.wrapping_add(P1);
+    let mut h2 = seed.wrapping_add(P2);
+    let mut h3 = seed.wrapping_add(P3);
+    for s in stripes {
+        h0 = mix(h0, u64::from_le_bytes(s[0..8].try_into().unwrap()), P0);
+        h1 = mix(h1, u64::from_le_bytes(s[8..16].try_into().unwrap()), P1);
+        h2 = mix(h2, u64::from_le_bytes(s[16..24].try_into().unwrap()), P2);
+        h3 = mix(h3, u64::from_le_bytes(s[24..32].try_into().unwrap()), P3);
+    }
+    let mut hash = h0 ^ h1.rotate_left(13) ^ h2.rotate_left(27) ^ h3.rotate_left(41);
+    let (chunks, rest) = tail.as_chunks::<8>();
     for chunk in chunks {
-        hash = mix(hash, u64::from_le_bytes(*chunk));
+        hash = mix(hash, u64::from_le_bytes(*chunk), P0);
     }
     rest.iter()
-        .fold(hash, |hash, &byte| mix(hash, u64::from(byte)))
+        .fold(hash, |hash, &byte| mix(hash, u64::from(byte), P0))
 }
 
 fn ready(handle: TextureId) -> NlTextureAnswer {
@@ -78,6 +96,24 @@ fn need(state: NlTextureState) -> NlTextureAnswer {
 }
 
 impl Renderer {
+    pub fn invalidate_texture_range(&mut self, address: u32, size: u32) {
+        if size == 0 {
+            return;
+        }
+        let start = u64::from(address);
+        let end = start + u64::from(size);
+        for (key, cached) in &mut self.cache.entries {
+            let img = u64::from(key.image);
+            let mips = u64::from(key.mips);
+            if (img < end && img + cached.image_size > start)
+                || (mips != 0 && mips < end && mips + cached.mip_size > start)
+            {
+                cached.dirty = true;
+                cached.checked = 0;
+            }
+        }
+    }
+
     pub fn find_texture(&mut self, key: &NlTextureKey) -> NlTextureAnswer {
         let drawn = if key.kind < KIND_CUBE {
             self.target_texture(key)
@@ -92,7 +128,7 @@ impl Renderer {
             return ready(0);
         }
         match self.cache.entries.get(key) {
-            Some(cached) if cached.checked == self.frame => ready(cached.texture),
+            Some(cached) if !cached.dirty => ready(cached.texture),
             _ => need(NlTextureState::NeedBytes),
         }
     }
@@ -104,13 +140,18 @@ impl Renderer {
         mips: &[u8],
     ) -> NlTextureAnswer {
         let hash = hash_bytes(hash_bytes(0, image), mips);
-        if let Some(cached) = self.cache.entries.get_mut(key)
-            && cached.hash == hash
-        {
-            cached.checked = self.frame;
-            return ready(cached.texture);
+        let (image_size, mip_size) = (image.len() as u64, mips.len() as u64);
+        if let Some(cached) = self.cache.entries.get_mut(key) {
+            if cached.hash == hash {
+                cached.checked = self.frame;
+                cached.dirty = false;
+                return ready(cached.texture);
+            }
+            cached.dirty = false;
         }
-        self.cache.pending.insert(*key, hash);
+        self.cache
+            .pending
+            .insert(*key, (hash, image_size, mip_size));
         need(NlTextureState::NeedData)
     }
 
@@ -120,7 +161,7 @@ impl Renderer {
     /// # Safety
     /// The levels and their data must be readable.
     pub unsafe fn upload_texture(&mut self, key: &NlTextureKey, data: &NlTextureData) -> TextureId {
-        let hash = self.cache.pending.remove(key).unwrap_or_default();
+        let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
         let texture = unsafe { self.make_texture(key, data) }.unwrap_or_else(|error| {
             eprintln!("renderer: texture format {}: {error}", data.format);
             0
@@ -128,7 +169,10 @@ impl Renderer {
         let cached = Cached {
             texture,
             hash,
+            image_size,
+            mip_size,
             checked: self.frame,
+            dirty: false,
         };
         if let Some(old) = self.cache.entries.insert(*key, cached) {
             self.release_texture(old.texture);

@@ -7,13 +7,12 @@ use crate::state::{NlDrawState, StageShader, arguments};
 use crate::streams::{self, Stream};
 use crate::textures::View;
 use nl_guest::Memory;
-use nl_render::Renderer;
 use nl_render::api::{
     NlBinding, NlDraw, NlImage, NlShader, NlSpirv, NlStage, NlStageParameters, NlTextureState,
     NlVertexStream,
 };
+use nl_render::{FastMap, Renderer};
 use nl_shader::NlVertexInput;
-use std::collections::HashMap;
 use std::ptr::null;
 use std::rc::Rc;
 
@@ -32,7 +31,7 @@ struct Parts {
 #[derive(Default)]
 pub struct Drawer {
     /// By address, with the frame they were read in; read again once a frame.
-    fetch_shaders: HashMap<u32, (u64, Rc<[NlVertexInput]>)>,
+    fetch_shaders: FastMap<u32, (u64, Rc<[NlVertexInput]>)>,
     image: Vec<u8>,
     mips: Vec<u8>,
 }
@@ -160,18 +159,37 @@ impl Drawer {
             return 0;
         }
         let mut answer = renderer.find_texture(&view.key);
+        let mut direct: Option<(&[u8], &[u8])> = None;
         if answer.state == NlTextureState::NeedBytes {
-            if !self.read_picture(memory, view) {
-                note("texture: data is not readable");
-                return 0;
+            let surface = &view.surface;
+            let mip_size = if surface.mip_address == 0 {
+                0
+            } else {
+                surface.mip_size as usize
+            };
+            let img_len = surface.image_size as usize;
+            let img_slice = memory.slice(surface.image_address, img_len);
+            let mip_slice = if mip_size == 0 {
+                Some(&[][..])
+            } else {
+                memory.slice(surface.mip_start(), mip_size)
+            };
+            if let (Some(img), Some(mips)) = (img_slice, mip_slice) {
+                answer = renderer.check_texture(&view.key, img, mips);
+                direct = Some((img, mips));
+            } else {
+                if !self.read_picture(memory, view) {
+                    note("texture: data is not readable");
+                    return 0;
+                }
+                answer = renderer.check_texture(&view.key, &self.image, &self.mips);
             }
-            answer = renderer.check_texture(&view.key, &self.image, &self.mips);
         }
         if answer.state != NlTextureState::NeedData {
             return answer.handle;
         }
-        let (texture, decoded) =
-            renderer.decode_texture(&view.key, &view.surface, &self.image, &self.mips);
+        let (img, mips) = direct.unwrap_or((&self.image, &self.mips));
+        let (texture, decoded) = renderer.decode_texture(&view.key, &view.surface, img, mips);
         if let Err(why) = decoded {
             note(&format!("texture: {why}"));
         }

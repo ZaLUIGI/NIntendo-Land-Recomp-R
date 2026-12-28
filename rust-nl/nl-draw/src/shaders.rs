@@ -4,14 +4,14 @@ use crate::guest_shader::GuestShader;
 use crate::state::StageShader;
 use crate::tally::Tally;
 use nl_guest::Memory;
+use nl_render::FastMap;
 use nl_shader::ProgramId;
 use nl_shader::pack::{STAGE_VERTEX, ShaderPack};
-use std::collections::HashMap;
 
 /// By address and stage, with the frame they were read in; read again once a
 /// frame. No id when the structure could not be read.
 #[derive(Default)]
-pub struct ShaderCache(HashMap<(u32, u8), (u64, Option<ProgramId>)>);
+pub struct ShaderCache(FastMap<(u32, u8), (u64, Option<ProgramId>)>);
 
 impl ShaderCache {
     pub fn find<'a>(

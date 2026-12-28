@@ -214,22 +214,29 @@ impl Renderer {
     }
 
     fn begin_pass(&mut self, attachments: &Attachments) {
-        let colors: Vec<_> = attachments
-            .colors
-            .iter()
-            .filter_map(|&(id, _)| self.store.get(id))
-            .map(|t| color_attachment(t.raw, 0, sdl::LOAD, sdl::Color::default()))
-            .collect();
+        let mut colors: [sdl::ColorTargetInfo; MAX_COLOR_TARGETS] = std::array::from_fn(|_| {
+            color_attachment(std::ptr::null_mut(), 0, sdl::LOAD, sdl::Color::default())
+        });
+        let mut color_count = 0;
+        let mut key_buf = [std::ptr::null_mut(); MAX_COLOR_TARGETS + 1];
+        let mut key_len = 0;
+        for &(id, _) in &attachments.colors {
+            if let Some(t) = self.store.get(id) {
+                colors[color_count] = color_attachment(t.raw, 0, sdl::LOAD, sdl::Color::default());
+                color_count += 1;
+                key_buf[key_len] = t.raw;
+                key_len += 1;
+            }
+        }
         let depth = attachments
             .depth
             .and_then(|id| self.store.get(id))
             .map(depth_attachment);
-        let key: Vec<Handle> = colors
-            .iter()
-            .map(|c| c.texture)
-            .chain(depth.iter().map(|d| d.texture))
-            .collect();
-        if !self.batch.pass().is_null() && self.pass_key == key {
+        if let Some(d) = &depth {
+            key_buf[key_len] = d.texture;
+            key_len += 1;
+        }
+        if !self.batch.pass().is_null() && self.pass_key == key_buf[..key_len] {
             return;
         }
         self.batch.end_pass();
@@ -238,12 +245,13 @@ impl Renderer {
             sdl::SDL_BeginGPURenderPass(
                 commands,
                 colors.as_ptr(),
-                colors.len() as u32,
+                color_count as u32,
                 depth.as_ref().map_or(null(), std::ptr::from_ref),
             )
         };
         self.batch.set_pass(pass);
-        self.pass_key = key;
+        self.pass_key.clear();
+        self.pass_key.extend_from_slice(&key_buf[..key_len]);
     }
 
     /// # Safety

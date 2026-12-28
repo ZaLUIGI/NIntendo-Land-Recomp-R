@@ -1,7 +1,7 @@
 //! The state a draw takes from registers: tests, blending, targets and the
 //! part of the screen. Registers no call has set hold GX2's defaults.
 
-use crate::guest::{read_bytes, read_words};
+use crate::guest::{read_words, slice_or_read};
 use crate::state::{NlDrawState, TARGETS, arguments};
 use nl_guest::Memory;
 use nl_render::api::{NlBlend, NlDepthBias, NlImage, NlPipelineState, NlStencilFace};
@@ -248,7 +248,7 @@ fn target(memory: &dyn Memory, address: u32) -> Result<NlImage, String> {
 }
 
 pub fn read_surface(memory: &dyn Memory, address: u32) -> Result<NlSurface, String> {
-    let bytes = read_bytes(memory, address, SURFACE_BYTES, "surface structure")?;
+    let bytes = slice_or_read(memory, address, SURFACE_BYTES, "surface structure")?;
     NlSurface::from_guest(bytes.first_chunk().expect("all bytes were read"))
 }
 

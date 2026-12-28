@@ -47,6 +47,8 @@ pub struct Gx2 {
     shapes: Vec<CommandShape>,
     pub contexts: HashMap<u32, NlGx2State>,
     pub invalidates: VecDeque<(u32, u32)>,
+    /// Ranges invalidated by CPU writes that may affect RAM-backed textures.
+    pub texture_invalidates: VecDeque<(u32, u32)>,
     pub events: Option<Subscriber>,
     /// The runtime holds colour, depth and scan buffers on the GPU, so their
     /// guest memory is left alone.

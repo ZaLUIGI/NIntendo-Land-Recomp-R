@@ -3,6 +3,7 @@
 
 use crate::api::{NlImage, NlTextureKey};
 use crate::convert::differ_in_srgb;
+use crate::fast_hash::FastMap;
 use crate::gpu::{TextureShape, View};
 use crate::renderer::{Renderer, Texture, TextureId};
 use crate::sdl;
@@ -10,7 +11,6 @@ use crate::state::{
     Blocks, color_format, depth_format, drawn_blocks, has_stencil, select_is_identity,
 };
 use crate::textures::KIND_DEPTH_COMPARE;
-use std::collections::HashMap;
 use std::ptr::null_mut;
 
 const IDENTITY: [u8; 4] = [0, 1, 2, 3];
@@ -45,22 +45,21 @@ pub struct ViewKey {
 
 #[derive(Default)]
 pub struct Targets {
-    targets: HashMap<TargetKey, Target>,
+    targets: FastMap<TargetKey, Target>,
+    by_texture: FastMap<TextureId, TargetKey>,
+    by_place: FastMap<(u32, u32, u32), Target>,
     /// Copies of textures in another format, size or channel order.
-    views: HashMap<ViewKey, (TextureId, u64)>,
+    views: FastMap<ViewKey, (TextureId, u64)>,
     /// Cubes, arrays and volumes put together from their slices.
-    pub composed: HashMap<NlTextureKey, (TextureId, u64)>,
+    pub composed: FastMap<NlTextureKey, (TextureId, u64)>,
     clock: u64,
 }
 
 impl Targets {
     /// The target written last among those at this place.
+    #[inline]
     pub fn latest(&self, address: u32, mip: u32, slice: u32) -> Option<Target> {
-        self.targets
-            .iter()
-            .filter(|(key, _)| key.address == address && key.mip == mip && key.slice == slice)
-            .map(|(_, target)| *target)
-            .max_by_key(|target| target.written)
+        self.by_place.get(&(address, mip, slice)).copied()
     }
 
     pub fn tick(&mut self) -> u64 {
@@ -70,9 +69,55 @@ impl Targets {
 
     pub fn mark_written(&mut self, texture: TextureId) {
         self.clock += 1;
-        if let Some(target) = self.targets.values_mut().find(|t| t.texture == texture) {
+        if let Some(&key) = self.by_texture.get(&texture)
+            && let Some(target) = self.targets.get_mut(&key)
+        {
             target.written = self.clock;
+            self.by_place
+                .insert((key.address, key.mip, key.slice), *target);
         }
+    }
+
+    fn insert(&mut self, key: TargetKey, target: Target) {
+        let place = (key.address, key.mip, key.slice);
+        self.by_texture.insert(target.texture, key);
+        self.targets.insert(key, target);
+        if self
+            .by_place
+            .get(&place)
+            .is_none_or(|prev| target.written >= prev.written)
+        {
+            self.by_place.insert(place, target);
+        }
+    }
+
+    fn remove(&mut self, key: &TargetKey) -> Option<Target> {
+        let removed = self.targets.remove(key)?;
+        self.by_texture.remove(&removed.texture);
+        let place = (key.address, key.mip, key.slice);
+        if self
+            .by_place
+            .get(&place)
+            .is_some_and(|cur| cur.texture == removed.texture)
+        {
+            let replacement = self
+                .targets
+                .iter()
+                .filter(|(k, _)| {
+                    k.address == key.address && k.mip == key.mip && k.slice == key.slice
+                })
+                .map(|(_, t)| *t)
+                .max_by_key(|t| t.written);
+            match replacement {
+                Some(t) => {
+                    self.by_place.insert(place, t);
+                }
+                None => {
+                    self.by_place.remove(&place);
+                }
+            }
+        }
+        Some(removed)
     }
 }
 
@@ -120,7 +165,7 @@ impl Renderer {
             texture,
             written: 0,
         };
-        self.targets.targets.insert(key, target);
+        self.targets.insert(key, target);
         self.catch_up(target, newest)?;
         self.targets.mark_written(texture);
         Ok(texture)
@@ -235,7 +280,7 @@ impl Renderer {
             .copied()
             .collect();
         for key in stale {
-            if let Some(target) = self.targets.targets.remove(&key) {
+            if let Some(target) = self.targets.remove(&key) {
                 self.release_views(target.texture);
                 self.release_texture(target.texture);
             }

@@ -22,6 +22,10 @@ pub trait Memory {
     fn refuse_sized(&mut self, reason: &str, address: u32, _width: u32, access: NlAccess) -> Fault {
         self.refuse(reason, address, access)
     }
+    /// Borrows a contiguous readable range when backed by flat memory.
+    fn slice(&self, _address: u32, _length: usize) -> Option<&[u8]> {
+        None
+    }
 }
 
 /// The clock, the alarms and the cores.

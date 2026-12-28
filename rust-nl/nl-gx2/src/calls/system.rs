@@ -172,6 +172,10 @@ fn invalidate(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     };
     if size != 0 {
         gx2.invalidates.push_back((buffer, size));
+        // Only CPU writes (0x40) touching textures (0x02) or generic CPU (0x40) invalidate RAM textures.
+        if (mode & 0x40 != 0) && (mode & 0x02 != 0 || mode == 0x40) {
+            gx2.texture_invalidates.push_back((buffer, size));
+        }
     }
     Ok(())
 }

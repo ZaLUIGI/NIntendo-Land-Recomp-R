@@ -171,6 +171,10 @@ impl Memory for Caller<'_> {
             access: access_of(access) as u32,
         }))
     }
+
+    fn slice(&self, address: u32, length: usize) -> Option<&[u8]> {
+        self.core.memory().read_slice(address, length, self.pc)
+    }
 }
 
 impl Console for Caller<'_> {

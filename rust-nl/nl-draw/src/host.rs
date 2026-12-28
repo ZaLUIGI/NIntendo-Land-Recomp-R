@@ -90,10 +90,21 @@ impl Host {
         })
     }
 
+    fn drain_invalidates(&self, gx2: &Shared) {
+        let mut gx2 = gx2.borrow_mut();
+        gx2.invalidates.clear();
+        if gx2.texture_invalidates.is_empty() {
+            return;
+        }
+        let mut display = self.display.borrow_mut();
+        while let Some((address, size)) = gx2.texture_invalidates.pop_front() {
+            display.renderer.invalidate_texture_range(address, size);
+        }
+    }
+
     fn swap(&self, gx2: &Shared) {
+        self.drain_invalidates(gx2);
         self.display.borrow_mut().swap();
-        // Textures are hashed afresh each frame, so the list is not needed.
-        gx2.borrow_mut().invalidates.clear();
         if let Err(reason) = self.play_sound() {
             self.display.borrow_mut().skip(&reason);
         }
@@ -123,6 +134,7 @@ impl Listener for Host {
                 vertex_shader,
                 pixel_shader,
             } => {
+                self.drain_invalidates(gx2);
                 let mut snapshot = self.snapshot.borrow_mut();
                 snapshot.take(&gx2.borrow());
                 let state = snapshot.draw_state();

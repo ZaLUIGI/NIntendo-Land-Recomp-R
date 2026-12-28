@@ -471,6 +471,26 @@ impl MemoryState {
         Ok(())
     }
 
+    /// Borrows a readable range straight from flat guest memory when possible.
+    pub fn read_slice(&self, address: u32, length: usize, pc: u32) -> Option<&[u8]> {
+        if self.flat.is_null() {
+            return None;
+        }
+        let size = u32::try_from(length).ok()?;
+        if u64::from(address) + u64::from(size) > 1 << 32 {
+            return None;
+        }
+        if self.external.is_none()
+            && self
+                .validate_range(address, size, pc, Access::Read)
+                .is_err()
+        {
+            return None;
+        }
+        // SAFETY: the flat range covers every valid guest address for `self`'s lifetime.
+        Some(unsafe { std::slice::from_raw_parts(self.flat.add(address as usize), length) })
+    }
+
     pub fn write_bytes(&self, address: u32, input: &[u8], pc: u32) -> Result<(), NlFault> {
         if let Some(external) = &self.external {
             // SAFETY: as for reading.

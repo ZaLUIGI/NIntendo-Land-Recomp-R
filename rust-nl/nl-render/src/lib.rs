@@ -6,6 +6,7 @@ mod arena;
 mod audio;
 mod convert;
 mod draw;
+mod fast_hash;
 pub mod ffi;
 mod gpu;
 mod input;
@@ -23,4 +24,5 @@ mod targets;
 mod textures;
 mod title;
 
+pub use fast_hash::FastMap;
 pub use renderer::{Renderer, TextureId};

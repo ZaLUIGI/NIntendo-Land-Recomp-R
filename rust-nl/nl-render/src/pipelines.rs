@@ -1,11 +1,11 @@
 //! Shaders, pipelines and samplers, each made once.
 
 use crate::api::{NlDepthBias, NlPipelineState, NlSampler, NlShader};
+use crate::fast_hash::FastMap;
 use crate::gpu::Gpu;
 use crate::renderer::words;
 use crate::sdl::{self, Handle};
 use crate::state::{blend_state, compare_op, primitive, sampler_info, stencil_face};
-use std::collections::HashMap;
 
 /// Both uniform buffers of a stage: the registers and its parameters.
 const STAGE_UNIFORM_BUFFERS: u32 = 2;
@@ -25,15 +25,15 @@ pub struct PipelineKey {
 type SamplerKey = ([u8; 8], [u32; 4], bool);
 
 pub struct Pipelines {
-    shaders: HashMap<([u8; 16], i32), Handle>,
-    pipelines: HashMap<PipelineKey, Handle>,
-    samplers: HashMap<SamplerKey, Handle>,
+    shaders: FastMap<([u8; 16], i32), Handle>,
+    pipelines: FastMap<PipelineKey, Handle>,
+    samplers: FastMap<SamplerKey, Handle>,
     pub swizzle_vertex: Handle,
     pub swizzle_fragment: Handle,
     pub block_fragment: Handle,
     empty_fragment: Handle,
     /// By fragment shader and destination format.
-    pub fills: HashMap<(Handle, i32), Handle>,
+    pub fills: FastMap<(Handle, i32), Handle>,
 }
 
 impl Pipelines {
@@ -45,14 +45,14 @@ impl Pipelines {
         empty: &[u32],
     ) -> Result<Self, String> {
         Ok(Self {
-            shaders: HashMap::new(),
-            pipelines: HashMap::new(),
-            samplers: HashMap::new(),
+            shaders: FastMap::default(),
+            pipelines: FastMap::default(),
+            samplers: FastMap::default(),
             swizzle_vertex: gpu.shader(swizzle, sdl::STAGE_VERTEX, 0, 0, 0)?,
             swizzle_fragment: gpu.shader(pick, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             block_fragment: gpu.shader(block, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             empty_fragment: gpu.shader(empty, sdl::STAGE_FRAGMENT, 0, 0, 0)?,
-            fills: HashMap::new(),
+            fills: FastMap::default(),
         })
     }
 

@@ -187,6 +187,18 @@ fn invalidated_ranges_wait_for_the_runtime() {
     let gx2 = title.calls.0.borrow();
     assert_eq!(gx2.state.last_invalidate.count, 1);
     assert_eq!(gx2.invalidates, [(DATA, 0x100)]);
+    assert!(gx2.texture_invalidates.is_empty());
+}
+
+#[test]
+fn cpu_texture_invalidations_queue_separately() {
+    let mut title = Title::new();
+    title.call("GX2Invalidate", &[0x0F, DATA, 0x100]).unwrap();
+    title.call("GX2Invalidate", &[0x41, DATA, 0x100]).unwrap();
+    title.call("GX2Invalidate", &[0x42, DATA, 0x200]).unwrap();
+    title.call("GX2Invalidate", &[0x40, DATA, 0x300]).unwrap();
+    let gx2 = title.calls.0.borrow();
+    assert_eq!(gx2.texture_invalidates, [(DATA, 0x200), (DATA, 0x300)]);
 }
 
 #[test]
