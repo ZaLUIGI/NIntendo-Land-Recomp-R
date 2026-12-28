@@ -53,6 +53,7 @@ pub fn build(
         let narrow = matches!(draw.index_type, INDEX_U16 | INDEX_U16_LITTLE);
         let restart = restart.unwrap_or(NO_RESTART) & if narrow { 0xFFFF } else { u32::MAX };
         if matches!(mode, LINE_STRIP | LINE_LOOP | TRIANGLE_STRIP | TRIANGLE_FAN) {
+            list.reserve(values.len().saturating_mul(2));
             for run in values.split(|&index| index == restart) {
                 append(mode, run, &mut list);
             }
@@ -60,8 +61,7 @@ pub fn build(
             append(mode, &values, &mut list);
         }
     } else {
-        let values: Vec<u32> = (0..draw.count).collect();
-        append(mode, &values, &mut list);
+        append_linear(mode, draw.count, &mut list);
     }
     for index in &mut list {
         *index = index.wrapping_add(draw.base_vertex);
@@ -112,6 +112,63 @@ fn read_indices(memory: &dyn Memory, draw: &NlDrawState) -> Result<Vec<u32>, Str
     })
 }
 
+/// Appends a non-indexed `0..count` sequence without an intermediate index buffer.
+fn append_linear(mode: u32, count: u32, list: &mut Vec<u32>) {
+    let whole = |size: u32| count - count % size;
+    match mode {
+        LINES => list.extend(0..whole(2)),
+        TRIANGLES | RECTS => list.extend(0..whole(3)),
+        LINE_STRIP | LINE_LOOP => {
+            if count >= 2 {
+                let extra = usize::from(mode == LINE_LOOP);
+                list.reserve((count as usize - 1) * 2 + extra * 2);
+                for i in 0..count - 1 {
+                    list.extend([i, i + 1]);
+                }
+                if mode == LINE_LOOP {
+                    list.extend([count - 1, 0]);
+                }
+            }
+        }
+        TRIANGLE_STRIP => {
+            if count >= 3 {
+                list.reserve((count as usize - 2) * 3);
+                for i in 0..count - 2 {
+                    let odd = i & 1;
+                    list.extend([i, i + 1 + odd, i + 2 - odd]);
+                }
+            }
+        }
+        TRIANGLE_FAN => {
+            if count >= 3 {
+                list.reserve((count as usize - 2) * 3);
+                for i in 1..count - 1 {
+                    list.extend([i, i + 1, 0]);
+                }
+            }
+        }
+        QUADS => {
+            let quads = count / 4;
+            list.reserve(quads as usize * 6);
+            for q in 0..quads {
+                let a = q * 4;
+                list.extend([a, a + 1, a + 2, a, a + 2, a + 3]);
+            }
+        }
+        QUAD_STRIP => {
+            if count >= 4 {
+                let pairs = (count - 4) / 2 + 1;
+                list.reserve(pairs as usize * 6);
+                for p in 0..pairs {
+                    let i = p * 2;
+                    list.extend([i, i + 1, i + 2, i + 2, i + 1, i + 3]);
+                }
+            }
+        }
+        _ => list.extend(0..count),
+    }
+}
+
 /// Adds one run of vertices, free of restarts. The rotation of each triangle
 /// keeps the winding and the first vertex.
 fn append(mode: u32, run: &[u32], list: &mut Vec<u32>) {
@@ -120,28 +177,40 @@ fn append(mode: u32, run: &[u32], list: &mut Vec<u32>) {
         LINES => list.extend_from_slice(whole(2)),
         TRIANGLES | RECTS => list.extend_from_slice(whole(3)),
         LINE_STRIP | LINE_LOOP => {
+            list.reserve(run.len().saturating_mul(2));
             list.extend(run.windows(2).flatten());
             if let (LINE_LOOP, [first, .., last]) = (mode, run) {
                 list.extend([last, first]);
             }
         }
         TRIANGLE_STRIP => {
+            if run.len() >= 3 {
+                list.reserve((run.len() - 2) * 3);
+            }
             for (number, corners) in run.windows(3).enumerate() {
                 let odd = number & 1;
                 list.extend([corners[0], corners[1 + odd], corners[2 - odd]]);
             }
         }
         TRIANGLE_FAN => {
+            if run.len() >= 3 {
+                list.reserve((run.len() - 2) * 3);
+            }
             for edge in run.get(1..).unwrap_or_default().windows(2) {
                 list.extend([edge[0], edge[1], run[0]]);
             }
         }
         QUADS => {
-            for &[a, b, c, d] in run.as_chunks::<4>().0 {
+            let chunks = run.as_chunks::<4>().0;
+            list.reserve(chunks.len() * 6);
+            for &[a, b, c, d] in chunks {
                 list.extend([a, b, c, a, c, d]);
             }
         }
         QUAD_STRIP => {
+            if run.len() >= 4 {
+                list.reserve(((run.len() - 4) / 2 + 1) * 6);
+            }
             for quad in run.windows(4).step_by(2) {
                 list.extend([quad[0], quad[1], quad[2], quad[2], quad[1], quad[3]]);
             }

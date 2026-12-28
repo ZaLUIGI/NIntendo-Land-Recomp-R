@@ -7,8 +7,93 @@ use crate::renderer::words;
 use crate::sdl::{self, Handle};
 use crate::state::{blend_state, compare_op, primitive, sampler_info, stencil_face};
 
+use std::hash::{Hash, Hasher};
+use std::ops::Deref;
+
 /// Both uniform buffers of a stage: the registers and its parameters.
 const STAGE_UNIFORM_BUFFERS: u32 = 2;
+pub(crate) const MAX_COLOR_TARGETS: usize = 8;
+
+/// Small inline-backed list that avoids heap allocation for typical draws.
+#[derive(Clone)]
+pub(crate) enum SmallList<T, const N: usize> {
+    Inline { data: [T; N], len: usize },
+    Heap(Vec<T>),
+}
+
+impl<T: Copy + Default, const N: usize> SmallList<T, N> {
+    pub(crate) fn new() -> Self {
+        Self::Inline {
+            data: [T::default(); N],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push(&mut self, value: T) {
+        match self {
+            Self::Inline { data, len } if *len < N => {
+                data[*len] = value;
+                *len += 1;
+            }
+            Self::Inline { data, len } => {
+                let mut vec = Vec::with_capacity(N * 2);
+                vec.extend_from_slice(&data[..*len]);
+                vec.push(value);
+                *self = Self::Heap(vec);
+            }
+            Self::Heap(vec) => vec.push(value),
+        }
+    }
+
+    pub(crate) fn from_exact(mut iter: impl Iterator<Item = T>) -> Self {
+        let mut data = [T::default(); N];
+        let mut len = 0;
+        while let Some(item) = iter.next() {
+            if len < N {
+                data[len] = item;
+                len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(N * 2);
+                vec.extend_from_slice(&data);
+                vec.push(item);
+                vec.extend(iter);
+                return Self::Heap(vec);
+            }
+        }
+        Self::Inline { data, len }
+    }
+}
+
+impl<T, const N: usize> SmallList<T, N> {
+    pub(crate) fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Inline { data, len } => &data[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+}
+
+impl<T, const N: usize> Deref for SmallList<T, N> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T: PartialEq, const N: usize> PartialEq for SmallList<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq, const N: usize> Eq for SmallList<T, N> {}
+
+impl<T: Hash, const N: usize> Hash for SmallList<T, N> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
@@ -16,9 +101,10 @@ pub struct PipelineKey {
     pub pixel: Option<[u8; 16]>,
     pub state: NlPipelineState,
     /// Location and whether it steps per instance, one buffer each.
-    pub attributes: Vec<(u32, bool)>,
+    pub(crate) attributes: SmallList<(u32, bool), 16>,
     /// SDL formats; a gap in the guest's targets has no write mask.
-    pub colors: Vec<(i32, bool)>,
+    pub(crate) colors: [(i32, bool); MAX_COLOR_TARGETS],
+    pub(crate) color_count: u8,
     pub depth: Option<i32>,
 }
 
@@ -172,7 +258,7 @@ fn rasterizer(state: &NlPipelineState) -> sdl::RasterizerState {
 
 fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<Handle, String> {
     let buffers: Vec<_> = (0u32..)
-        .zip(&key.attributes)
+        .zip(key.attributes.iter())
         .map(|(slot, &(_, per_instance))| sdl::VertexBufferDescription {
             slot,
             pitch: 16,
@@ -181,7 +267,7 @@ fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<H
         })
         .collect();
     let attributes: Vec<_> = (0u32..)
-        .zip(&key.attributes)
+        .zip(key.attributes.iter())
         .map(|(buffer_slot, &(location, _))| sdl::VertexAttribute {
             location,
             buffer_slot,
@@ -189,22 +275,26 @@ fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<H
             offset: 0,
         })
         .collect();
-    let colors: Vec<_> = key
-        .colors
-        .iter()
-        .zip(&key.state.color)
-        .map(|(&(format, used), blend)| {
-            let mut blend_state = blend_state(blend);
-            if !used {
-                blend_state.color_write_mask = 0;
-                blend_state.enable_blend = false;
-            }
-            sdl::ColorTargetDescription {
-                format,
-                blend_state,
-            }
-        })
-        .collect();
+    let color_slice = &key.colors[..key.color_count as usize];
+    let mut colors: [sdl::ColorTargetDescription; MAX_COLOR_TARGETS] =
+        std::array::from_fn(|_| sdl::ColorTargetDescription {
+            format: sdl::FORMAT_INVALID,
+            blend_state: sdl::ColorTargetBlendState::default(),
+        });
+    for (dst, (&(format, used), blend)) in colors
+        .iter_mut()
+        .zip(color_slice.iter().zip(&key.state.color))
+    {
+        let mut blend_state = blend_state(blend);
+        if !used {
+            blend_state.color_write_mask = 0;
+            blend_state.enable_blend = false;
+        }
+        *dst = sdl::ColorTargetDescription {
+            format,
+            blend_state,
+        };
+    }
     gpu.pipeline(&sdl::GraphicsPipelineCreateInfo {
         vertex_shader: vertex,
         fragment_shader: pixel,
@@ -220,7 +310,7 @@ fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<H
         depth_stencil_state: depth_stencil(&key.state),
         target_info: sdl::GraphicsPipelineTargetInfo {
             color_target_descriptions: colors.as_ptr(),
-            num_color_targets: colors.len() as u32,
+            num_color_targets: color_slice.len() as u32,
             depth_stencil_format: key.depth.unwrap_or(sdl::FORMAT_INVALID),
             has_depth_stencil_target: key.depth.is_some(),
             padding1: 0,

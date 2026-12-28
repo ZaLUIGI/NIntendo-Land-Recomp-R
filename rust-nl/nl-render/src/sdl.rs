@@ -500,9 +500,19 @@ pub struct BlitInfo {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct BufferBinding {
     pub buffer: Handle,
     pub offset: u32,
+}
+
+impl Default for BufferBinding {
+    fn default() -> Self {
+        Self {
+            buffer: std::ptr::null_mut(),
+            offset: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -510,6 +520,15 @@ pub struct BufferBinding {
 pub struct TextureSamplerBinding {
     pub texture: Handle,
     pub sampler: Handle,
+}
+
+impl Default for TextureSamplerBinding {
+    fn default() -> Self {
+        Self {
+            texture: std::ptr::null_mut(),
+            sampler: std::ptr::null_mut(),
+        }
+    }
 }
 
 pub type AssertionHandler = unsafe extern "C" fn(*const c_void, *mut c_void) -> i32;

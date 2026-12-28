@@ -108,7 +108,13 @@ fn read_blocks(
     state: &NlStageState,
     used: &[u32],
 ) -> Result<(Vec<u8>, [i32; BLOCKS]), String> {
-    let mut bytes = Vec::new();
+    let total: usize = used
+        .iter()
+        .filter_map(|&id| state.blocks.get(id as usize).filter(|b| b.valid))
+        .filter(|b| b.size <= LARGEST_BLOCK)
+        .map(|b| (b.size as usize).next_multiple_of(VECTOR_BYTES))
+        .sum();
+    let mut bytes = Vec::with_capacity(total);
     let mut base = [0; BLOCKS];
     for &id in used {
         let block = state

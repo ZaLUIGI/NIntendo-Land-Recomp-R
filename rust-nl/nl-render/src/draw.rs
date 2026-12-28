@@ -2,7 +2,7 @@
 
 use crate::api::{NlDraw, NlImage, NlStage, NlVertexStream};
 use crate::arena::ARENA_BYTES;
-use crate::pipelines::PipelineKey;
+use crate::pipelines::{MAX_COLOR_TARGETS, PipelineKey, SmallList};
 use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl::{self, Handle};
@@ -13,28 +13,63 @@ use nl_settings::TextureFiltering;
 use std::borrow::Cow;
 use std::ptr::null;
 
-/// SDL's limit on colour targets.
-const MAX_COLOR_TARGETS: usize = 8;
 const CULL_EVERYTHING: u8 = 3;
 
 struct Attachments {
     /// Texture and whether the guest has a buffer at this place.
-    colors: Vec<(TextureId, bool)>,
+    colors: [(TextureId, bool); MAX_COLOR_TARGETS],
+    color_count: usize,
     depth: Option<TextureId>,
     width: u32,
     height: u32,
 }
 
-struct Geometry<'a> {
-    /// Words, location and whether it steps per instance.
-    streams: Vec<(Cow<'a, [u32]>, u32, bool)>,
-    indices: Cow<'a, [u32]>,
+impl Attachments {
+    fn colors(&self) -> &[(TextureId, bool)] {
+        &self.colors[..self.color_count]
+    }
+}
+
+enum Geometry<'a> {
+    Direct {
+        streams: &'a [NlVertexStream],
+        indices: &'a [u32],
+    },
+    Expanded {
+        /// Words, location and whether it steps per instance.
+        streams: Vec<(Cow<'a, [u32]>, u32, bool)>,
+        indices: Vec<u32>,
+    },
 }
 
 impl Geometry<'_> {
+    fn indices(&self) -> &[u32] {
+        match self {
+            Self::Direct { indices, .. } => indices,
+            Self::Expanded { indices, .. } => indices.as_slice(),
+        }
+    }
+
     fn bytes(&self) -> usize {
-        let streams: usize = self.streams.iter().map(|s| s.0.len() * 4 + 16).sum();
-        streams + self.indices.len() * 4 + 16
+        let streams: usize = match self {
+            Self::Direct { streams, .. } => streams
+                .iter()
+                .map(|s| s.element_count as usize * 16 + 16)
+                .sum(),
+            Self::Expanded { streams, .. } => streams.iter().map(|s| s.0.len() * 4 + 16).sum(),
+        };
+        streams + self.indices().len() * 4 + 16
+    }
+
+    fn attributes(&self) -> SmallList<(u32, bool), 16> {
+        match self {
+            Self::Direct { streams, .. } => {
+                SmallList::from_exact(streams.iter().map(|s| (s.location, s.per_instance)))
+            }
+            Self::Expanded { streams, .. } => {
+                SmallList::from_exact(streams.iter().map(|s| (s.1, s.2)))
+            }
+        }
     }
 }
 
@@ -45,35 +80,27 @@ fn word_bytes(words: &[u32]) -> &[u8] {
 
 unsafe fn geometry(draw: &NlDraw) -> Geometry<'_> {
     let streams: &[NlVertexStream] = unsafe { slice(draw.streams, draw.stream_count as usize) };
+    let indices = unsafe { slice(draw.indices, draw.index_count as usize) };
+    if !draw.rects {
+        return Geometry::Direct { streams, indices };
+    }
     let words: Vec<&[u32]> = streams
         .iter()
         .map(|s| unsafe { slice(s.words, s.element_count as usize * 4) })
         .collect();
-    let indices = unsafe { slice(draw.indices, draw.index_count as usize) };
-    if !draw.rects {
-        return Geometry {
-            streams: streams
-                .iter()
-                .zip(words)
-                .map(|(s, words)| (Cow::Borrowed(words), s.location, s.per_instance))
-                .collect(),
-            indices: Cow::Borrowed(indices),
-        };
-    }
-    let per_vertex: Vec<usize> = (0..streams.len())
-        .filter(|&i| !streams[i].per_instance)
-        .collect();
-    let inputs: Vec<rects::Stream> = per_vertex
+    let inputs: Vec<rects::Stream> = streams
         .iter()
-        .map(|&i| rects::Stream {
-            words: words[i],
-            integer: streams[i].integer,
+        .zip(&words)
+        .filter(|(s, _)| !s.per_instance)
+        .map(|(s, words)| rects::Stream {
+            words,
+            integer: s.integer,
         })
         .collect();
     let position = inputs.iter().position(|s| !s.integer);
     let (expanded, indices) = rects::expand(&inputs, position, indices);
     let mut expanded = expanded.into_iter();
-    Geometry {
+    Geometry::Expanded {
         streams: streams
             .iter()
             .zip(words)
@@ -86,7 +113,7 @@ unsafe fn geometry(draw: &NlDraw) -> Geometry<'_> {
                 (words, s.location, s.per_instance)
             })
             .collect(),
-        indices: Cow::Owned(indices),
+        indices,
     }
 }
 
@@ -95,7 +122,8 @@ impl Renderer {
         let used = &draw.colors[..MAX_COLOR_TARGETS];
         let count = used.iter().rposition(|c| c.bound).map_or(0, |i| i + 1);
         let first = used.iter().find(|c| c.bound).copied();
-        let mut colors = Vec::with_capacity(count);
+        let mut colors = [(0, false); MAX_COLOR_TARGETS];
+        let mut color_count = 0;
         for (slot, image) in used[..count].iter().enumerate() {
             let texture = match (image.bound, first) {
                 (true, _) => self.target(image)?,
@@ -108,21 +136,22 @@ impl Renderer {
                 })?,
                 (false, None) => continue,
             };
-            colors.push((texture, image.bound));
+            colors[color_count] = (texture, image.bound);
+            color_count += 1;
         }
         let depth = if draw.depth.bound {
             Some(self.target(&draw.depth)?)
         } else {
             None
         };
-        let size = colors
-            .first()
-            .map(|c| c.0)
+        let size = (color_count != 0)
+            .then_some(colors[0].0)
             .or(depth)
             .and_then(|id| self.store.get(id))
             .map_or((0, 0), |t| (t.width, t.height));
         Ok(Attachments {
             colors,
+            color_count,
             depth,
             width: size.0,
             height: size.1,
@@ -143,16 +172,17 @@ impl Renderer {
             state.depth_write = false;
             state.stencil_test = false;
         }
+        let mut colors = [(0, false); MAX_COLOR_TARGETS];
+        for (dst, &(id, used)) in colors.iter_mut().zip(attachments.colors()) {
+            *dst = (format(id), used);
+        }
         PipelineKey {
             vertex: draw.vertex.shader.id,
             pixel: (draw.pixel.shader.code.count != 0).then_some(draw.pixel.shader.id),
             state,
-            attributes: geometry.streams.iter().map(|s| (s.1, s.2)).collect(),
-            colors: attachments
-                .colors
-                .iter()
-                .map(|&(id, used)| (format(id), used))
-                .collect(),
+            attributes: geometry.attributes(),
+            colors,
+            color_count: attachments.color_count as u8,
             depth,
         }
     }
@@ -162,9 +192,9 @@ impl Renderer {
         &mut self,
         stage: &NlStage,
         attachments: &Attachments,
-    ) -> Result<Vec<sdl::TextureSamplerBinding>, String> {
+    ) -> Result<SmallList<sdl::TextureSamplerBinding, 16>, String> {
         let bindings = unsafe { slice(stage.bindings, stage.binding_count as usize) };
-        let mut bound = Vec::with_capacity(bindings.len());
+        let mut bound = SmallList::new();
         for binding in bindings {
             let compare = binding.kind == KIND_DEPTH_COMPARE;
             let fits = |t: &crate::renderer::Texture| {
@@ -175,7 +205,7 @@ impl Renderer {
                 id = self.cache.fallbacks[binding.kind.min(KIND_ARRAY) as usize];
             }
             let attached = attachments.depth == Some(id)
-                || attachments.colors.iter().any(|&(color, _)| color == id);
+                || attachments.colors().iter().any(|&(color, _)| color == id);
             if attached {
                 id = self.snapshot(id)?;
             }
@@ -220,7 +250,7 @@ impl Renderer {
         let mut color_count = 0;
         let mut key_buf = [std::ptr::null_mut(); MAX_COLOR_TARGETS + 1];
         let mut key_len = 0;
-        for &(id, _) in &attachments.colors {
+        for &(id, _) in attachments.colors() {
             if let Some(t) = self.store.get(id) {
                 colors[color_count] = color_attachment(t.raw, 0, sdl::LOAD, sdl::Color::default());
                 color_count += 1;
@@ -261,7 +291,7 @@ impl Renderer {
             return Ok(());
         }
         let geometry = unsafe { geometry(draw) };
-        if geometry.indices.is_empty() {
+        if geometry.indices().is_empty() {
             return Ok(());
         }
         unsafe {
@@ -274,7 +304,7 @@ impl Renderer {
             }
         }
         let attachments = self.attachments(draw)?;
-        if attachments.colors.is_empty() && attachments.depth.is_none() {
+        if attachments.color_count == 0 && attachments.depth.is_none() {
             return Ok(());
         }
         let key = self.pipeline_key(draw, &geometry, &attachments);
@@ -296,14 +326,14 @@ impl Renderer {
         unsafe {
             sdl::SDL_DrawGPUIndexedPrimitives(
                 self.batch.pass(),
-                geometry.indices.len() as u32,
+                geometry.indices().len() as u32,
                 draw.instance_count,
                 0,
                 0,
                 0,
             );
         }
-        for &(id, used) in &attachments.colors {
+        for &(id, used) in attachments.colors() {
             if used {
                 self.targets.mark_written(id);
             }
@@ -325,17 +355,29 @@ impl Renderer {
         attachments: &Attachments,
     ) {
         let buffer = self.batch.buffer();
-        let vertex_buffers: Vec<_> = geometry
-            .streams
-            .iter()
-            .map(|(words, _, _)| sdl::BufferBinding {
-                buffer,
-                offset: self.batch.push(word_bytes(words)),
-            })
-            .collect();
+        let mut vertex_buffers: SmallList<sdl::BufferBinding, 16> = SmallList::new();
+        match geometry {
+            Geometry::Direct { streams, .. } => {
+                for s in *streams {
+                    let words = unsafe { slice(s.words, s.element_count as usize * 4) };
+                    vertex_buffers.push(sdl::BufferBinding {
+                        buffer,
+                        offset: self.batch.push(word_bytes(words)),
+                    });
+                }
+            }
+            Geometry::Expanded { streams, .. } => {
+                for (words, _, _) in streams {
+                    vertex_buffers.push(sdl::BufferBinding {
+                        buffer,
+                        offset: self.batch.push(word_bytes(words)),
+                    });
+                }
+            }
+        }
         let index_buffer = sdl::BufferBinding {
             buffer,
-            offset: self.batch.push(word_bytes(&geometry.indices)),
+            offset: self.batch.push(word_bytes(geometry.indices())),
         };
         let [x, y, w, h, near, far] = draw.viewport;
         let viewport = sdl::Viewport {
