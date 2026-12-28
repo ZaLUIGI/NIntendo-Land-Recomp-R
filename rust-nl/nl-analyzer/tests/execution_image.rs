@@ -239,6 +239,7 @@ fn a_processor_is_reset_and_given_the_abi_registers() {
     assert_eq!(cpu.gpr, registers);
     assert_eq!(cpu.fpr, [[0; 2]; 32]);
     assert_eq!(cpu.reservation_address, u32::MAX);
+    assert_eq!(cpu.fpscr, 4);
     assert!(!cpu.reservation_valid);
     assert!(context.running);
 }

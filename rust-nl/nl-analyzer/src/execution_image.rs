@@ -18,6 +18,8 @@ const IMPORT_TAIL_ROOM: u32 = 0x100;
 /// The room below the stack's top that the first frame takes.
 const FIRST_FRAME: u32 = 0x20;
 const NO_RESERVATION: u32 = 0xFFFF_FFFF;
+/// The console starts every thread in the non-IEEE float mode.
+const START_FPSCR: u32 = 4;
 const SYMBOL_OBJECT: u8 = 1;
 const SYMBOL_FUNCTION: u8 = 2;
 
@@ -51,6 +53,7 @@ impl ExecutionImage {
         cpu.gpr[13] = self.sda_base;
         cpu.pc = self.entry_point;
         cpu.reservation_address = NO_RESERVATION;
+        cpu.fpscr = START_FPSCR;
         context.running = true;
     }
 }

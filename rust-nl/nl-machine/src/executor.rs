@@ -9,6 +9,7 @@ use nl_ppc::Memory;
 
 use crate::context::Context;
 use crate::fault::NlFault;
+use crate::float_mode::FloatMode;
 use crate::interpreter;
 use crate::memory_ffi::{NlMemory, state};
 
@@ -433,6 +434,7 @@ pub unsafe fn run_slice(
     unsafe {
         let state = (*executor).state;
         let host = (*state).host;
+        let _mode = FloatMode::of((*context).cpu.fpscr);
         loop {
             if !(*context).running {
                 return NlSliceEnd::Exit;

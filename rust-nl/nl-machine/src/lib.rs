@@ -7,6 +7,7 @@ mod executor;
 mod executor_ffi;
 mod fault;
 mod flat;
+mod float_mode;
 mod interpreter;
 mod memory;
 mod memory_ffi;

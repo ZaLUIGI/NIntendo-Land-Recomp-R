@@ -1,5 +1,5 @@
 use super::{a_form, d_form, double, lane, lanes, refused, set_lanes, x_form};
-use crate::tests::harness::{DATA, Machine};
+use crate::tests::harness::{CODE, DATA, Machine};
 
 #[test]
 fn single_loads_widen_and_update_their_base() {
@@ -224,6 +224,23 @@ fn conversions_round_saturate_and_mark_negative_zero() {
         machine.context.cpu.fpr[6][0] = double(value);
         machine.run_word(x_form(63, 11, 0, 6, 15));
         assert_eq!(machine.context.cpu.fpr[11][0], result, "{value}");
+    }
+}
+
+#[test]
+fn a_tiny_result_is_zero_only_in_the_non_ieee_mode() {
+    let mut machine = Machine::new(&[]);
+    machine
+        .memory
+        .patch32(CODE, a_form(63, 8, 6, 0, 10, 25)) // fmul
+        .unwrap();
+    for (mode, result) in [(0, 1e-200 * 1e-120), (4, 0.0), (0, 1e-200 * 1e-120)] {
+        let cpu = &mut machine.context.cpu;
+        (cpu.pc, cpu.fpscr) = (CODE, mode);
+        (cpu.fpr[6][0], cpu.fpr[10][0]) = (double(1e-200), double(1e-120));
+        let endpoint = cpu.instruction_count + 1;
+        machine.run(endpoint);
+        assert_eq!(lane(&machine, 8), result);
     }
 }
 
