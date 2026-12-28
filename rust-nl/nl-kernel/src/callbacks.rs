@@ -2,6 +2,7 @@
 //! callbacks, and the tasks a call waits for.
 
 use std::ptr;
+use std::sync::LazyLock;
 
 use nl_machine::Context;
 
@@ -19,7 +20,9 @@ fn called_stack(stack: u32) -> u32 {
 }
 
 fn traces_callbacks() -> bool {
-    std::env::var_os("NWIIU_CALLBACK_TRACE").is_some()
+    static TRACES: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("NWIIU_CALLBACK_TRACE").is_some());
+    *TRACES
 }
 
 /// Puts `saved` back into `context`, keeping the instruction count.

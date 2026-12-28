@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use nl_guest::{Guest, Library, Memory};
 use nl_gx2::{Replayed, Shared, call_display_list, is_gx2_gpu_command};
@@ -23,6 +24,11 @@ enum Work {
         call: usize,
     },
     CallDisplayList,
+}
+
+fn traces_display_lists() -> bool {
+    static TRACES: LazyLock<bool> = LazyLock::new(|| std::env::var_os("NWIIU_DL_TRACE").is_some());
+    *TRACES
 }
 
 struct Handler {
@@ -177,7 +183,7 @@ impl Core {
         let (address, size, pc) = unsafe { ((*cpu).cpu.gpr[3], (*cpu).cpu.gpr[4], (*cpu).cpu.pc) };
         self.memory()
             .validate_range(address, size, pc, Access::Read)?;
-        if std::env::var_os("NWIIU_DL_TRACE").is_some() {
+        if traces_display_lists() {
             eprintln!("DLCALL address={address:08X} size={size}");
         }
         // A command's own failure is kept here, past the console's.
