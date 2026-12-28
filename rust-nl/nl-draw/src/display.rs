@@ -9,8 +9,8 @@ use crate::state::NlDrawState;
 use crate::tally::Tally;
 use crate::textures::View;
 use nl_guest::Memory;
-use nl_render::Renderer;
 use nl_render::api::{NlImage, NlRenderConfig};
+use nl_render::{REFRESH, Renderer};
 use nl_shader::pack::{STAGE_PIXEL, STAGE_VERTEX, ShaderPack};
 use nl_surface::{NlSurface, SURFACE_BYTES};
 
@@ -174,9 +174,9 @@ impl Display {
         self.count(shown);
     }
 
-    /// Presents both screens and ends the frame.
-    pub fn swap(&mut self) {
-        self.renderer.swap();
+    /// Presents both screens and ends a frame that stays for `refreshes`.
+    pub fn swap(&mut self, refreshes: u32) {
+        self.renderer.swap(REFRESH * refreshes.max(1));
         self.frame += 1;
     }
 

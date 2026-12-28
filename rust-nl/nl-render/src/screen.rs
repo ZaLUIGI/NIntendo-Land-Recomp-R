@@ -82,6 +82,29 @@ impl Screens {
         })
     }
 
+    pub(crate) fn pictures(&self) -> [TextureId; 2] {
+        self.screens.map(|screen| screen.picture)
+    }
+
+    pub(crate) fn set_pictures(&mut self, pictures: [TextureId; 2]) {
+        for (screen, picture) in self.screens.iter_mut().zip(pictures) {
+            screen.picture = picture;
+        }
+    }
+
+    /// How often the screen that the TV's window is on shows a picture.
+    pub(crate) fn refresh_rate(&self) -> f32 {
+        const COMMON_RATE: f32 = 60.0;
+        // SAFETY: SDL gives null for a window or a display it does not know.
+        let mode = unsafe {
+            let display = sdl::SDL_GetDisplayForWindow(self.screens[0].window);
+            sdl::SDL_GetCurrentDisplayMode(display).as_ref()
+        };
+        mode.map(|mode| mode.refresh_rate)
+            .filter(|rate| *rate > 1.0)
+            .unwrap_or(COMMON_RATE)
+    }
+
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }
@@ -306,7 +329,8 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
-        let mut from = self.store.get(source).ok_or("no colour buffer to show")?;
+        let mut shown = source;
+        let from = self.store.get(source).ok_or("no colour buffer to show")?;
         let screen = *self.screens.screens.get(index).ok_or("no such screen")?;
         let current = self.store.get(screen.picture);
         if current.is_none_or(|p| p.width != width || p.height != height) {
@@ -332,17 +356,29 @@ impl Renderer {
                 blocks: None,
             };
             let written = self.targets.tick();
-            let view = self.view(raw, written)?;
-            from = self.store.get(view).ok_or("no converted copy")?;
+            shown = self.view(raw, written)?;
         }
         let picture = self.screens.screens[index].picture;
-        let to = self.store.get(picture).ok_or("no screen picture")?;
-        self.blit(from.raw, (from.width, from.height), to.raw, (width, height));
-        Ok(())
+        self.convert(shown, picture, [0, 1, 2, 3])
     }
 
-    pub fn swap(&mut self) {
+    /// Ends a frame that the game shows for `length`.
+    pub fn swap(&mut self, length: Duration) {
         self.batch.end_pass();
+        let fills = self.fills_between(length);
+        if !fills {
+            self.present_screens();
+        }
+        self.batch.submit(false);
+        self.renew_kept_vertices();
+        self.finish_recording(length, fills);
+        self.frame += 1;
+        if self.between.is_none() {
+            self.hold_to_cap();
+        }
+    }
+
+    pub(crate) fn present_screens(&mut self) {
         // The TV's swapchain sets the pace; the GamePad never holds it back.
         match self.settings.display.gamepad_layout {
             GamepadLayout::Window => {
@@ -357,10 +393,10 @@ impl Renderer {
                 self.present(0, 0, true, Some(1));
             }
         }
-        self.batch.submit(false);
-        self.renew_kept_vertices();
-        self.frame += 1;
+        self.count_picture();
+    }
 
+    fn hold_to_cap(&mut self) {
         let cap = self.settings.display.frame_cap;
         if cap > 0 && !self.screens.is_hidden() {
             let interval = Duration::from_secs_f64(1.0 / f64::from(cap));
@@ -376,7 +412,9 @@ impl Renderer {
                 self.screens.next_frame_at = Some(now);
             }
         }
+    }
 
+    fn count_picture(&mut self) {
         if self.settings.display.fps_counter != FpsCounter::Off && !self.screens.is_hidden() {
             self.screens.fps_frames += 1;
             let elapsed = self.screens.fps_started.elapsed();

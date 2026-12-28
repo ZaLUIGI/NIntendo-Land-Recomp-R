@@ -4,6 +4,8 @@
 pub mod api;
 mod arena;
 mod audio;
+mod between;
+mod blend;
 mod convert;
 mod draw;
 mod fast_hash;
@@ -13,6 +15,7 @@ mod input;
 mod layered;
 mod layout;
 mod pipelines;
+mod recording;
 mod rects;
 mod renderer;
 mod screen;
@@ -25,6 +28,7 @@ mod textures;
 mod title;
 mod vertices;
 
+pub use between::REFRESH;
 pub use fast_hash::FastMap;
 pub use renderer::{Renderer, TextureId};
 pub use textures::hash_bytes;

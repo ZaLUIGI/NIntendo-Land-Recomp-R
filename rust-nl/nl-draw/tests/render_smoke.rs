@@ -297,7 +297,7 @@ fn check_srgb_and_plain_share_memory(renderer: &mut Renderer, shaders: &Shaders,
     };
     let shown = renderer.find_texture(&key);
     renderer.scan_out(0, shown.handle, 64, 64).unwrap();
-    renderer.swap();
+    renderer.swap(nl_render::REFRESH);
     let mut pixels = vec![0u8; 64 * 64 * 4];
     renderer.read_screen(0, &mut pixels).unwrap();
     let outside = &pixels[(8 * 64 + 56) * 4..][..3];
@@ -329,7 +329,7 @@ fn check_drawn_blocks(
     let shown = renderer.find_texture(&key);
     assert!(shown.state == NlTextureState::Ready && shown.handle != 0);
     renderer.scan_out(0, shown.handle, 64, 64).unwrap();
-    renderer.swap();
+    renderer.swap(nl_render::REFRESH);
     let mut pixels = vec![0u8; 64 * 64 * 4];
     renderer.read_screen(0, &mut pixels).unwrap();
     let at = |x: usize, y: usize| {
@@ -401,7 +401,7 @@ fn headless_renderer_draws_and_unpacks_surfaces() {
     let shown = renderer.find_texture(&key);
     assert!(shown.state == NlTextureState::Ready && shown.handle != 0);
     renderer.scan_out(0, shown.handle, 64, 64).unwrap();
-    renderer.swap();
+    renderer.swap(nl_render::REFRESH);
     let mut pixels = vec![0u8; 64 * 64 * 4];
     renderer.read_screen(0, &mut pixels).unwrap();
     let at = |x: usize, y: usize| {

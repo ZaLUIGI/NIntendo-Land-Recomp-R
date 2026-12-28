@@ -1,8 +1,9 @@
 //! The renderer's state and the textures it owns.
 
 use crate::api::{NlRenderConfig, NlSpirv};
-use crate::arena::Batch;
+use crate::arena::{ARENA_BYTES, Batch};
 use crate::audio::Audio;
+use crate::between::Between;
 use crate::gpu::{Gpu, TextureShape, View};
 use crate::input::Input;
 use crate::pipelines::Pipelines;
@@ -64,6 +65,8 @@ pub struct Renderer {
     pub gpu: Gpu,
     pub batch: Batch,
     pub kept_vertices: KeptVertices,
+    /// None unless pictures are drawn between the game's frames.
+    pub between: Option<Between>,
     pub store: Store,
     pub cache: Cache,
     pub targets: Targets,
@@ -76,6 +79,8 @@ pub struct Renderer {
     pub has_d24: bool,
     /// The attachments of the open render pass.
     pub pass_key: Vec<Handle>,
+    /// The registers each stage has in the open render pass.
+    pub pushed: [Vec<u32>; 2],
 }
 
 /// # Safety
@@ -137,8 +142,9 @@ impl Renderer {
         });
         let mut renderer = Self {
             gpu,
-            batch: Batch::new(gpu)?,
+            batch: Batch::new(gpu, ARENA_BYTES)?,
             kept_vertices: KeptVertices::new(gpu)?,
+            between: None,
             store: Store::default(),
             cache: Cache::default(),
             targets: Targets::default(),
@@ -150,10 +156,14 @@ impl Renderer {
             frame: 1,
             has_d24,
             pass_key: Vec::new(),
+            pushed: Default::default(),
         };
         renderer.create_fallbacks()?;
         if config.windows {
             renderer.open_controls_and_sound();
+            if renderer.settings.display.interpolation {
+                renderer.between = Some(Between::new(gpu)?);
+            }
         }
         Ok(renderer)
     }
@@ -179,6 +189,14 @@ impl Renderer {
     }
 
     pub fn release_texture(&mut self, id: TextureId) {
+        if let Some(recording) = self.recorder() {
+            recording.released.push(id);
+        } else {
+            self.free_texture(id);
+        }
+    }
+
+    pub(crate) fn free_texture(&mut self, id: TextureId) {
         if let Some(texture) = self.store.remove(id) {
             unsafe { sdl::SDL_ReleaseGPUTexture(self.gpu.device, texture.raw) };
         }
@@ -190,6 +208,9 @@ impl Drop for Renderer {
         self.input.release();
         self.audio.release();
         self.batch.release();
+        if let Some(between) = &mut self.between {
+            between.release();
+        }
         self.kept_vertices.release(self.gpu);
         self.screens.release(self.gpu);
         self.pipelines.release(self.gpu);

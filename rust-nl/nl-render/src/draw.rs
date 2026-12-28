@@ -2,7 +2,9 @@
 
 use crate::api::{NlDraw, NlImage, NlStage, NlVertexStream};
 use crate::arena::{ARENA_BYTES, word_bytes};
+use crate::between::draw_key;
 use crate::pipelines::{MAX_COLOR_TARGETS, PipelineKey, SmallList};
+use crate::recording::{Attachments, DrawStep, REGISTER_WORDS, StageData, VertexData};
 use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl::{self, Handle};
@@ -11,24 +13,9 @@ use crate::targets::{ViewKey, color_attachment, depth_attachment};
 use crate::textures::{KIND_ARRAY, KIND_DEPTH_COMPARE, suits_kind};
 use nl_settings::TextureFiltering;
 use std::borrow::Cow;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 
 const CULL_EVERYTHING: u8 = 3;
-
-struct Attachments {
-    /// Texture and whether the guest has a buffer at this place.
-    colors: [(TextureId, bool); MAX_COLOR_TARGETS],
-    color_count: usize,
-    depth: Option<TextureId>,
-    width: u32,
-    height: u32,
-}
-
-impl Attachments {
-    fn colors(&self) -> &[(TextureId, bool)] {
-        &self.colors[..self.color_count]
-    }
-}
 
 enum Geometry<'a> {
     Direct {
@@ -187,7 +174,7 @@ impl Renderer {
         &mut self,
         stage: &NlStage,
         attachments: &Attachments,
-    ) -> Result<SmallList<sdl::TextureSamplerBinding, 16>, String> {
+    ) -> Result<SmallList<(TextureId, usize), 16>, String> {
         let bindings = unsafe { slice(stage.bindings, stage.binding_count as usize) };
         let mut bound = SmallList::new();
         for binding in bindings {
@@ -204,7 +191,7 @@ impl Renderer {
             if attached {
                 id = self.snapshot(id)?;
             }
-            let texture = self.store.get(id).ok_or("no texture to bind")?;
+            self.store.get(id).ok_or("no texture to bind")?;
             let sampler_state = override_sampler(
                 binding.sampler,
                 self.settings.graphics.anisotropy,
@@ -212,10 +199,7 @@ impl Renderer {
                 compare,
             );
             let sampler = self.pipelines.sampler(self.gpu, &sampler_state, compare)?;
-            bound.push(sdl::TextureSamplerBinding {
-                texture: texture.raw,
-                sampler,
-            });
+            bound.push((id, sampler as usize));
         }
         Ok(bound)
     }
@@ -275,6 +259,7 @@ impl Renderer {
             )
         };
         self.batch.set_pass(pass);
+        self.pushed.iter_mut().for_each(Vec::clear);
         self.pass_key.clear();
         self.pass_key.extend_from_slice(&key_buf[..key_len]);
     }
@@ -315,18 +300,43 @@ impl Renderer {
         let vertex_textures = self.bindings(&draw.vertex, &attachments)?;
         let pixel_textures = self.bindings(&draw.pixel, &attachments)?;
 
-        self.begin_pass(&attachments);
-        self.record(draw, pipeline, &geometry, &attachments);
-        self.bind_stages(draw, &vertex_textures, &pixel_textures);
-        unsafe {
-            sdl::SDL_DrawGPUIndexedPrimitives(
-                self.batch.pass(),
-                geometry.indices().len() as u32,
-                draw.instance_count,
-                0,
-                0,
-                0,
-            );
+        let vertices = self.push_vertices(&geometry);
+        let indices = sdl::BufferBinding {
+            buffer: self.batch.buffer(),
+            offset: self.batch.push(word_bytes(geometry.indices())),
+        };
+        let [x, y, w, h, near, far] = draw.viewport;
+        let [r, g, b, a] = draw.blend_constant;
+        let step = DrawStep {
+            key: draw_key(draw, [&vertex_textures, &pixel_textures]),
+            pipeline,
+            viewport: sdl::Viewport {
+                x,
+                y,
+                w,
+                h,
+                min_depth: near.clamp(0.0, 1.0),
+                max_depth: far.clamp(0.0, 1.0),
+            },
+            scissor: clip_scissor(draw.scissor, attachments.width, attachments.height),
+            blend_constant: sdl::Color { r, g, b, a },
+            stencil_reference: draw.stencil_reference,
+            vertices,
+            indices,
+            index_count: geometry.indices().len() as u32,
+            instance_count: draw.instance_count,
+            stages: [
+                self.push_stage(&draw.vertex, vertex_textures),
+                self.push_stage(&draw.pixel, pixel_textures),
+            ],
+            attachments,
+        };
+        let registers = [&draw.vertex, &draw.pixel]
+            .map(|stage| unsafe { slice(stage.registers, REGISTER_WORDS) });
+        self.issue(&step, registers);
+        let attachments = step.attachments.clone();
+        if let Some(recording) = self.recorder() {
+            recording.draw(step, registers);
         }
         for &(id, used) in attachments.colors() {
             if used {
@@ -341,64 +351,84 @@ impl Renderer {
         Ok(())
     }
 
-    /// The pipeline, fixed-function values and geometry of the draw.
-    fn record(
-        &mut self,
-        draw: &NlDraw,
-        pipeline: Handle,
-        geometry: &Geometry,
-        attachments: &Attachments,
-    ) {
+    fn push_vertices(&mut self, geometry: &Geometry) -> SmallList<VertexData, 16> {
         let buffer = self.batch.buffer();
-        let mut vertex_buffers: SmallList<sdl::BufferBinding, 16> = SmallList::new();
+        let mut vertices = SmallList::new();
         match geometry {
             Geometry::Direct { streams, .. } => {
                 for s in *streams {
                     if s.kept {
-                        vertex_buffers.push(sdl::BufferBinding {
-                            buffer: self.kept_vertices.buffer,
-                            offset: s.place,
+                        vertices.push(VertexData {
+                            binding: sdl::BufferBinding {
+                                buffer: self.kept_vertices.buffer,
+                                offset: s.place,
+                            },
+                            float_bytes: 0,
                         });
                         continue;
                     }
                     let words = unsafe { slice(s.words, s.element_count as usize * 4) };
-                    vertex_buffers.push(sdl::BufferBinding {
-                        buffer,
-                        offset: self.batch.push(word_bytes(words)),
-                    });
+                    vertices.push(self.push_floats(buffer, words, !s.integer));
                 }
             }
             Geometry::Expanded { streams, .. } => {
                 for (words, _, _) in streams {
-                    vertex_buffers.push(sdl::BufferBinding {
-                        buffer,
-                        offset: self.batch.push(word_bytes(words)),
-                    });
+                    vertices.push(self.push_floats(buffer, words, false));
                 }
             }
         }
-        let index_buffer = sdl::BufferBinding {
-            buffer,
-            offset: self.batch.push(word_bytes(geometry.indices())),
-        };
-        let [x, y, w, h, near, far] = draw.viewport;
-        let viewport = sdl::Viewport {
-            x,
-            y,
-            w,
-            h,
-            min_depth: near.clamp(0.0, 1.0),
-            max_depth: far.clamp(0.0, 1.0),
-        };
-        let scissor = clip_scissor(draw.scissor, attachments.width, attachments.height);
-        let [r, g, b, a] = draw.blend_constant;
+        vertices
+    }
+
+    fn push_floats(&mut self, buffer: Handle, words: &[u32], floats: bool) -> VertexData {
+        let bytes = word_bytes(words);
+        VertexData {
+            binding: sdl::BufferBinding {
+                buffer,
+                offset: self.batch.push(bytes),
+            },
+            float_bytes: if floats { bytes.len() as u32 } else { 0 },
+        }
+    }
+
+    fn push_stage(
+        &mut self,
+        stage: &NlStage,
+        textures: SmallList<(TextureId, usize), 16>,
+    ) -> Option<StageData> {
+        if stage.shader.code.count == 0 {
+            return None;
+        }
+        let mut parameters = stage.parameters;
+        let blocks = (stage.shader.storage_count != 0).then(|| {
+            let blocks = unsafe { slice(stage.blocks, stage.block_bytes) };
+            let offset = self.batch.push(blocks);
+            // Storage buffers bind whole, so the blocks' place in the
+            // arena goes into their bases, counted in vec4s.
+            let base = (offset / 16) as i32;
+            parameters.block_base = parameters.block_base.map(|b| b + base);
+            (offset, blocks.len() as u32)
+        });
+        Some(StageData {
+            parameters,
+            buffer: self.batch.buffer(),
+            blocks,
+            textures,
+        })
+    }
+
+    /// Has the GPU do a draw whose data is in its buffers.
+    pub(crate) fn issue(&mut self, step: &DrawStep, registers: [&[u32]; 2]) {
+        self.begin_pass(&step.attachments);
+        let vertex_buffers: SmallList<sdl::BufferBinding, 16> =
+            SmallList::from_exact(step.vertices.iter().map(|data| data.binding));
         let pass = self.batch.pass();
         unsafe {
-            sdl::SDL_BindGPUGraphicsPipeline(pass, pipeline);
-            sdl::SDL_SetGPUViewport(pass, &viewport);
-            sdl::SDL_SetGPUScissor(pass, &scissor);
-            sdl::SDL_SetGPUBlendConstants(pass, sdl::Color { r, g, b, a });
-            sdl::SDL_SetGPUStencilReference(pass, draw.stencil_reference);
+            sdl::SDL_BindGPUGraphicsPipeline(pass, step.pipeline);
+            sdl::SDL_SetGPUViewport(pass, &step.viewport);
+            sdl::SDL_SetGPUScissor(pass, &step.scissor);
+            sdl::SDL_SetGPUBlendConstants(pass, step.blend_constant);
+            sdl::SDL_SetGPUStencilReference(pass, step.stencil_reference);
             if !vertex_buffers.is_empty() {
                 sdl::SDL_BindGPUVertexBuffers(
                     pass,
@@ -407,68 +437,68 @@ impl Renderer {
                     vertex_buffers.len() as u32,
                 );
             }
-            sdl::SDL_BindGPUIndexBuffer(pass, &index_buffer, sdl::INDEX_32BIT);
+            sdl::SDL_BindGPUIndexBuffer(pass, &step.indices, sdl::INDEX_32BIT);
+        }
+        for (slot, stage) in step.stages.iter().enumerate() {
+            if let Some(stage) = stage {
+                self.bind_stage(stage, slot, registers[slot]);
+            }
+        }
+        unsafe {
+            sdl::SDL_DrawGPUIndexedPrimitives(pass, step.index_count, step.instance_count, 0, 0, 0);
         }
     }
 
-    fn bind_stages(
-        &mut self,
-        draw: &NlDraw,
-        vertex_textures: &[sdl::TextureSamplerBinding],
-        pixel_textures: &[sdl::TextureSamplerBinding],
-    ) {
+    fn bind_stage(&mut self, stage: &StageData, slot: usize, registers: &[u32]) {
         let pass = self.batch.pass();
         let commands = self.batch.commands();
-        let buffer = self.batch.buffer();
-        for (stage, textures, vertex) in [
-            (&draw.vertex, vertex_textures, true),
-            (&draw.pixel, pixel_textures, false),
-        ] {
-            if stage.shader.code.count == 0 {
-                continue;
-            }
-            let mut parameters = stage.parameters;
-            if stage.shader.storage_count != 0 {
-                let blocks = unsafe { slice(stage.blocks, stage.block_bytes) };
-                // Storage buffers bind whole, so the blocks' place in the
-                // arena goes into their bases, counted in vec4s.
-                let base = (self.batch.push(blocks) / 16) as i32;
-                parameters.block_base = parameters.block_base.map(|b| b + base);
-            }
-            let count = textures.len() as u32;
-            let (push, samplers, storage): (PushUniform, BindSamplers, BindStorage) = if vertex {
-                (
-                    sdl::SDL_PushGPUVertexUniformData,
-                    sdl::SDL_BindGPUVertexSamplers,
-                    sdl::SDL_BindGPUVertexStorageBuffers,
-                )
-            } else {
-                (
-                    sdl::SDL_PushGPUFragmentUniformData,
-                    sdl::SDL_BindGPUFragmentSamplers,
-                    sdl::SDL_BindGPUFragmentStorageBuffers,
-                )
-            };
-            unsafe {
-                push(commands, 0, stage.registers.cast(), REGISTER_BYTES);
+        let textures: SmallList<sdl::TextureSamplerBinding, 16> =
+            SmallList::from_exact(stage.textures.iter().map(|&(id, sampler)| {
+                sdl::TextureSamplerBinding {
+                    texture: self.store.get(id).map_or(null_mut(), |t| t.raw),
+                    sampler: sampler as Handle,
+                }
+            }));
+        let count = textures.len() as u32;
+        let (push, samplers, storage): (PushUniform, BindSamplers, BindStorage) = if slot == 0 {
+            (
+                sdl::SDL_PushGPUVertexUniformData,
+                sdl::SDL_BindGPUVertexSamplers,
+                sdl::SDL_BindGPUVertexStorageBuffers,
+            )
+        } else {
+            (
+                sdl::SDL_PushGPUFragmentUniformData,
+                sdl::SDL_BindGPUFragmentSamplers,
+                sdl::SDL_BindGPUFragmentStorageBuffers,
+            )
+        };
+        unsafe {
+            if self.pushed[slot] != registers {
+                self.pushed[slot].clear();
+                self.pushed[slot].extend_from_slice(registers);
                 push(
                     commands,
-                    1,
-                    std::ptr::from_ref(&parameters).cast(),
-                    std::mem::size_of_val(&parameters) as u32,
+                    0,
+                    registers.as_ptr().cast(),
+                    size_of_val(registers) as u32,
                 );
-                if count != 0 {
-                    samplers(pass, 0, textures.as_ptr(), count);
-                }
-                if stage.shader.storage_count != 0 {
-                    storage(pass, 0, &buffer, 1);
-                }
+            }
+            push(
+                commands,
+                1,
+                std::ptr::from_ref(&stage.parameters).cast(),
+                size_of_val(&stage.parameters) as u32,
+            );
+            if count != 0 {
+                samplers(pass, 0, textures.as_ptr(), count);
+            }
+            if stage.blocks.is_some() {
+                storage(pass, 0, &stage.buffer, 1);
             }
         }
     }
 }
-
-const REGISTER_BYTES: u32 = 4096;
 
 type PushUniform = unsafe extern "C" fn(Handle, u32, *const std::ffi::c_void, u32);
 type BindSamplers = unsafe extern "C" fn(Handle, u32, *const sdl::TextureSamplerBinding, u32);

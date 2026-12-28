@@ -1,0 +1,450 @@
+//! Pictures between two of the game's frames. The newer frame is drawn again
+//! into textures of its own, with everything that moved partway there.
+
+use std::time::{Duration, Instant};
+
+use crate::api::{NlDraw, NlImage};
+use crate::arena::{Batch, FRAMES_IN_FLIGHT, word_bytes};
+use crate::blend::{blend, picks_another};
+use crate::convert::FIRST;
+use crate::fast_hash::FastMap;
+use crate::gpu::{Gpu, TextureShape, View};
+use crate::pipelines::SmallList;
+use crate::recording::{DrawStep, Recording, Step, VertexData};
+use crate::renderer::{Renderer, TextureId};
+use crate::sdl;
+
+/// How long the console's screen shows a picture.
+pub const REFRESH: Duration = Duration::from_nanos(1_000_000_000 / 60);
+/// Room for what moved in one picture.
+const MOVED_BYTES: usize = 8 << 20;
+const IDENTITY: [u8; 4] = [0, 1, 2, 3];
+/// With fewer of its draws found in the older frame, the scene is another.
+const LEAST_PARTNERS: usize = 2;
+/// How much of the way to the game's own timing each frame goes.
+const TIMING_WEIGHT: f64 = 0.1;
+
+pub struct Between {
+    /// The frame that is being drawn.
+    pub now: Recording,
+    newer: Recording,
+    older: Recording,
+    partners: Vec<Option<usize>>,
+    /// One for each step of the newer frame.
+    moves: Vec<Moves>,
+    /// Where the pictures are drawn in place of the game's textures.
+    stand_ins: FastMap<TextureId, TextureId>,
+    batch: Batch,
+    playable: bool,
+    /// The newer frame went to the GPU in one part.
+    whole: bool,
+    /// Places in the buffer of kept vertices are good for one generation.
+    generation: u64,
+    started: Option<Instant>,
+    length: Duration,
+    next_picture: Instant,
+    interval: Duration,
+    /// The newer frame itself has been shown.
+    finished: bool,
+}
+
+impl Between {
+    pub fn new(gpu: Gpu) -> Result<Self, String> {
+        Ok(Self {
+            now: Recording::default(),
+            newer: Recording::default(),
+            older: Recording::default(),
+            partners: Vec::new(),
+            moves: Vec::new(),
+            stand_ins: FastMap::default(),
+            batch: Batch::new(gpu, MOVED_BYTES)?,
+            playable: false,
+            whole: false,
+            generation: 0,
+            started: None,
+            length: Duration::ZERO,
+            next_picture: Instant::now(),
+            interval: Duration::ZERO,
+            finished: true,
+        })
+    }
+
+    pub fn release(&mut self) {
+        self.batch.release();
+    }
+
+    /// Sets when the way to the newer frame begins. The game's frames come a
+    /// little early or late, which the motion should not show.
+    fn start(&mut self, now: Instant, length: Duration) {
+        let expected = self.started.map(|started| started + self.length);
+        self.started = Some(match expected {
+            Some(expected) if now > expected && now - expected < length / 2 => {
+                expected + (now - expected).mul_f64(TIMING_WEIGHT)
+            }
+            Some(expected) if expected >= now && expected - now < length / 2 => {
+                expected - (expected - now).mul_f64(TIMING_WEIGHT)
+            }
+            _ => now,
+        });
+        self.length = length;
+    }
+
+    /// How much of the way to the newer frame is over.
+    fn part(&self, now: Instant) -> f32 {
+        let Some(started) = self.started else {
+            return 1.0;
+        };
+        let gone = now.saturating_duration_since(started).as_secs_f32();
+        (gone / self.length.as_secs_f32()).min(1.0)
+    }
+}
+
+impl Renderer {
+    pub fn recorder(&mut self) -> Option<&mut Recording> {
+        self.between.as_mut().map(|between| &mut between.now)
+    }
+
+    /// When the next picture is due and by when it must be shown, or none if
+    /// there is nothing new to show.
+    pub fn next_picture(&self) -> Option<(Instant, Instant)> {
+        let between = self.between.as_ref()?;
+        let due = between.next_picture;
+        (!between.finished).then_some((due, due + between.interval))
+    }
+
+    /// Whether the screen shows more than one picture in `length`.
+    pub(crate) fn fills_between(&mut self, length: Duration) -> bool {
+        const TOLERANCE: f32 = 1.05;
+        let cap = self.settings.display.frame_cap;
+        let mut rate = self.screens.refresh_rate();
+        if cap > 0 {
+            rate = rate.min(cap as f32);
+        }
+        let Some(between) = &mut self.between else {
+            return false;
+        };
+        between.interval = Duration::from_secs_f32(1.0 / rate);
+        between.interval.mul_f32(TOLERANCE) < length
+    }
+
+    /// Takes the frame that has just been submitted as the newer one, which
+    /// the game shows for `length`. It is on the screens already unless it
+    /// has to be `shown` later.
+    pub(crate) fn finish_recording(&mut self, length: Duration, shown: bool) {
+        let generation = self.kept_vertices.generation;
+        // The offsets of a frame that went in parts lead into several arenas.
+        let whole = std::mem::take(&mut self.batch.submits) == 1;
+        let Some(between) = self.between.as_mut() else {
+            return;
+        };
+        std::mem::swap(&mut between.older, &mut between.newer);
+        std::mem::swap(&mut between.newer, &mut between.now);
+        between.now.clear();
+        std::mem::swap(&mut between.newer.bytes, &mut self.batch.sent);
+        between.partners = between.newer.partners(&between.older);
+        let draws = between.partners.iter().zip(&between.newer.steps);
+        let draws = draws.filter(|(_, step)| matches!(step, Step::Draw(..)));
+        let found = between.partners.iter().flatten().count();
+        let same_scene = found * LEAST_PARTNERS > draws.count();
+        between.playable = whole && between.whole && same_scene && between.generation == generation;
+        between.whole = whole;
+        between.generation = generation;
+        between.finished = !shown;
+        between.start(Instant::now(), length);
+        for texture in std::mem::take(&mut between.older.released) {
+            let stand_in = self
+                .between
+                .as_mut()
+                .and_then(|between| between.stand_ins.remove(&texture));
+            self.free_texture(texture);
+            if let Some(stand_in) = stand_in {
+                self.free_texture(stand_in);
+            }
+        }
+        if shown {
+            self.make_stand_ins();
+        }
+        if let Some(between) = self.between.as_mut().filter(|between| between.playable) {
+            between.prepare();
+        }
+    }
+
+    fn make_stand_ins(&mut self) {
+        let Some(between) = &self.between else {
+            return;
+        };
+        let written = between.newer.written.keys().copied();
+        let missing: Vec<_> = written
+            .filter(|id| !between.stand_ins.contains_key(id))
+            .collect();
+        for id in missing {
+            let made = self.make_stand_in(id);
+            let Some(between) = self.between.as_mut() else {
+                return;
+            };
+            match made {
+                Some(stand_in) => {
+                    between.stand_ins.insert(id, stand_in);
+                }
+                None => between.playable = false,
+            }
+        }
+    }
+
+    fn make_stand_in(&mut self, id: TextureId) -> Option<TextureId> {
+        let like = self.store.get(id)?;
+        let attachment = if like.depth {
+            sdl::USAGE_DEPTH_TARGET
+        } else {
+            sdl::USAGE_COLOR_TARGET
+        };
+        let shape = TextureShape {
+            format: like.format,
+            usage: sdl::USAGE_SAMPLER | attachment,
+            width: like.width,
+            height: like.height,
+            levels: 1,
+            view: View::Flat,
+        };
+        self.create_texture(&shape).ok()
+    }
+
+    /// Shows the way to the newer frame as far as it is over by now.
+    pub fn show_picture(&mut self) {
+        // The game's own frame has used the arena that the draws are in.
+        let overtaken = self.batch.submits >= FRAMES_IN_FLIGHT - 1;
+        let Some(mut between) = self.between.take() else {
+            return;
+        };
+        let started = Instant::now();
+        let part = between.part(started);
+        std::mem::swap(&mut self.batch, &mut between.batch);
+        let pass_key = std::mem::take(&mut self.pass_key);
+        let mut took = Duration::ZERO;
+        if part >= 1.0 {
+            self.present_screens();
+            between.finished = true;
+        } else if between.playable && !overtaken {
+            self.replay(&between, part);
+            took = started.elapsed();
+            let pictures = self.screens.pictures();
+            self.screens
+                .set_pictures(pictures.map(|id| between.stand_in(id)));
+            self.present_screens();
+            self.screens.set_pictures(pictures);
+        }
+        self.batch.submit(false);
+        self.pass_key = pass_key;
+        self.pushed.iter_mut().for_each(Vec::clear);
+        std::mem::swap(&mut self.batch, &mut between.batch);
+        // The game's own frame gets at least as much of the time.
+        let due = between.next_picture + between.interval;
+        between.next_picture = due.max(Instant::now() + took);
+        self.between = Some(between);
+    }
+
+    fn replay(&mut self, between: &Between, part: f32) {
+        for (&id, &goes_on) in &between.newer.written {
+            if goes_on {
+                // A texture that cannot be copied starts as it was left.
+                let _ = self.convert(id, between.stand_in(id), IDENTITY);
+            }
+        }
+        let mut scratch = Vec::new();
+        for (index, step) in between.newer.steps.iter().enumerate() {
+            match step {
+                Step::Draw(..) => self.replay_draw(between, index, part, &mut scratch),
+                Step::ClearColor(texture, color) => self.clear_color_texture(*texture, *color),
+                Step::ClearDepth {
+                    texture,
+                    depth,
+                    stencil,
+                    clears,
+                } => self.clear_depth_texture(*texture, *depth, *stencil, clears.0, clears.1),
+                Step::Convert {
+                    source,
+                    destination,
+                    select,
+                    blocks,
+                } => {
+                    // It worked for the frame itself.
+                    let _ = match blocks {
+                        Some(blocks) => {
+                            self.unpack_blocks(*source, *blocks, *destination, FIRST, *select)
+                        }
+                        None => self.convert(*source, *destination, *select),
+                    };
+                }
+            }
+        }
+    }
+
+    fn replay_draw(&mut self, between: &Between, index: usize, part: f32, scratch: &mut Vec<u8>) {
+        let Some((draw, places)) = between.newer.draw_at(index) else {
+            return;
+        };
+        let registers = places.map(|place| between.newer.registers_at(place));
+        let room = moved_bytes(draw);
+        if !self.batch.room_for(room) {
+            self.batch.submit(false);
+        }
+        let older = between.partners[index].and_then(|at| between.older.draw_at(at));
+        let (Some((older, older_places)), true) = (older, self.batch.room_for(room)) else {
+            return self.issue(draw, registers);
+        };
+        let moves = &between.moves[index];
+        if !moves.any() {
+            return self.issue(draw, registers);
+        }
+        let mut draw = draw.clone();
+        let buffer = self.batch.buffer();
+        if moves.vertices {
+            let pairs = older.vertices.iter().zip(draw.vertices.iter());
+            let blended = pairs.map(|(from, to)| {
+                if to.float_bytes == 0 {
+                    return *to;
+                }
+                let (from, new) = between.parts(from.place(), to.place());
+                blend(from, new, part, scratch);
+                VertexData {
+                    binding: sdl::BufferBinding {
+                        buffer,
+                        offset: self.batch.push(scratch),
+                    },
+                    ..*to
+                }
+            });
+            draw.vertices = SmallList::from_exact(blended);
+        }
+        for (slot, stage) in draw.stages.iter_mut().enumerate() {
+            let from = older.stages[slot].as_ref().and_then(|stage| stage.blocks);
+            let (Some(stage), Some(from), true) = (stage, from, moves.blocks[slot]) else {
+                continue;
+            };
+            let Some(to) = stage.blocks else {
+                continue;
+            };
+            let (from, new) = between.parts(from, to);
+            blend(from, new, part, scratch);
+            let by = (self.batch.push(scratch) / 16) as i32 - (to.0 / 16) as i32;
+            stage.parameters.block_base = stage.parameters.block_base.map(|base| base + by);
+            stage.buffer = buffer;
+        }
+        let blended: [Vec<u32>; 2] = std::array::from_fn(|slot| {
+            if !moves.registers[slot] {
+                return Vec::new();
+            }
+            let from = between.older.registers_at(older_places[slot]);
+            blend(word_bytes(from), word_bytes(registers[slot]), part, scratch);
+            let words = scratch.as_chunks::<4>().0.iter();
+            words.map(|word| u32::from_le_bytes(*word)).collect()
+        });
+        let registers = std::array::from_fn(|slot| match moves.registers[slot] {
+            true => blended[slot].as_slice(),
+            false => registers[slot],
+        });
+        self.issue(&draw, registers);
+    }
+}
+
+/// Which of a draw's data differ from the older frame's.
+#[derive(Default)]
+struct Moves {
+    vertices: bool,
+    blocks: [bool; 2],
+    registers: [bool; 2],
+}
+
+impl Moves {
+    fn any(&self) -> bool {
+        self.vertices || self.blocks != [false; 2] || self.registers != [false; 2]
+    }
+}
+
+/// Room for all of a draw's data that may have to be sent again.
+fn moved_bytes(draw: &DrawStep) -> usize {
+    let vertices = draw.vertices.iter().map(|data| data.float_bytes);
+    let stages = draw.stages.iter().flatten();
+    let blocks = stages
+        .filter_map(|stage| stage.blocks)
+        .map(|(_, size)| size);
+    vertices.chain(blocks).map(|size| size as usize + 16).sum()
+}
+
+/// Can be blended, and is worth it.
+fn moved<T: PartialEq>((from, to): (&[T], &[T])) -> bool {
+    from.len() == to.len() && from != to
+}
+
+impl Between {
+    /// The texture itself if the frame only reads it.
+    fn stand_in(&self, id: TextureId) -> TextureId {
+        if self.newer.written.contains_key(&id) {
+            self.stand_ins.get(&id).copied().unwrap_or(id)
+        } else {
+            id
+        }
+    }
+
+    /// The same data in the older and the newer frame.
+    fn parts(&self, from: (u32, u32), to: (u32, u32)) -> (&[u8], &[u8]) {
+        (self.older.part(from), self.newer.part(to))
+    }
+
+    /// Does the work that all pictures on the way to the newer frame share.
+    fn prepare(&mut self) {
+        let moves = self.partners.iter().enumerate();
+        self.moves = moves
+            .map(|(index, partner)| {
+                partner.map_or_else(Moves::default, |partner| self.moves(partner, index))
+            })
+            .collect();
+        let mut steps = std::mem::take(&mut self.newer.steps);
+        for step in &mut steps {
+            step.for_each_texture(|id| *id = self.stand_in(*id));
+        }
+        self.newer.steps = steps;
+    }
+
+    fn moves(&self, partner: usize, index: usize) -> Moves {
+        let older = self.older.draw_at(partner);
+        let (Some((from, from_places)), Some((to, to_places))) = (older, self.newer.draw_at(index))
+        else {
+            return Moves::default();
+        };
+        let streams = || {
+            let pairs = from.vertices.iter().zip(to.vertices.iter());
+            pairs
+                .filter(|(_, to)| to.float_bytes != 0)
+                .map(|(from, to)| self.parts(from.place(), to.place()))
+        };
+        let blocks = |slot: usize| {
+            let from = from.stages[slot].as_ref()?.blocks?;
+            Some(moved(self.parts(from, to.stages[slot].as_ref()?.blocks?)))
+        };
+        Moves {
+            vertices: streams().any(moved)
+                && streams().all(|(from, to)| from.len() == to.len() && !picks_another(from, to)),
+            blocks: std::array::from_fn(|slot| blocks(slot).unwrap_or(false)),
+            registers: std::array::from_fn(|slot| {
+                let from = self.older.registers_at(from_places[slot]);
+                moved((from, self.newer.registers_at(to_places[slot])))
+            }),
+        }
+    }
+}
+
+/// What tells a draw from the others of its frame.
+pub fn draw_key(draw: &NlDraw, textures: [&[(TextureId, usize)]; 2]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (draw.vertex.shader.id, draw.pixel.shader.id).hash(&mut hasher);
+    (draw.index_count, draw.instance_count).hash(&mut hasher);
+    textures.hash(&mut hasher);
+    let address = |image: &NlImage| image.bound.then_some(image.address);
+    for image in &draw.colors {
+        address(image).hash(&mut hasher);
+    }
+    address(&draw.depth).hash(&mut hasher);
+    hasher.finish()
+}

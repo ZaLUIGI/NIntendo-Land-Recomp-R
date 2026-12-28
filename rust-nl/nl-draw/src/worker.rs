@@ -1,8 +1,9 @@
 //! The display works on a thread of its own, behind the game, as the
 //! console's graphics chip does.
 
-use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::thread::{Builder, JoinHandle};
+use std::time::Instant;
 
 use nl_guest::Memory;
 use nl_gx2::Gx2;
@@ -123,13 +124,33 @@ impl Drop for Worker {
     }
 }
 
+/// Shows the pictures that come due while the game sends nothing, and none
+/// once it has ended.
+fn next_command(display: &mut Display, waiting: &Receiver<Command>) -> Option<Command> {
+    loop {
+        let Some((due, latest)) = display.renderer.next_picture() else {
+            return waiting.recv().ok();
+        };
+        let now = Instant::now();
+        // The game waits for its own draws, so they go first for a while.
+        if now < latest {
+            match waiting.recv_timeout(due.saturating_duration_since(now)) {
+                Ok(command) => return Some(command),
+                Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+        display.renderer.show_picture();
+    }
+}
+
 fn run(
     mut display: Display,
     mut memory: SharedMemory,
     waiting: &Receiver<Command>,
     done: &Sender<Box<Draw>>,
 ) {
-    for command in waiting {
+    while let Some(command) = next_command(&mut display, waiting) {
         match command {
             Command::Draw(draw) => {
                 let state = draw_state(&draw.copy);

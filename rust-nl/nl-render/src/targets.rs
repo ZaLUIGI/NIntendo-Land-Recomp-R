@@ -198,7 +198,10 @@ impl Renderer {
         Ok(())
     }
 
-    fn clear_color_texture(&mut self, id: TextureId, color: sdl::Color) {
+    pub fn clear_color_texture(&mut self, id: TextureId, color: sdl::Color) {
+        if let Some(recording) = self.recorder() {
+            recording.clear_color(id, color);
+        }
         let Some(texture) = self.store.get(id) else {
             return;
         };
@@ -232,6 +235,9 @@ impl Renderer {
         clear_depth: bool,
         clear_stencil: bool,
     ) {
+        if let Some(recording) = self.recorder() {
+            recording.clear_depth(id, depth, stencil, (clear_depth, clear_stencil));
+        }
         let Some(texture) = self.store.get(id) else {
             return;
         };
@@ -356,6 +362,9 @@ impl Renderer {
             })?,
         };
         if let Some(blocks) = key.blocks {
+            if let Some(recording) = self.recorder() {
+                recording.convert(key.source, texture, key.select, Some(blocks));
+            }
             self.unpack_blocks(key.source, blocks, texture, FIRST, key.select)?;
         } else {
             self.convert(key.source, texture, key.select)?;

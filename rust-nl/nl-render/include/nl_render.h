@@ -383,7 +383,7 @@ bool nl_render_scan_out(Renderer *renderer,
                         size_t capacity);
 
 /**
- * Presents both screens and ends the frame.
+ * Presents both screens and ends a frame of one refresh.
  *
  * # Safety
  * `renderer` must be valid.

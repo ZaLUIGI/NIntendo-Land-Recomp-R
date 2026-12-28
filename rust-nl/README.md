@@ -100,7 +100,12 @@ a `GuestFault`, which unwinds with its own payload, so that a panic is never
 taken for one. The crate ends with the stop report and the exit code. Its binary
 `nwiiu-run` runs a title on the interpreter.
 
-`nl-settings` reads and writes the player's `settings.toml`.
+`nl-settings` reads and writes the player's `settings.toml`. With
+`interpolation` in `[display]` on, which it is unless turned off, the game keeps
+the console's 60 steps a second, and `nl-render` draws extra pictures between
+two frames for screens that show more. It plays the newer frame's draws again
+with their positions partway from the older one's, so the picture is up to one
+frame behind. Off, the game runs as fast as the display lets it.
 
 `nl-surface` knows how the console lays out pictures in memory. It works out the
 size and place of every mip level, finds a pixel in its tiles, and decodes a

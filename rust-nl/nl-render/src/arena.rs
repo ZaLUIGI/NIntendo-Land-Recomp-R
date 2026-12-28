@@ -10,7 +10,7 @@ use std::ptr::null_mut;
 
 pub const ARENA_BYTES: usize = 32 << 20;
 const ALIGNMENT: usize = 16;
-const FRAMES_IN_FLIGHT: usize = 3;
+pub const FRAMES_IN_FLIGHT: usize = 3;
 
 struct Slot {
     staging: Handle,
@@ -29,7 +29,11 @@ pub struct Batch {
     gpu: Gpu,
     slots: Vec<Slot>,
     current: usize,
+    capacity: usize,
     bytes: Vec<u8>,
+    /// What the last submit sent, and how many there were.
+    pub sent: Vec<u8>,
+    pub submits: usize,
     /// Parts of the arena that go on to buffers of their own.
     copies: Vec<Copy>,
     draws: Handle,
@@ -43,13 +47,13 @@ pub fn word_bytes(words: &[u32]) -> &[u8] {
 }
 
 impl Batch {
-    pub fn new(gpu: Gpu) -> Result<Self, String> {
+    pub fn new(gpu: Gpu, capacity: usize) -> Result<Self, String> {
         let usage = sdl::BUFFER_VERTEX | sdl::BUFFER_INDEX | sdl::BUFFER_STORAGE_READ;
         let slots = (0..FRAMES_IN_FLIGHT)
             .map(|_| {
                 Ok(Slot {
-                    staging: gpu.transfer_buffer(sdl::TRANSFER_UPLOAD, ARENA_BYTES as u32)?,
-                    buffer: gpu.buffer(usage, ARENA_BYTES as u32)?,
+                    staging: gpu.transfer_buffer(sdl::TRANSFER_UPLOAD, capacity as u32)?,
+                    buffer: gpu.buffer(usage, capacity as u32)?,
                     fence: null_mut(),
                 })
             })
@@ -58,7 +62,10 @@ impl Batch {
             gpu,
             slots,
             current: 0,
+            capacity,
             bytes: Vec::new(),
+            sent: Vec::new(),
+            submits: 0,
             copies: Vec::new(),
             draws: null_mut(),
             uploads: null_mut(),
@@ -72,7 +79,7 @@ impl Batch {
     }
 
     pub fn room_for(&self, bytes: usize) -> bool {
-        self.bytes.len() + bytes + ALIGNMENT <= ARENA_BYTES
+        self.bytes.len() + bytes + ALIGNMENT <= self.capacity
     }
 
     /// Appends to the arena; the caller has checked `room_for` the lot.
@@ -160,7 +167,9 @@ impl Batch {
             }
             self.draws = null_mut();
             self.uploads = null_mut();
+            std::mem::swap(&mut self.bytes, &mut self.sent);
             self.bytes.clear();
+            self.submits += 1;
             self.copies.clear();
             self.current = (self.current + 1) % self.slots.len();
         }

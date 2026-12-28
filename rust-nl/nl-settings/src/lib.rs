@@ -223,6 +223,9 @@ pub struct DisplaySettings {
     pub fps_counter: FpsCounter,
     /// `0` means uncapped; positive values cap frames per second.
     pub frame_cap: u32,
+    /// Holds the game to its own speed and draws pictures between its frames
+    /// for screens that show more.
+    pub interpolation: bool,
     pub gamepad_layout: GamepadLayout,
 }
 
@@ -233,6 +236,7 @@ impl Default for DisplaySettings {
             vsync: VsyncMode::On,
             fps_counter: FpsCounter::Off,
             frame_cap: 0,
+            interpolation: true,
             gamepad_layout: GamepadLayout::Window,
         }
     }
@@ -407,6 +411,11 @@ impl Settings {
                         settings.display.frame_cap = v;
                     }
                 }
+                ("display", "interpolation") => {
+                    if let Some(v) = parse_bool(value) {
+                        settings.display.interpolation = v;
+                    }
+                }
                 ("display", "gamepad_layout") => {
                     if let Some(v) = GamepadLayout::parse(value) {
                         settings.display.gamepad_layout = v;
@@ -527,6 +536,7 @@ impl Settings {
             self.display.fps_counter.as_str()
         );
         let _ = writeln!(out, "frame_cap = {}", self.display.frame_cap);
+        let _ = writeln!(out, "interpolation = {}", self.display.interpolation);
         let _ = writeln!(
             out,
             "gamepad_layout = \"{}\"",
@@ -626,6 +636,7 @@ window_mode = "borderless" # trailing comment
 vsync = "half"
 fps_counter = "dev"
 frame_cap = 60
+interpolation = false
 gamepad_layout = "corner"
 future_flag = true
 
@@ -660,6 +671,7 @@ language = "es"
         assert_eq!(parsed.display.vsync, VsyncMode::Half);
         assert_eq!(parsed.display.fps_counter, FpsCounter::Dev);
         assert_eq!(parsed.display.frame_cap, 60);
+        assert!(!parsed.display.interpolation);
         assert_eq!(parsed.display.gamepad_layout, GamepadLayout::Corner);
         assert_eq!(parsed.graphics.render_scale_percent, 200);
         assert_eq!(parsed.graphics.sharpening_percent, 35);

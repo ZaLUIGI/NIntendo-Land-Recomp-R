@@ -11,6 +11,7 @@ use nl_input::HostInput;
 use crate::capture::{Capture, Captured};
 use crate::display::Display;
 use crate::events::{Action, action};
+use crate::pace::Pace;
 use crate::sound::SoundClock;
 use crate::worker::Worker;
 
@@ -30,6 +31,8 @@ pub struct Host {
     pub input: Arc<Mutex<HostInput>>,
     /// Frames the game has finished.
     pub frames: Cell<u64>,
+    /// None when the game runs as fast as it can.
+    pace: Option<RefCell<Pace>>,
     clock: RefCell<SoundClock>,
     sound: Option<Box<dyn SoundSource>>,
     windows: Arc<Windows>,
@@ -45,13 +48,17 @@ struct Windows {
 
 impl Host {
     pub fn new(worker: Worker, sound: Option<Box<dyn SoundSource>>) -> Result<Self, String> {
-        let input = worker
-            .ask(|display| display.renderer.input.host.clone())
+        let (input, paced) = worker
+            .ask(|display| {
+                let renderer = &display.renderer;
+                (renderer.input.host.clone(), renderer.between.is_some())
+            })
             .ok_or("the display's thread ended")?;
         Ok(Self {
             worker,
             input,
             frames: Cell::new(0),
+            pace: paced.then(RefCell::default),
             clock: RefCell::new(SoundClock::start()),
             sound,
             windows: Arc::default(),
@@ -107,7 +114,11 @@ impl Host {
 
     fn swap(&self, gx2: &Shared) {
         self.drain_invalidates(gx2);
-        self.worker.run(|display, _| display.swap());
+        let refreshes = gx2.borrow().state.swap_interval;
+        if let Some(pace) = &self.pace {
+            pace.borrow_mut().wait(refreshes);
+        }
+        self.worker.run(move |display, _| display.swap(refreshes));
         self.frames.set(self.frames.get() + 1);
         if let Err(reason) = self.play_sound() {
             self.worker.run(move |display, _| display.skip(&reason));

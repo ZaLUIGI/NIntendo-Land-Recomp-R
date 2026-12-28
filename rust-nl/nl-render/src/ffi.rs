@@ -1,6 +1,7 @@
 //! The functions C++ calls. A renderer belongs to the thread that made it.
 
 use crate::api::*;
+use crate::between::REFRESH;
 use crate::renderer::{Renderer, slice};
 
 /// Copies a message into the caller's buffer, cut to fit and ended by NUL.
@@ -160,13 +161,13 @@ pub unsafe extern "C" fn nl_render_scan_out(
     }
 }
 
-/// Presents both screens and ends the frame.
+/// Presents both screens and ends a frame of one refresh.
 ///
 /// # Safety
 /// `renderer` must be valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nl_render_swap(renderer: *mut Renderer) {
-    unsafe { (*renderer).swap() };
+    unsafe { (*renderer).swap(REFRESH) };
 }
 
 /// Runs everything recorded and waits for it.

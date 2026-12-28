@@ -534,6 +534,19 @@ impl Default for TextureSamplerBinding {
 
 pub type AssertionHandler = unsafe extern "C" fn(*const c_void, *mut c_void) -> i32;
 
+#[repr(C)]
+pub struct DisplayMode {
+    pub display: u32,
+    pub format: u32,
+    pub w: i32,
+    pub h: i32,
+    pub pixel_density: f32,
+    pub refresh_rate: f32,
+    pub refresh_rate_numerator: i32,
+    pub refresh_rate_denominator: i32,
+    pub internal: Handle,
+}
+
 pub const SWAPCHAIN_SDR: i32 = 0;
 pub const PRESENT_VSYNC: i32 = 0;
 pub const PRESENT_IMMEDIATE: i32 = 1;
@@ -548,6 +561,8 @@ unsafe extern "C" {
     pub fn SDL_CreateWindow(title: *const c_char, w: i32, h: i32, flags: u64) -> Handle;
     pub fn SDL_DestroyWindow(window: Handle);
     pub fn SDL_PollEvent(event: *mut [u64; 16]) -> bool;
+    pub fn SDL_GetDisplayForWindow(window: Handle) -> u32;
+    pub fn SDL_GetCurrentDisplayMode(display: u32) -> *const DisplayMode;
     pub fn SDL_GetWindowID(window: Handle) -> u32;
     pub fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32) -> bool;
     pub fn SDL_SetWindowTitle(window: Handle, title: *const c_char) -> bool;

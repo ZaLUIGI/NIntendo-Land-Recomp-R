@@ -39,6 +39,9 @@ impl Renderer {
         destination: TextureId,
         select: [u8; 4],
     ) -> Result<(), String> {
+        if let Some(recording) = self.recorder() {
+            recording.convert(source, destination, select, None);
+        }
         let from = self.store.get(source).ok_or("no source texture")?;
         let to = self
             .store

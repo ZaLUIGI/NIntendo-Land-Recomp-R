@@ -65,6 +65,13 @@ impl<T: Copy + Default, const N: usize> SmallList<T, N> {
 }
 
 impl<T, const N: usize> SmallList<T, N> {
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [T] {
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+
     pub(crate) fn as_slice(&self) -> &[T] {
         match self {
             Self::Inline { data, len } => &data[..*len],
