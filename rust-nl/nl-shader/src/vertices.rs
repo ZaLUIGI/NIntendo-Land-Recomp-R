@@ -76,23 +76,191 @@ pub fn convert(
     if group == 0 || !layout.bytes.is_multiple_of(group) {
         return Err("vertex byte order does not fit the element".into());
     }
-    let mut words = Vec::with_capacity(count as usize * 4);
-    for number in 0..u64::from(count) {
-        let start = (number * u64::from(stride) + u64::from(input.offset)) as usize;
+    let n = count as usize;
+    let mut words = vec![0u32; n * 4];
+    let out = words.as_chunks_mut::<4>().0;
+    let one = if input.num_format == NUMBER_INTEGER && !layout.is_float {
+        1
+    } else {
+        1f32.to_bits()
+    };
+    let identity = input.select == [0, 1, 2, 3];
+    let stride = stride as usize;
+    let base_offset = input.offset as usize;
+    let end_check = layout.bytes;
+
+    // Fast path for 32-bit components (float32 / uint32 / sint32) with no scaling.
+    let raw_32 = (layout.is_float || input.num_format == NUMBER_INTEGER)
+        && matches!(
+            input.data_format,
+            0x0D | 0x0E | 0x1D | 0x1E | 0x2F | 0x30 | 0x22 | 0x23
+        )
+        && (group == 1 || group == 4);
+    if raw_32 {
+        let comps = layout.bytes / 4;
+        let be = group == 4;
+        let mut off = base_offset;
+        for dst in out.iter_mut() {
+            let mut c = [0u32; 4];
+            if let Some(s) = stream.get(off..off + end_check) {
+                if be {
+                    for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
+                        *slot = u32::from_be_bytes(*chunk);
+                    }
+                } else {
+                    for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<4>().0) {
+                        *slot = u32::from_le_bytes(*chunk);
+                    }
+                }
+            }
+            *dst = if identity {
+                c
+            } else {
+                apply_select(&c, input.select, one)
+            };
+            off = off.wrapping_add(stride);
+        }
+        return Ok(words);
+    }
+
+    // Fast path for 16-bit floats (R16G16F / R16G16B16A16F).
+    if matches!(input.data_format, 0x10 | 0x20) && (group == 1 || group == 2) {
+        let comps = layout.bytes / 2;
+        let be = group == 2;
+        let mut off = base_offset;
+        for dst in out.iter_mut() {
+            let mut c = [0u32; 4];
+            if let Some(s) = stream.get(off..off + end_check) {
+                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
+                    let raw = if be {
+                        u16::from_be_bytes(*chunk)
+                    } else {
+                        u16::from_le_bytes(*chunk)
+                    };
+                    *slot = f16_to_f32_bits(raw);
+                }
+            }
+            *dst = if identity {
+                c
+            } else {
+                apply_select(&c, input.select, one)
+            };
+            off = off.wrapping_add(stride);
+        }
+        return Ok(words);
+    }
+
+    // Fast path for RGBA8 (0x1A).
+    if input.data_format == 0x1A && group == 1 {
+        let conv8 = make_scaler(8, input);
+        let mut off = base_offset;
+        for dst in out.iter_mut() {
+            let mut c = [0u32; 4];
+            if let Some(s) = stream.get(off..off + 4) {
+                c = [
+                    conv8(u32::from(s[0])),
+                    conv8(u32::from(s[1])),
+                    conv8(u32::from(s[2])),
+                    conv8(u32::from(s[3])),
+                ];
+            }
+            *dst = if identity {
+                c
+            } else {
+                apply_select(&c, input.select, one)
+            };
+            off = off.wrapping_add(stride);
+        }
+        return Ok(words);
+    }
+
+    // Fast path for R10G10B10A2 (0x19).
+    if input.data_format == 0x19 && (group == 1 || group == 4) {
+        let be = group == 4;
+        let conv10 = make_scaler(10, input);
+        let conv2 = make_scaler(2, input);
+        let mut off = base_offset;
+        for dst in out.iter_mut() {
+            let mut c = [0u32; 4];
+            if let Some(s) = stream.get(off..off + 4) {
+                let raw = if be {
+                    u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+                } else {
+                    u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+                };
+                c = [
+                    conv10(raw & 0x3FF),
+                    conv10((raw >> 10) & 0x3FF),
+                    conv10((raw >> 20) & 0x3FF),
+                    conv2((raw >> 30) & 0x3),
+                ];
+            }
+            *dst = if identity {
+                c
+            } else {
+                apply_select(&c, input.select, one)
+            };
+            off = off.wrapping_add(stride);
+        }
+        return Ok(words);
+    }
+
+    // Fast path for 16-bit integer/norm/scaled (R16, RG16, RGBA16).
+    if matches!(input.data_format, 0x05 | 0x0F | 0x1F) && (group == 1 || group == 2) {
+        let comps = layout.bytes / 2;
+        let be = group == 2;
+        let conv16 = make_scaler(16, input);
+        let mut off = base_offset;
+        for dst in out.iter_mut() {
+            let mut c = [0u32; 4];
+            if let Some(s) = stream.get(off..off + end_check) {
+                for (slot, chunk) in c[..comps].iter_mut().zip(s.as_chunks::<2>().0) {
+                    let raw = if be {
+                        u16::from_be_bytes(*chunk)
+                    } else {
+                        u16::from_le_bytes(*chunk)
+                    };
+                    *slot = conv16(u32::from(raw));
+                }
+            }
+            *dst = if identity {
+                c
+            } else {
+                apply_select(&c, input.select, one)
+            };
+            off = off.wrapping_add(stride);
+        }
+        return Ok(words);
+    }
+
+    let mut off = base_offset;
+    for dst in out.iter_mut() {
         let mut element = [0; LARGEST_ELEMENT];
         let bytes = &mut element[..layout.bytes];
-        if let Some(stored) = stream.get(start..start + layout.bytes) {
+        if let Some(stored) = stream.get(off..off + layout.bytes) {
             bytes.copy_from_slice(stored);
         }
-        for swapped in bytes.chunks_exact_mut(group) {
-            swapped.reverse();
+        if group != 1 {
+            for swapped in bytes.chunks_exact_mut(group) {
+                swapped.reverse();
+            }
         }
-        words.extend(select(&layout, input, u128::from_le_bytes(element)));
+        *dst = select(&layout, input, u128::from_le_bytes(element), one);
+        off = off.wrapping_add(stride);
     }
     Ok(words)
 }
 
-fn select(layout: &Layout, input: &NlVertexInput, element: u128) -> [u32; 4] {
+#[inline]
+fn apply_select(components: &[u32; 4], select: [u32; 4], one: u32) -> [u32; 4] {
+    select.map(|s| match s {
+        0..=3 => components[s as usize],
+        SELECT_ONE => one,
+        _ => 0,
+    })
+}
+
+fn select(layout: &Layout, input: &NlVertexInput, element: u128, one: u32) -> [u32; 4] {
     let mut components = [0; 4];
     let mut shift = 0;
     for (component, &width) in components.iter_mut().zip(layout.bits) {
@@ -104,16 +272,51 @@ fn select(layout: &Layout, input: &NlVertexInput, element: u128) -> [u32; 4] {
         };
         shift += width;
     }
-    let one = if input.num_format == NUMBER_INTEGER && !layout.is_float {
-        1
-    } else {
-        1f32.to_bits()
-    };
-    input.select.map(|select| match select {
-        0..=3 => components[select as usize],
-        SELECT_ONE => one,
-        _ => 0,
-    })
+    apply_select(&components, input.select, one)
+}
+
+#[inline]
+fn f16_to_f32_bits(raw: u16) -> u32 {
+    let sign = u32::from(raw & 0x8000) << 16;
+    let exp = u32::from((raw >> 10) & 0x1F);
+    let mant = u32::from(raw & 0x03FF);
+    if exp == 0 {
+        if mant == 0 {
+            return sign;
+        }
+        let val = (mant as f32) * f32::from_bits(0x3380_0000); // 2^-24
+        return val.to_bits() | sign;
+    }
+    if exp == 31 {
+        let bits = if mant == 0 {
+            0x7F80_0000
+        } else {
+            0x7FC0_0000 | (mant << 13)
+        };
+        return bits | sign;
+    }
+    sign | ((exp + 112) << 23) | (mant << 13)
+}
+
+#[inline]
+fn make_scaler(width: u32, input: &NlVertexInput) -> impl Fn(u32) -> u32 + Copy {
+    let unused = 32 - width;
+    let num_format = input.num_format;
+    let is_signed = input.is_signed;
+    let inv_signed = 1.0f64 / f64::from(u32::MAX >> unused >> 1);
+    let inv_unsigned = 1.0f64 / f64::from(u32::MAX >> unused);
+    move |raw: u32| {
+        let signed = (raw << unused) as i32 >> unused;
+        let value = match (num_format, is_signed) {
+            (NUMBER_INTEGER, true) => return signed as u32,
+            (NUMBER_INTEGER, false) => return raw,
+            (NUMBER_SCALED, true) => signed as f32,
+            (NUMBER_SCALED, false) => raw as f32,
+            (_, true) => (f64::from(signed) * inv_signed).max(-1.0) as f32,
+            (_, false) => (f64::from(raw) * inv_unsigned) as f32,
+        };
+        value.to_bits()
+    }
 }
 
 fn number(raw: u32, width: u32, input: &NlVertexInput) -> u32 {
