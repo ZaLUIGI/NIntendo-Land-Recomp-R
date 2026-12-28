@@ -160,6 +160,10 @@ type Page = [NlBlockSlot; PAGE_WORDS];
 pub struct Natives {
     pages: Box<[Option<Box<Page>>]>,
     unaligned: BTreeMap<u32, NlBlockSlot>,
+    patched_min: u32,
+    patched_max: u32,
+    patched_len: u8,
+    patched_inline: [u32; 8],
     patched: BTreeSet<u32>,
 }
 
@@ -168,6 +172,10 @@ impl Default for Natives {
         Self {
             pages: std::iter::repeat_with(|| None).take(PAGES).collect(),
             unaligned: BTreeMap::new(),
+            patched_min: u32::MAX,
+            patched_max: 0,
+            patched_len: 0,
+            patched_inline: [0; 8],
             patched: BTreeSet::new(),
         }
     }
@@ -208,6 +216,18 @@ impl Natives {
         if !self.patched.insert(address) {
             return Err(c"patch address already registered");
         }
+        if address < self.patched_min {
+            self.patched_min = address;
+        }
+        if address > self.patched_max {
+            self.patched_max = address;
+        }
+        if usize::from(self.patched_len) < self.patched_inline.len() {
+            self.patched_inline[usize::from(self.patched_len)] = address;
+            self.patched_len += 1;
+        } else {
+            self.patched_len = u8::MAX;
+        }
         *self.slot(address) = NlBlockSlot {
             count: 1,
             thunk: Some(thunk),
@@ -240,8 +260,17 @@ pub struct ExecutorState {
 }
 
 impl ExecutorState {
+    #[inline]
     pub fn is_patched(&self, address: u32) -> bool {
-        self.natives.patched.contains(&address)
+        let natives = &self.natives;
+        if address < natives.patched_min || address > natives.patched_max {
+            return false;
+        }
+        let len = natives.patched_len;
+        if len != u8::MAX {
+            return natives.patched_inline[..usize::from(len)].contains(&address);
+        }
+        natives.patched.contains(&address)
     }
 }
 
