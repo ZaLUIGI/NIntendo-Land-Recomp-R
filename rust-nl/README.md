@@ -1,8 +1,8 @@
 # rust-nl
 
-The part of the Nintendo Land port written in Rust. The workspace builds a
-static library that the runtime links, and the game's recompiled code reaches it
-through hooks bound in `configs/nintendoland.toml`.
+The analyzer, the recompiler and everything a recompiled game runs on. A game's
+program starts in `nl-title`, and its recompiled code reaches the hooks of
+`nl-ffi` through `configs/nintendoland.toml`.
 
 ## Crates
 
@@ -72,8 +72,7 @@ title reads its own content, and writes only its saves and the storage beside
 them.
 
 `nl-guest` is what the console libraries share: the thread that makes a call,
-the list of calls, and the C interface the runtime's `RustLibrary` binds them
-by.
+the list of calls, and the interface that `nl-title` binds them by.
 
 `nl-system` holds the small system libraries, which answer for a console that
 is offline, in the foreground and without Wii Remotes. Its GamePad camera sees
@@ -85,17 +84,22 @@ of 3 ms, lets the title change each one, and keeps them for the host to play.
 
 `nl-coreinit` holds the coreinit library's state and all its calls: threads,
 mutexes, events and message queues, the heaps, memory and time functions,
-`OSDynLoad` stubs and the system settings. The runtime asks it for heaps and
-thread structures through a few C functions.
+`OSDynLoad` stubs and the system settings.
 
 `nl-gx2` holds the graphics library's state, all its calls, display lists and
 surface copies.
 
 `nl-machine` holds the game's memory and runs its code: the native blocks, the
 handlers for imports and an interpreter for the rest, built on the instructions
-of `nl-ppc`. The runtime's `GuestMemory` and `Executor` are thin C++ classes
-over it. A refused access or instruction reaches C++ as a `GuestFault`. It also
-has the native replacement of the titles' Yaz0 decoder.
+of `nl-ppc`. It also has the native replacement of the titles' Yaz0 decoder.
+
+`nl-title` puts a title together: its image, memory, threads, system libraries,
+hooks and display. A refused access or instruction leaves the recompiled code as
+a `GuestFault`, which unwinds with its own payload, so that a panic is never
+taken for one. The crate ends with the stop report and the exit code. Its binary
+`nwiiu-run` runs a title on the interpreter.
+
+`nl-settings` reads and writes the player's `settings.toml`.
 
 `nl-surface` knows how the console lays out pictures in memory. It works out the
 size and place of every mip level, finds a pixel in its tiles, and decodes a
@@ -105,7 +109,7 @@ another.
 `nl-shader` reads the console's shader programs. It turns vertex and pixel
 shaders into GLSL and compiles that to SPIR-V with the shaderc library. The
 build finds shaderc through `NWIIU_SHADERC_LIB_DIR`, which CMake sets, or else
-`VULKAN_SDK`; C++ programs that link `nl_core` link shaderc themselves. It also
+`VULKAN_SDK`. It also
 reads the fetch shader, which says where each vertex attribute comes from, and
 converts those attributes into the words a vertex shader gets. It reads and
 writes the pack file of translated shaders too, and works out the id a program
@@ -118,9 +122,7 @@ the game points at in the pack, reads the indices, vertices, textures and
 uniform blocks from the game's memory, makes lists out of strips, fans and
 quads, works out blending, depth and targets from the GX2 state, and gives the
 work to `nl-render`. It also handles clears, copies and scan-out, paces the
-sound and counts what had to be left out. The runtime's `Gx2RenderBridge` is a
-thin C++ class over `nl-draw/include/nl_draw.h`: it passes the renderer's own
-shaders in, and makes the title's sound frames when asked.
+sound and counts what had to be left out.
 
 `nl-kernel` shares one host thread between the console's three cores. It picks
 the thread that runs next: each core gives its turn to its most important ready
@@ -129,10 +131,8 @@ for, when alarms go off and which thread runs a callback. A turn does not end in
 code that the game profile lists under `[whole_code]`. It also keeps the
 processor state of each thread and runs the turns, using `nl-machine` to execute
 them, `nl-coreinit` for the clock and `nl-sound` around the audio callbacks. It
-writes what changed to the title's memory. The runtime's `Machine` is a thin
-C++ class over `nl-kernel/include/nl_kernel.h`, so every build of the runtime
-links this workspace. A turn that stops the title is handed back to C++, which
-makes the stop report or lets an exception through.
+writes what changed to the title's memory. A turn that stops the title is handed
+back to `nl-title`.
 
 `nl-ppc` is what recompiled game code is made of: the state of a processor core,
 the game's memory, and one function for each instruction. The functions are
@@ -145,22 +145,21 @@ run.
 into Rust files: a function for each block, one call for each instruction, and a
 dispatcher that runs block after block until it meets an address in another
 file. `fixtures/instructions.rs` has every instruction once. Its unit test
-writes that file again when the output changes, and the runtime's
-`recompiled_code_test` compares each instruction with the interpreter.
+writes that file again when the output changes, and
+`nWiiURecomp/tests/recompiled_code_test.rs` compares each instruction with the interpreter.
 
 `nl-analyzer` is the program analyzer. It reads a game profile and an RPX,
 finds the functions and their basic blocks, writes the manifest and lays the
 program out in guest memory with `nl-machine`, with its imports, branch
 overrides and the processor's start values. Its binary is `nwiiu-analyze`;
 without `--config` or `--any-title` it accepts only the build in
-`configs/analyze-default.toml`. The runtime and the interpreter runner still
-call the C++ analyzer in `nWiiUAnalyzer`.
+`configs/analyze-default.toml`.
 
 `nl-tools` is `nwiiu-recompile`. It looks through a game's content folder for
 shaders, inside Yaz0 and SARC files and the GFD, SHARC-FB, model and particle
 containers, translates them with `nl-shader` into a pack, and writes the project
-of a recompiled game: the code through `nl-recompiler`, the runner, the module
-and the CMake file. Without `--config` it uses the profile in
+of a recompiled game: the code through `nl-recompiler`, a small `main.rs`, the
+registry of the blocks and the CMake file. Without `--config` it uses the profile in
 `configs/analyze-default.toml`. The `core-hooks` feature, which CMake turns on
 with `NWIIU_NL_CORE`, lets a profile bind the core's hooks. CMake builds both
 programs with cargo and copies them into the build folder.
@@ -168,15 +167,13 @@ programs with cargo and copies them into the build folder.
 `nl-render` is the window side on SDL. It draws what the game asks of GX2 with
 SDL's GPU API on Vulkan, reads the keyboard, mouse and gamepad from the
 windows' events, and plays the TV's sound, resampled to 48 kHz stereo. Its C
-interface in `nl-render/include/nl_render.h`, which cbindgen writes, is what the
-runtime's renderer test drives. It links SDL 3 through
+interface is in `nl-render/include/nl_render.h`, which cbindgen writes. It links SDL 3 through
 Rust's `raw-dylib` on Windows, so building it needs no SDL files; running
 anything that draws needs an `SDL3.dll` built with Vulkan (vcpkg's `sdl3[vulkan]`).
 
 ## Building
 
-The runtime's CMake runs `cargo build --release` for `nl-ffi` and `nl-ppc` and
-links `target/release/nl_core`. It calls `rustc` itself for each file of game
+CMake runs `cargo build --release` for the crates and links them into the game. It calls `rustc` itself for each file of game
 code, so a change in `nl-ppc` compiles the whole game again. It needs `cargo`
 and `rustc` on the PATH. `NWIIU_NL_CORE` adds the
 game's hooks and the renderer; `tools/build-port.ps1` turns it on for a profile

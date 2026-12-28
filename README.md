@@ -30,10 +30,11 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
 ```text
 .
 ├── configs/         Per-game TOML profiles
-├── nWiiUAnalyzer/   C++ RPX/RPL parser and control-flow analyzer
-├── nWiiURecomp/     Interpreter runner of the recompiler
-├── nWiiURuntime/    Thin C++ trampolines, memory map, and execution harness
+├── nWiiUAnalyzer/   Manifest schema and Ghidra export script
+├── nWiiURecomp/     Build and tests of the command line programs
+├── nWiiURuntime/    Build of the Rust core and of a recompiled title
 ├── rust-nl/         Rust workspace (default offline build)
+│   ├── nl-analyzer  RPX/RPL parser and control-flow analyzer
 │   ├── nl-coreinit  Heaps, mutexes, events, queues, threads, time, Yaz0
 │   ├── nl-draw      Draw translation, descriptor snapshots, display loop
 │   ├── nl-ffi       C ABI (nl_core) and optional `online` feature hook
@@ -42,17 +43,19 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
 │   ├── nl-gx2       GX2 registers, display lists, surfaces, state validation
 │   ├── nl-input     GamePad/remote samples, motion, recording and playback
 │   ├── nl-kernel    Thread scheduler, alarms and callbacks
+│   ├── nl-machine   Guest memory, native block dispatch, interpreter
 │   ├── nl-mii       Store data, generator, Mii Studio import and database
 │   ├── nl-ppc       PowerPC instruction semantics for generated code
 │   ├── nl-recompiler Rust code generator for recompiled blocks
 │   ├── nl-render    SDL_GPU renderer, texture cache, audio and windowing
+│   ├── nl-settings  Reader and writer of settings.toml
 │   ├── nl-shader    Latte shader translator, pack format and program IDs
 │   ├── nl-sound     AX voice mixing and frame protection
 │   ├── nl-surface   Surface layout, tiling, format decoding and copies
 │   ├── nl-system    Small Cafe OS libraries (VPAD, KPAD, alarms, proc, zlib)
+│   ├── nl-title     Puts a title together, runs it and reports how it ended
 │   └── nl-tools     Shader extraction and packs, project generator
-├── tools/           Build and packaging helpers
-└── nWiiUStudio/     Optional Raylib/ImGui inspection tool (off by default)
+└── tools/           Build and packaging helpers
 ```
 
 ## Online multiplayer split
@@ -102,12 +105,12 @@ ctest --test-dir build-nl --output-on-failure
 ```
 
 Pass the vcpkg toolchain file and `PKG_CONFIG_PATH` pointing to your `shaderc`
-pkg-config file when configuring on Windows. `nWiiUStudio` is off by default
-(`-DNWIIU_BUILD_STUDIO=ON`).
+pkg-config file when configuring on Windows.
 
-`nwiiu-analyze` and `nwiiu-recompile` are written in Rust (`rust-nl/nl-analyzer`
-and `rust-nl/nl-tools`). The CMake build makes them with cargo, and `ctest` runs
-their tests.
+All of the source is Rust. CMake calls cargo for the libraries and for
+`nwiiu-analyze`, `nwiiu-recompile` and `nwiiu-run`, and uses Clang to link the
+recompiled game. `ctest` runs the tests of the programs; `cargo test` runs all
+others.
 
 ## Usage
 
@@ -135,6 +138,8 @@ their tests.
 
 - Keyboard drives the GamePad when no controller is connected.
 - Left-click on the GamePad window taps the touch screen.
+- F3 steps through the frame rate counter: off, on, and with details.
+- F4 moves the GamePad picture: own window, corner of the TV, or swapped.
 - Hold right-click and drag to tilt the GamePad (or use a controller gyro).
 - With `controllers = "gamepad-and-remotes"`, the first controller is the
   GamePad and additional controllers map to sideways Wii Remotes.
@@ -148,7 +153,6 @@ their tests.
 | `NL_NAME=<name>` | Local player name (`Player` by default) |
 | `NL_MII=<file>` | Optional `.ffsd`/`.cfsd` Mii file |
 | `NL_TRACE` | Prints frame, input and online status every 600 frames |
-| `NWIIU_DIFF=1` | Differential-checks recompiled blocks against the interpreter |
 
 See [`rust-nl/README.md`](rust-nl/README.md) for Rust workspace details.
 
