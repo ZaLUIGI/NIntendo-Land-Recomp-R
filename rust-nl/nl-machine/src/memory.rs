@@ -147,6 +147,44 @@ pub struct MemoryState {
     pages: UnsafeCell<Pages>,
     /// The mapping that answered the last check.
     last: AtomicUsize,
+    allowed: Allowed,
+}
+
+/// What may be done to all of each 64 KiB, one bit for each access. A part
+/// that no single mapping fills has none set.
+struct Allowed(Box<[u8]>);
+
+impl Default for Allowed {
+    fn default() -> Self {
+        Self(vec![0; 1 << (32 - Self::SHIFT)].into())
+    }
+}
+
+impl Allowed {
+    const SHIFT: u32 = 16;
+
+    fn add(&mut self, mapping: &Mapping) {
+        let part = 1 << Self::SHIFT;
+        let first = u64::from(mapping.address).div_ceil(part);
+        let filled = first..(mapping.end() / part).max(first);
+        let bits = [Access::Read, Access::Write, Access::Execute]
+            .into_iter()
+            .filter(|&access| mapping.permissions.allows(access))
+            .fold(0, |bits, access| bits | 1 << access as u8);
+        self.0[filled.start as usize..filled.end as usize].fill(bits);
+    }
+
+    /// False also where only the mappings can tell.
+    #[inline]
+    fn covers(&self, address: u32, size: u32, access: Access) -> bool {
+        let last = u64::from(address) + u64::from(size) - 1;
+        let ends = [address >> Self::SHIFT, (last >> Self::SHIFT) as u32];
+        size <= 1 << Self::SHIFT
+            && ends.iter().all(|&part| {
+                let bits = self.0.get(part as usize);
+                bits.is_some_and(|bits| bits & 1 << access as u8 != 0)
+            })
+    }
 }
 
 macro_rules! accessors {
@@ -266,6 +304,7 @@ impl MemoryState {
             size,
             permissions,
         };
+        self.allowed.add(&mapping);
         self.mappings.insert(next, mapping);
         self.copy_in(address, initial);
         Ok(())
@@ -351,7 +390,7 @@ impl MemoryState {
         pc: u32,
         access: Access,
     ) -> Result<(), NlFault> {
-        if self.external.is_some() || size == 0 {
+        if self.external.is_some() || size == 0 || self.allowed.covers(address, size, access) {
             return Ok(());
         }
         let fault = |reason| NlFault::new(reason, address, size, pc, access);
@@ -578,5 +617,42 @@ impl MemoryState {
         self.check(address, 4, 0, Access::Write, false)?;
         self.copy_in(address, &value.to_be_bytes());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATA: NlPermissions = NlPermissions {
+        readable: true,
+        writable: true,
+        executable: false,
+    };
+    const CONSTANTS: NlPermissions = NlPermissions {
+        writable: false,
+        ..DATA
+    };
+
+    #[test]
+    fn a_range_is_refused_unless_mappings_fill_and_allow_it() {
+        let mut memory = MemoryState::default();
+        memory.map(0x1_0000, 0x2_8000, DATA, &[]).unwrap();
+        memory.map(0x3_8000, 0x1_8000, CONSTANTS, &[]).unwrap();
+        let read = |address, size| {
+            memory
+                .validate_range(address, size, 0, Access::Read)
+                .is_ok()
+        };
+        let write = |address, size| {
+            memory
+                .validate_range(address, size, 0, Access::Write)
+                .is_ok()
+        };
+        assert!(write(0x1_0000, 0x2_8000) && write(0x1_FFFC, 8) && write(0x3_7FFC, 4));
+        assert!(!write(0x3_7FFC, 8) && !write(0x4_0000, 4));
+        assert!(read(0x3_7FFC, 8) && read(0x4_FFFF, 1));
+        assert!(!read(0x4_FFFC, 8) && !read(0xFFFC, 8) && !read(0xFFFF_FFFF, 1));
+        assert!(!read(0xFFFF_FFFC, 8) && read(0xFFFF_FFFC, 0));
     }
 }
