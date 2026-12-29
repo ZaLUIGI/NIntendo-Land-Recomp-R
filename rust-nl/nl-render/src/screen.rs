@@ -58,6 +58,36 @@ fn open_window(
     }
 }
 
+fn set_vsync(gpu: Gpu, window: Handle, vsync: VsyncMode) {
+    if window.is_null() {
+        return;
+    }
+    let wanted: &[_] = match vsync {
+        VsyncMode::Off => &[sdl::PRESENT_IMMEDIATE, sdl::PRESENT_MAILBOX],
+        VsyncMode::On | VsyncMode::Half => &[],
+    };
+    // SAFETY: the window belongs to the device.
+    unsafe {
+        let mode = wanted
+            .iter()
+            .copied()
+            .find(|&mode| sdl::SDL_WindowSupportsGPUPresentMode(gpu.device, window, mode));
+        let mode = mode.unwrap_or(sdl::PRESENT_VSYNC);
+        sdl::SDL_SetGPUSwapchainParameters(gpu.device, window, sdl::SWAPCHAIN_SDR, mode);
+    }
+}
+
+/// The window on the fastest monitor, the TV's if both are as fast, and that
+/// monitor's rate.
+fn fastest(rates: [f32; 2], layout: GamepadLayout) -> (usize, f32) {
+    let [tv, pad] = rates;
+    if layout != GamepadLayout::Corner && pad > tv {
+        (1, pad)
+    } else {
+        (0, tv)
+    }
+}
+
 impl Screens {
     /// No title means no windows.
     pub fn new(gpu: Gpu, title: Option<&str>) -> Result<Self, String> {
@@ -92,17 +122,35 @@ impl Screens {
         }
     }
 
-    /// How often the screen that the TV's window is on shows a picture.
-    pub(crate) fn refresh_rate(&self) -> f32 {
+    /// How often the monitor that each window is on shows a picture.
+    pub(crate) fn refresh_rates(&self) -> [f32; 2] {
         const COMMON_RATE: f32 = 60.0;
-        // SAFETY: SDL gives null for a window or a display it does not know.
-        let mode = unsafe {
-            let display = sdl::SDL_GetDisplayForWindow(self.screens[0].window);
-            sdl::SDL_GetCurrentDisplayMode(display).as_ref()
-        };
-        mode.map(|mode| mode.refresh_rate)
-            .filter(|rate| *rate > 1.0)
-            .unwrap_or(COMMON_RATE)
+        self.screens.map(|screen| {
+            // SAFETY: SDL gives null for a window or a display it does not know.
+            let mode = unsafe {
+                let display = sdl::SDL_GetDisplayForWindow(screen.window);
+                sdl::SDL_GetCurrentDisplayMode(display).as_ref()
+            };
+            mode.map(|mode| mode.refresh_rate)
+                .filter(|rate| *rate > 1.0)
+                .unwrap_or(COMMON_RATE)
+        })
+    }
+
+    /// Whether a picture now keeps to `cap` pictures a second.
+    fn is_due(&mut self, now: Instant, cap: u32) -> bool {
+        if cap == 0 {
+            return true;
+        }
+        let interval = Duration::from_secs(1) / cap;
+        // Frames come a little early or late.
+        let early = interval / 4;
+        let due = self.next_frame_at.unwrap_or(now);
+        if now + early < due {
+            return false;
+        }
+        self.next_frame_at = Some(due.max(now - early) + interval);
+        true
     }
 
     pub fn is_hidden(&self) -> bool {
@@ -135,24 +183,8 @@ impl Screens {
         unsafe {
             sdl::SDL_SetWindowFullscreen(tv, fullscreen);
         }
-        let desired_mode = match display.vsync {
-            VsyncMode::Off => {
-                if unsafe {
-                    sdl::SDL_WindowSupportsGPUPresentMode(gpu.device, tv, sdl::PRESENT_IMMEDIATE)
-                } {
-                    sdl::PRESENT_IMMEDIATE
-                } else if unsafe {
-                    sdl::SDL_WindowSupportsGPUPresentMode(gpu.device, tv, sdl::PRESENT_MAILBOX)
-                } {
-                    sdl::PRESENT_MAILBOX
-                } else {
-                    sdl::PRESENT_VSYNC
-                }
-            }
-            VsyncMode::On | VsyncMode::Half => sdl::PRESENT_VSYNC,
-        };
-        unsafe {
-            sdl::SDL_SetGPUSwapchainParameters(gpu.device, tv, sdl::SWAPCHAIN_SDR, desired_mode);
+        for screen in &self.screens {
+            set_vsync(gpu, screen.window, display.vsync);
         }
         self.apply_layout(display.gamepad_layout);
     }
@@ -385,28 +417,37 @@ impl Renderer {
     pub fn swap(&mut self, length: Duration) {
         self.batch.end_pass();
         let fills = self.fills_between(length);
-        if !fills {
+        let cap = self.settings.display.frame_cap;
+        let held = self.between.is_none();
+        if !fills && (held || self.screens.is_due(Instant::now(), cap)) {
             self.present_screens();
         }
         self.batch.submit(false);
         self.renew_kept_vertices();
         self.finish_recording(length, fills);
         self.frame += 1;
-        if self.between.is_none() {
+        if held {
             self.hold_to_cap();
         }
     }
 
+    pub(crate) fn fastest_window(&self) -> (usize, f32) {
+        let layout = self.settings.display.gamepad_layout;
+        fastest(self.screens.refresh_rates(), layout)
+    }
+
     pub(crate) fn present_screens(&mut self) {
-        // The TV's swapchain sets the pace; the GamePad never holds it back.
+        self.batch.end_pass();
+        // The slower window takes a picture whenever it has room for one.
+        let (paces, _) = self.fastest_window();
         match self.settings.display.gamepad_layout {
             GamepadLayout::Window => {
-                self.present(0, 0, true, None);
-                self.present(1, 1, false, None);
+                self.present(0, 0, paces == 0, None);
+                self.present(1, 1, paces == 1, None);
             }
             GamepadLayout::Swap => {
-                self.present(0, 1, true, None);
-                self.present(1, 0, false, None);
+                self.present(0, 1, paces == 0, None);
+                self.present(1, 0, paces == 1, None);
             }
             GamepadLayout::Corner => {
                 self.present(0, 0, true, Some(1));
@@ -610,7 +651,40 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use super::{letterbox, pip_rect};
+    use super::{Screen, Screens, fastest, letterbox, pip_rect};
+    use nl_settings::GamepadLayout;
+    use std::ptr::null_mut;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_fastest_monitor_with_a_window_sets_the_pace() {
+        assert_eq!(fastest([60.0, 165.0], GamepadLayout::Window), (1, 165.0));
+        assert_eq!(fastest([60.0, 165.0], GamepadLayout::Corner), (0, 60.0));
+        assert_eq!(fastest([60.0, 60.0], GamepadLayout::Window), (0, 60.0));
+    }
+
+    #[test]
+    fn a_cap_leaves_pictures_out() {
+        let screen = Screen {
+            window: null_mut(),
+            picture: 0,
+        };
+        let start = Instant::now();
+        let shown = |cap| {
+            let mut screens = Screens {
+                screens: [screen; 2],
+                hidden: true,
+                focused_windows: 0,
+                base_title: String::new(),
+                fps_started: start,
+                fps_frames: 0,
+                next_frame_at: None,
+            };
+            let frames = (0..60).map(|frame| start + Duration::from_secs(1) * frame / 60);
+            frames.filter(|&now| screens.is_due(now, cap)).count()
+        };
+        assert_eq!([0, 60, 30, 20].map(shown), [60, 60, 30, 20]);
+    }
 
     #[test]
     fn pictures_keep_their_shape() {

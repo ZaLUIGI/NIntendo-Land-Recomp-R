@@ -128,12 +128,13 @@ impl Drop for Worker {
 /// once it has ended.
 fn next_command(display: &mut Display, waiting: &Receiver<Command>) -> Option<Command> {
     loop {
-        let Some((due, latest)) = display.renderer.next_picture() else {
+        let Some((due, is_frame)) = display.renderer.next_picture() else {
             return waiting.recv().ok();
         };
         let now = Instant::now();
-        // The game waits for its own draws, so they go first for a while.
-        if now < latest {
+        // The game waits for its own draws, so they go before anything that
+        // can be left out.
+        if now < due || !is_frame {
             match waiting.recv_timeout(due.saturating_duration_since(now)) {
                 Ok(command) => return Some(command),
                 Err(RecvTimeoutError::Disconnected) => return None,

@@ -23,6 +23,9 @@ const IDENTITY: [u8; 4] = [0, 1, 2, 3];
 const LEAST_PARTNERS: usize = 2;
 /// How much of the way to the game's own timing each frame goes.
 const TIMING_WEIGHT: f64 = 0.1;
+/// How long the game has the display to itself after a picture between frames,
+/// in times of what that picture took.
+const REST: u32 = 2;
 
 pub struct Between {
     /// The frame that is being drawn.
@@ -104,19 +107,23 @@ impl Renderer {
         self.between.as_mut().map(|between| &mut between.now)
     }
 
-    /// When the next picture is due and by when it must be shown, or none if
-    /// there is nothing new to show.
-    pub fn next_picture(&self) -> Option<(Instant, Instant)> {
+    /// When the next picture is due and whether it must be shown even if the
+    /// game has more to draw, or none if there is nothing new to show.
+    pub fn next_picture(&self) -> Option<(Instant, bool)> {
         let between = self.between.as_ref()?;
-        let due = between.next_picture;
-        (!between.finished).then_some((due, due + between.interval))
+        let frame_due = between.started.map(|started| started + between.length);
+        let due = frame_due.map_or(between.next_picture, |due| due.min(between.next_picture));
+        // A picture between two frames costs as much as a frame. The frame
+        // itself is ready and only has to go to the screens.
+        let is_frame = between.part(Instant::now()) >= 1.0;
+        (!between.finished).then_some((due, is_frame))
     }
 
     /// Whether the screen shows more than one picture in `length`.
     pub(crate) fn fills_between(&mut self, length: Duration) -> bool {
         const TOLERANCE: f32 = 1.05;
         let cap = self.settings.display.frame_cap;
-        let mut rate = self.screens.refresh_rate();
+        let (_, mut rate) = self.fastest_window();
         if cap > 0 {
             rate = rate.min(cap as f32);
         }
@@ -237,9 +244,8 @@ impl Renderer {
         self.pass_key = pass_key;
         self.pushed.iter_mut().for_each(Vec::clear);
         std::mem::swap(&mut self.batch, &mut between.batch);
-        // The game's own frame gets at least as much of the time.
         let due = between.next_picture + between.interval;
-        between.next_picture = due.max(Instant::now() + took);
+        between.next_picture = due.max(Instant::now() + took * REST);
         self.between = Some(between);
     }
 
