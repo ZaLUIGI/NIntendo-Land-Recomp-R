@@ -136,6 +136,10 @@ others.
   --window --shader-pack shaders/shaders.pack --save-root ./save
 ```
 
+The game writes a list of the effects it draws beside the shader pack, as
+`shaders.pipelines`, and prepares them in the background at the next start. That
+keeps scenes from stuttering when they first appear. The file can be deleted.
+
 ### Controls
 
 - The first controller is the GamePad. Each further one is a Wii Remote, for up

@@ -151,6 +151,7 @@ fn run(
     done: &Sender<Box<Draw>>,
 ) {
     while let Some(command) = next_command(&mut display, waiting) {
+        display.keep_answering();
         match command {
             Command::Draw(draw) => {
                 let state = draw_state(&draw.copy);

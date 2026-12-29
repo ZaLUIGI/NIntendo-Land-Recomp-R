@@ -3,12 +3,15 @@
 use crate::api::{NlDepthBias, NlPipelineState, NlSampler, NlShader};
 use crate::fast_hash::FastMap;
 use crate::gpu::Gpu;
+use crate::made_ahead::{MadeAhead, Wanted};
+use crate::recipes::Recipes;
 use crate::renderer::words;
 use crate::sdl::{self, Handle};
 use crate::state::{blend_state, compare_op, primitive, sampler_info, stencil_face};
 
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
+use std::path::Path;
 
 /// Both uniform buffers of a stage: the registers and its parameters.
 const STAGE_UNIFORM_BUFFERS: u32 = 2;
@@ -127,6 +130,9 @@ pub struct Pipelines {
     empty_fragment: Handle,
     /// By fragment shader and destination format.
     pub fills: FastMap<(Handle, i32), Handle>,
+    /// Where new pipelines are noted for the next start.
+    recipes: Option<Recipes>,
+    ahead: Option<MadeAhead>,
 }
 
 impl Pipelines {
@@ -146,7 +152,43 @@ impl Pipelines {
             block_fragment: gpu.shader(block, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             empty_fragment: gpu.shader(empty, sdl::STAGE_FRAGMENT, 0, 0, 0)?,
             fills: FastMap::default(),
+            recipes: None,
+            ahead: None,
         })
+    }
+
+    /// Makes the pipelines noted in the file at `path` ahead, and notes new
+    /// ones there. A title also plays without the file. `find` gives a
+    /// vertex shader or a pixel shader, and `shaders` tells sets of them apart.
+    ///
+    /// # Safety
+    /// The words of the shaders found must be readable.
+    pub unsafe fn make_ahead(
+        &mut self,
+        gpu: Gpu,
+        path: &Path,
+        shaders: u64,
+        find: impl Fn(&[u8; 16], bool) -> Option<NlShader>,
+    ) {
+        let Ok((recipes, keys)) = Recipes::open(path, shaders) else {
+            return;
+        };
+        self.recipes = Some(recipes);
+        let empty = self.empty_fragment;
+        let mut shader = |id: [u8; 16], stage| {
+            let found = find(&id, stage == sdl::STAGE_VERTEX)?;
+            unsafe { self.shader(gpu, &found, stage) }.ok()
+        };
+        let wanted = |key: PipelineKey| {
+            let vertex = shader(key.vertex, sdl::STAGE_VERTEX)?;
+            let pixel = match key.pixel {
+                Some(id) => shader(id, sdl::STAGE_FRAGMENT)?,
+                None => empty,
+            };
+            Some(Wanted { key, vertex, pixel })
+        };
+        let wanted = keys.into_iter().filter_map(wanted).collect();
+        self.ahead = Some(MadeAhead::start(gpu, wanted));
     }
 
     /// # Safety
@@ -175,12 +217,21 @@ impl Pipelines {
         if let Some(&handle) = self.pipelines.get(key) {
             return Ok(handle);
         }
+        if let Some(ahead) = &self.ahead {
+            ahead.collect(gpu, &mut self.pipelines);
+            if let Some(&handle) = self.pipelines.get(key) {
+                return Ok(handle);
+            }
+        }
         let vertex = self.shaders[&(key.vertex, sdl::STAGE_VERTEX)];
         let pixel = key.pixel.map_or(self.empty_fragment, |id| {
             self.shaders[&(id, sdl::STAGE_FRAGMENT)]
         });
         let handle = build(gpu, key, vertex, pixel)?;
         self.pipelines.insert(key.clone(), handle);
+        if let Some(recipes) = &mut self.recipes {
+            recipes.add(key);
+        }
         Ok(handle)
     }
 
@@ -214,6 +265,10 @@ impl Pipelines {
     }
 
     pub fn release(&mut self, gpu: Gpu) {
+        if let Some(mut ahead) = self.ahead.take() {
+            ahead.stop();
+            ahead.collect(gpu, &mut self.pipelines);
+        }
         unsafe {
             for &pipeline in self.pipelines.values().chain(self.fills.values()) {
                 sdl::SDL_ReleaseGPUGraphicsPipeline(gpu.device, pipeline);
@@ -263,7 +318,7 @@ fn rasterizer(state: &NlPipelineState) -> sdl::RasterizerState {
     }
 }
 
-fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<Handle, String> {
+pub fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<Handle, String> {
     let buffers: Vec<_> = (0u32..)
         .zip(key.attributes.iter())
         .map(|(slot, &(_, per_instance))| sdl::VertexBufferDescription {

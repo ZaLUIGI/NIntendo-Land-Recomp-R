@@ -5,17 +5,24 @@ use crate::drawer::Drawer;
 use crate::fixed::{image, read_surface};
 use crate::guest::read_words;
 use crate::shaders::ShaderCache;
+use crate::stages::renderer_shader;
 use crate::state::NlDrawState;
 use crate::tally::Tally;
 use crate::textures::View;
 use nl_guest::Memory;
 use nl_render::api::{NlImage, NlRenderConfig};
 use nl_render::{REFRESH, Renderer};
+use nl_shader::ProgramId;
 use nl_shader::pack::{STAGE_PIXEL, STAGE_VERTEX, ShaderPack};
 use nl_surface::{NlSurface, SURFACE_BYTES};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 const CLEAR_DEPTH_FLAG: u32 = 1;
 const CLEAR_STENCIL_FLAG: u32 = 2;
+
+/// Far below the time after which Windows calls a window unresponsive.
+const LONGEST_SILENCE: Duration = Duration::from_millis(100);
 
 pub struct Display {
     pub renderer: Renderer,
@@ -24,6 +31,21 @@ pub struct Display {
     shaders: ShaderCache,
     tally: Tally,
     frame: u64,
+    /// Until a window is closed.
+    open: bool,
+    events_taken: Instant,
+}
+
+/// The list of pipelines lies beside the pack that has their shaders.
+fn make_pipelines_ahead(renderer: &mut Renderer, pack: &ShaderPack, shader_pack: &str) {
+    let path = Path::new(shader_pack).with_extension("pipelines");
+    let find = |id: &ProgramId, is_vertex| {
+        let stage = if is_vertex { STAGE_VERTEX } else { STAGE_PIXEL };
+        let found = pack.find(id, stage)?;
+        Some(renderer_shader(*id, found.spirv, found.interface))
+    };
+    // SAFETY: the shaders found lie in the pack.
+    unsafe { renderer.make_pipelines_ahead(&path, pack.words(), find) };
 }
 
 impl Display {
@@ -32,8 +54,11 @@ impl Display {
     pub unsafe fn new(shader_pack: &str, config: &NlRenderConfig) -> Result<Self, String> {
         let pack = ShaderPack::load(shader_pack)
             .map_err(|why| format!("cannot load the shader pack: {why}"))?;
-        let renderer = unsafe { Renderer::new(config) }
+        let mut renderer = unsafe { Renderer::new(config) }
             .map_err(|why| format!("cannot start the renderer: {why}"))?;
+        if config.windows {
+            make_pipelines_ahead(&mut renderer, &pack, shader_pack);
+        }
         Ok(Self {
             renderer,
             drawer: Drawer::default(),
@@ -41,7 +66,24 @@ impl Display {
             shaders: ShaderCache::default(),
             tally: Tally::default(),
             frame: 1,
+            open: true,
+            events_taken: Instant::now(),
         })
+    }
+
+    /// Answers the windows. False from the moment one was closed.
+    pub fn take_events(&mut self) -> bool {
+        self.open &= self.renderer.pump_events();
+        self.events_taken = Instant::now();
+        self.open
+    }
+
+    /// Answers the windows if they have waited for long, as while a new scene
+    /// is drawn for the first time.
+    pub fn keep_answering(&mut self) {
+        if self.events_taken.elapsed() > LONGEST_SILENCE {
+            self.take_events();
+        }
     }
 
     pub fn skip(&mut self, reason: &str) {

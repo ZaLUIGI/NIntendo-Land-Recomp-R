@@ -72,7 +72,7 @@ impl Host {
             let told = windows.clone();
             let running = self.worker.run(move |display, _| {
                 told.asked.store(false, Ordering::Relaxed);
-                if !display.renderer.pump_events() {
+                if !display.take_events() {
                     told.closed.store(true, Ordering::Relaxed);
                 }
             });

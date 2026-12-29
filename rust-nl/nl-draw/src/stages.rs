@@ -6,7 +6,8 @@ use crate::textures::{
 };
 use nl_guest::Memory;
 use nl_render::api::{NlSampler, NlShader, NlSpirv};
-use nl_shader::NlSamplerEntry;
+use nl_shader::pack::Interface;
+use nl_shader::{NlSamplerEntry, ProgramId};
 
 const LARGEST_BLOCK: u32 = 64 * 1024;
 const VECTOR_BYTES: usize = 16;
@@ -79,16 +80,21 @@ pub unsafe fn read_into(
         out.units.push(unit);
     }
     read_blocks_into(memory, state, blocks, &mut out.blocks, &mut out.block_base)?;
-    out.shader = NlShader {
-        code: NlSpirv {
-            words: shader.code.as_ptr(),
-            count: shader.code.len(),
-        },
-        id: shader.id,
-        sampler_count: samplers.len() as u32,
-        storage_count: u32::from(!blocks.is_empty()),
-    };
+    out.shader = renderer_shader(shader.id, shader.code, shader.interface);
     Ok(())
+}
+
+/// The shader as the renderer takes it, which reads `code` later.
+pub fn renderer_shader(id: ProgramId, code: &[u32], interface: &Interface) -> NlShader {
+    NlShader {
+        code: NlSpirv {
+            words: code.as_ptr(),
+            count: code.len(),
+        },
+        id,
+        sampler_count: interface.samplers.len() as u32,
+        storage_count: u32::from(!interface.blocks.is_empty()),
+    }
 }
 
 unsafe fn read_unit(

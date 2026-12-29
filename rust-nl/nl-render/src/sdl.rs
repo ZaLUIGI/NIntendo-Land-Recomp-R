@@ -120,6 +120,7 @@ pub struct AudioSpec {
 }
 
 pub const SHADER_SPIRV: u32 = 1 << 1;
+pub const THREAD_PRIORITY_LOW: i32 = 0;
 pub const STAGE_VERTEX: i32 = 0;
 pub const STAGE_FRAGMENT: i32 = 1;
 
@@ -555,6 +556,7 @@ pub const PRESENT_MAILBOX: i32 = 2;
 #[cfg_attr(windows, link(name = "SDL3", kind = "raw-dylib"))]
 #[cfg_attr(not(windows), link(name = "SDL3"))]
 unsafe extern "C" {
+    pub fn SDL_SetCurrentThreadPriority(priority: i32) -> bool;
     pub fn SDL_InitSubSystem(flags: u32) -> bool;
     pub fn SDL_GetError() -> *const c_char;
     pub fn SDL_SetAssertionHandler(handler: AssertionHandler, data: *mut c_void);
