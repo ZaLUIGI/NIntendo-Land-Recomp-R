@@ -90,11 +90,15 @@ typedef struct NlPixelInput {
 } NlPixelInput;
 
 /**
- * A texture unit seen through one sampler kind; a unit sampled in two kinds
+ * A texture unit seen through one sampler and kind; a unit sampled in two ways
  * has two entries. The binding is the entry's index in the stage's list.
  */
 typedef struct NlSamplerEntry {
   uint32_t unit;
+  /**
+   * The slot of the sampler, nearly always the unit's own.
+   */
+  uint32_t sampler;
   NlSamplerKind kind;
 } NlSamplerEntry;
 

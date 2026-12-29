@@ -110,7 +110,8 @@ unsafe fn read_unit(
     };
     let unit = used.unit as usize;
     let texture = *textures.get(unit).ok_or("does not exist")?;
-    let sampler = samplers.get(unit).copied().unwrap_or(0);
+    let slot = used.sampler as usize;
+    let sampler = samplers.get(slot).copied().unwrap_or(0);
     let view = match texture {
         0 => None,
         _ if !state.texture_bytes.is_null() => {
@@ -124,11 +125,11 @@ unsafe fn read_unit(
         }
         address => Some(read_view(memory, address, used.kind as u8)?),
     };
-    let sampler = if sampler != 0 && !state.sampler_bytes.is_null() && unit < SAMPLER_UNITS {
+    let sampler = if sampler != 0 && !state.sampler_bytes.is_null() && slot < SAMPLER_UNITS {
         let bytes = unsafe {
             &*state
                 .sampler_bytes
-                .add(unit * SAMPLER_BYTES)
+                .add(slot * SAMPLER_BYTES)
                 .cast::<[u8; SAMPLER_BYTES]>()
         };
         parse_sampler(bytes)
@@ -240,8 +241,13 @@ mod tests {
         let mut textures = [0; TEXTURE_UNITS];
         textures[2] = TEXTURE;
         game.state.pixel.textures = textures.as_ptr();
-        let uses = [(3, NlSamplerKind::Cube), (2, NlSamplerKind::Plain2D)]
-            .map(|(unit, kind)| NlSamplerEntry { unit, kind });
+        let uses = [(3, NlSamplerKind::Cube), (2, NlSamplerKind::Plain2D)].map(|(unit, kind)| {
+            NlSamplerEntry {
+                unit,
+                sampler: unit,
+                kind,
+            }
+        });
         let read = stage(&game, &uses, &[]).unwrap();
         assert!(read.units[0].view.is_none() && read.units[1].view.is_some());
         assert_eq!((read.units[0].kind, read.shader.sampler_count), (2, 2));
@@ -251,6 +257,7 @@ mod tests {
         assert_eq!(error, "texture unit 2: surface structure is not readable");
         let missing = [NlSamplerEntry {
             unit: 40,
+            sampler: 40,
             kind: NlSamplerKind::Plain2D,
         }];
         let error = stage(&game, &missing, &[]).err().unwrap();
@@ -282,6 +289,7 @@ mod tests {
 
         let uses = [NlSamplerEntry {
             unit: 2,
+            sampler: 2,
             kind: NlSamplerKind::Plain2D,
         }];
         let read = stage(&game, &uses, &[]).unwrap();
@@ -289,5 +297,12 @@ mod tests {
         assert_eq!((view.key.width, view.key.height), (64, 32));
         assert!(read.units[0].sampler.mag_linear);
         assert_eq!(read.units[0].sampler.clamp, [1, 2, 0]);
+
+        let other_slot = [NlSamplerEntry {
+            sampler: 3,
+            ..uses[0]
+        }];
+        let read = stage(&game, &other_slot, &[]).unwrap();
+        assert!(read.units[0].view.is_some() && !read.units[0].sampler.mag_linear);
     }
 }

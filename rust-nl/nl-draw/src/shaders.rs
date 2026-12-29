@@ -40,22 +40,25 @@ impl ShaderCache {
                 entry
             }
         };
-        let found = entry.and_then(|(id, index)| {
-            let found = pack.get_index(index?)?;
-            Some(StageShader {
-                id,
-                code: found.spirv,
-                interface: found.interface,
-            })
-        });
+        let kind = if stage == STAGE_VERTEX {
+            "vertex"
+        } else {
+            "pixel"
+        };
+        let Some((id, index)) = entry else {
+            tally.skip(&format!("{kind} shader is unreadable"));
+            return None;
+        };
+        let found = index.and_then(|index| pack.get_index(index));
         if found.is_none() {
-            tally.skip(if stage == STAGE_VERTEX {
-                "vertex shader is not in the pack"
-            } else {
-                "pixel shader is not in the pack"
-            });
+            let name = u128::from_be_bytes(id);
+            tally.skip(&format!("{kind} shader {name:032x} is not in the pack"));
         }
-        found
+        found.map(|found| StageShader {
+            id,
+            code: found.spirv,
+            interface: found.interface,
+        })
     }
 }
 
@@ -116,7 +119,7 @@ mod tests {
             tally.summary(0),
             "Frames: 0\nDraws: 0 of 0\n\
              Skipped 2: shader: shader program size is out of range\n\
-             Skipped 1: vertex shader is not in the pack\n"
+             Skipped 1: vertex shader is unreadable\n"
         );
         let vertex = (STAGE_VERTEX, STRUCTURE);
         assert!(cache.find(&pack, 2, &ram, vertex, &mut tally).is_some());

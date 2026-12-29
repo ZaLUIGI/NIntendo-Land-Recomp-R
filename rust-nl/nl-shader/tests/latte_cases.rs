@@ -267,6 +267,15 @@ fn texture_sampling_offsets_dimensions_gather_and_gradients() {
         "odd texture offset"
     );
 
+    let other_slot = 5 << 15;
+    let split = translate_latte_pixel(
+        &[],
+        &tex_program(0x10, 0xF00D_1000, 0x1080_0000 | other_slot, true),
+    )
+    .unwrap();
+    assert_eq!((split.samplers[0].unit, split.samplers[0].sampler), (0, 5));
+    assert!(split.glsl.contains("uniform sampler2D tex0_5;"));
+
     let vol =
         translate_latte_pixel(&[], &tex_program(0x10, 0xF00D_1000, 0x688 << 20, true)).unwrap();
     assert_eq!(vol.samplers[0].kind, NlSamplerKind::Volume);
@@ -345,6 +354,7 @@ fn depth_compare_cube_and_cube_array_compile_to_spirv() {
         shadow.samplers,
         [NlSamplerEntry {
             unit: 0,
+            sampler: 0,
             kind: NlSamplerKind::DepthCompare2D
         }]
     );

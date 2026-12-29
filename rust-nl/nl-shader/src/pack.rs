@@ -5,6 +5,9 @@
 //! - index, ascending by id: 16 id bytes, stage, record offset
 //! - records: the counts of SPIR-V words, input slots, outputs, pixel inputs,
 //!   samplers and blocks, then those lists in that order
+//!
+//! A sampler is a word for its texture unit, with the sampler's slot XOR the
+//! unit in the upper half, and one for its kind.
 
 use crate::stage::{NlPixelInput, NlSamplerEntry, NlSamplerKind, NlVertexSlot};
 use std::fs::File;
@@ -246,12 +249,17 @@ fn input_flags(input: &NlPixelInput) -> u32 {
         | flag(input.position, FLAG_POSITION)
 }
 
-fn sampler([unit, kind]: [u32; 2]) -> Result<NlSamplerEntry, String> {
+fn sampler([slots, kind]: [u32; 2]) -> Result<NlSamplerEntry, String> {
     use NlSamplerKind::*;
     let kinds = [Plain2D, DepthCompare2D, Cube, CubeArray, Volume, Array2D];
     let kind = kinds.into_iter().find(|&known| known as u32 == kind);
     let kind = kind.ok_or("shader pack sampler has an unknown kind")?;
-    Ok(NlSamplerEntry { unit, kind })
+    let unit = slots & 0xFFFF;
+    Ok(NlSamplerEntry {
+        unit,
+        sampler: slots >> 16 ^ unit,
+        kind,
+    })
 }
 
 /// The bytes of a pack with these shaders, whose ids must differ.
@@ -300,7 +308,10 @@ fn write_record(shader: &NewShader, words: &mut Vec<u32>) {
     let inputs = inputs.iter();
     words.extend(inputs.flat_map(|input| [input.semantic, input_flags(input)]));
     let samplers = samplers.iter();
-    words.extend(samplers.flat_map(|sampler| [sampler.unit, sampler.kind as u32]));
+    words.extend(samplers.flat_map(|entry| {
+        let slots = entry.unit | (entry.unit ^ entry.sampler) << 16;
+        [slots, entry.kind as u32]
+    }));
     words.extend(blocks);
 }
 
@@ -313,6 +324,7 @@ mod tests {
             outputs: vec![4],
             samplers: vec![NlSamplerEntry {
                 unit: 3,
+                sampler: 5,
                 kind: NlSamplerKind::Array2D,
             }],
             blocks: vec![1, 6],

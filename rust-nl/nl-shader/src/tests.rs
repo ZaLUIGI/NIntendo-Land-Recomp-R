@@ -109,6 +109,7 @@ fn a_texture_sample_declares_a_sampler_for_its_unit() {
     let stage = translate_latte_pixel(&[], &bytes(&words)).unwrap();
     let unit = NlSamplerEntry {
         unit: 4,
+        sampler: 4,
         kind: NlSamplerKind::Plain2D,
     };
     assert_eq!(stage.samplers, [unit]);
@@ -206,6 +207,7 @@ fn a_texel_fetch_and_texture_info_emit_integer_queries() {
     let stage = translate_latte_pixel(&[], &bytes(&words)).unwrap();
     let unit = NlSamplerEntry {
         unit: 0,
+        sampler: 0,
         kind: NlSamplerKind::Plain2D,
     };
     assert_eq!(stage.samplers, [unit]);

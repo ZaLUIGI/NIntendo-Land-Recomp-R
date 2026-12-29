@@ -109,6 +109,10 @@ impl Fetch {
         (self.w0 >> 8) & 0xFF
     }
 
+    fn sampler(&self) -> u32 {
+        (self.w2 >> 15) & 0x1F
+    }
+
     fn source(&self) -> String {
         format!("R[{}]", self.source_gpr())
     }
@@ -140,15 +144,8 @@ impl Fetch {
         Ok(())
     }
 
-    fn check_unit(&self) -> Result<(), ShaderError> {
-        if self.resource() != (self.w2 >> 15) & 0x1F {
-            return Err(self.fail("separate resource and sampler slots"));
-        }
-        self.check_relative()
-    }
-
     fn check_sample(&self) -> Result<(), ShaderError> {
-        self.check_unit()?;
+        self.check_relative()?;
         if (self.w1 >> 28) & 3 != 3 {
             return Err(self.fail("unnormalized texture coordinates"));
         }
@@ -182,7 +179,11 @@ fn sampler_variable(entry: NlSamplerEntry) -> String {
         NlSamplerKind::Volume => "volume",
         NlSamplerKind::Array2D => "layers",
     };
-    format!("{prefix}{}", entry.unit)
+    if entry.sampler == entry.unit {
+        format!("{prefix}{}", entry.unit)
+    } else {
+        format!("{prefix}{}_{}", entry.unit, entry.sampler)
+    }
 }
 
 fn sampler_type(kind: NlSamplerKind) -> &'static str {
@@ -237,8 +238,12 @@ impl Emitter<'_> {
         format!("v[block_base[{row}][{column}] + {vector}]")
     }
 
-    fn sampler_name(&mut self, unit: u32, kind: NlSamplerKind) -> String {
-        let entry = NlSamplerEntry { unit, kind };
+    fn sampler_name(&mut self, fetch: Fetch, kind: NlSamplerKind) -> String {
+        let entry = NlSamplerEntry {
+            unit: fetch.resource(),
+            sampler: fetch.sampler(),
+            kind,
+        };
         add_unique(&mut self.sampler_entries, entry);
         sampler_variable(entry)
     }
@@ -352,7 +357,7 @@ impl Emitter<'_> {
     }
 
     fn texel_fetch(&mut self, fetch: Fetch) -> Result<String, ShaderError> {
-        fetch.check_unit()?;
+        fetch.check_relative()?;
         let kind = plain_sampler_kind(fetch.w1, fetch.coordinate_select(2));
         if kind == NlSamplerKind::Volume && fetch.has_offset() {
             return Err(fetch.fail("volume texel fetch with an offset"));
@@ -366,7 +371,7 @@ impl Emitter<'_> {
             format!("ivec3({x}, {y}, {z})")
         };
         let lod = self.int_coordinate(fetch, 3)?;
-        let sampler = self.sampler_name(fetch.resource(), kind);
+        let sampler = self.sampler_name(fetch, kind);
         let suffix = if fetch.has_offset() { "Offset" } else { "" };
         let mut call = format!("texelFetch{suffix}({sampler}, {coordinate}, {lod}");
         if fetch.has_offset() {
@@ -377,7 +382,7 @@ impl Emitter<'_> {
     }
 
     fn texture_info_fetch(&mut self, fetch: Fetch) -> Result<String, ShaderError> {
-        fetch.check_unit()?;
+        fetch.check_relative()?;
         let unit = fetch.resource();
         let kind = self
             .sampler_entries
@@ -392,7 +397,7 @@ impl Emitter<'_> {
                 }
             });
         let lod = self.int_coordinate(fetch, 3)?;
-        let sampler = self.sampler_name(unit, kind);
+        let sampler = self.sampler_name(fetch, kind);
         let size = format!("textureSize({sampler}, {lod})");
         let levels = format!("textureQueryLevels({sampler})");
         let info = match kind {
@@ -434,7 +439,6 @@ impl Emitter<'_> {
             return Err(fetch.fail("cube coordinate partly derived"));
         }
 
-        let unit = fetch.resource();
         let source = fetch.source();
         let x = selected(&source, fetch.coordinate_select(0))?;
         let y = selected(&source, fetch.coordinate_select(1))?;
@@ -444,7 +448,7 @@ impl Emitter<'_> {
             }
             // The hardware returns the four texels in a different order than
             // the gather function.
-            let sampler = self.sampler_name(unit, NlSamplerKind::Plain2D);
+            let sampler = self.sampler_name(fetch, NlSamplerKind::Plain2D);
             return Ok(format!("textureGather({sampler}, vec2({x}, {y})).zxyw"));
         }
         let color_channel =
@@ -474,7 +478,7 @@ impl Emitter<'_> {
             let third = selected(&source, fetch.coordinate_select(axis))?;
             format!("vec3({x}, {y}, {third})")
         };
-        let sampler = self.sampler_name(unit, kind);
+        let sampler = self.sampler_name(fetch, kind);
         let function = if explicit_level {
             "textureLod"
         } else {
@@ -509,7 +513,7 @@ impl Emitter<'_> {
     /// Chooses the cube map that later samples of the unit read from its
     /// array.
     fn emit_cube_index(&mut self, out: &mut String, fetch: Fetch) -> Result<(), ShaderError> {
-        fetch.check_unit()?;
+        fetch.check_relative()?;
         let unit = fetch.resource();
         self.cube_index_units.insert(unit);
         let index = selected(&fetch.source(), fetch.coordinate_select(0))?;
@@ -542,7 +546,7 @@ impl Emitter<'_> {
         }
         self.helpers_used |= HELPER_CUBE_DIRECTION;
         self.cube_samples += 1;
-        let sampler = self.sampler_name(unit, kind);
+        let sampler = self.sampler_name(fetch, kind);
         Ok(if opcode == TEX_SAMPLE_LEVEL {
             format!("textureLod({sampler}, {direction}, {source}.w)")
         } else if opcode == TEX_SAMPLE_LEVEL_ZERO || self.stage == Stage::Vertex {
