@@ -150,8 +150,13 @@ run.
 `nl-recompiler` writes that code. It turns the blocks that the analyzer found
 into Rust files: a function for each block, one call for each instruction, and a
 dispatcher that runs block after block until it meets an address in another
-file. `fixtures/instructions.rs` has every instruction once. Its unit test
-writes that file again when the output changes, and
+file. A block goes straight to a later block that it names. A call of the game is
+a call in Rust through `Cpu::call`, and its return comes back to the block behind
+it. When a time slice ends or a system function is due, every open call returns,
+and the game goes on later from its program counter.
+
+`fixtures/instructions.rs` has every instruction once. Its unit test writes that
+file again when the output changes, and
 `nWiiURecomp/tests/recompiled_code_test.rs` compares each instruction with the interpreter.
 
 `nl-analyzer` is the program analyzer. It reads a game profile and an RPX,

@@ -1,7 +1,7 @@
 //! The state of one processor core.
 
 use crate::host::{self, Executor};
-use crate::{Ram, range_has_patch};
+use crate::{Memory, Ram, range_has_patch};
 
 const SUMMARY_OVERFLOW: u32 = 1 << 31;
 const OVERFLOW: u32 = 1 << 30;
@@ -64,6 +64,16 @@ impl Cpu {
                 .all(|&(address, word)| memory.read32(address, address) == word),
         };
         unchanged && !range_has_patch(start, count)
+    }
+
+    /// Runs the function at the program counter. Returns whether it came back to
+    /// `after`; if not, the caller has to return too.
+    #[inline]
+    pub fn call(&mut self, memory: &mut Memory, after: u32) -> bool {
+        match self.native_executor {
+            Some(executor) => host::nl_ppc_call(executor, self, memory, after),
+            None => false,
+        }
     }
 
     #[inline]

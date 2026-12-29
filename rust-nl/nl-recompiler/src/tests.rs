@@ -287,8 +287,9 @@ fn moved_branches_checks_and_hooks_reach_the_source() {
         "relocated_target(memory, 0x00001004, 0x48000001, 0x03000000), true);",
         "static HOOK_00001000: Hook = Hook::new(0x00001000, || Hook::find(0x00001000));",
         "let original = cpu.runs_original(0x00001000, 0x00001008);",
-        "0x00001000 if cpu.has_time(2) && (original || ",
-        "cpu.may_run(flat, 0x00001000, 2, &[(0x00001000, 0x60000000)])) => {",
+        "0x00001000 => break 'b00001000,",
+        "if !(cpu.has_time(2) && (original || ",
+        "cpu.may_run(flat, 0x00001000, 2, &[(0x00001000, 0x60000000)]))) {",
         "if !HOOK_00001000.run(cpu, memory) {",
         "block_00001000(cpu, flat);",
         "fn dispatch_recompiled_blocks_0012(",
@@ -297,6 +298,42 @@ fn moved_branches_checks_and_hooks_reach_the_source() {
     ] {
         assert!(source.contains(part), "{part}");
     }
+}
+
+#[test]
+fn a_block_jumps_right_to_itself_and_to_later_blocks() {
+    let source = shard(
+        0,
+        &[
+            // bdnz to itself, or on to the next block
+            block(0x1000, &[0x4200_0000]),
+            // b back to the first block
+            block(0x1004, &[0x4BFF_FFFC]),
+        ],
+    )
+    .unwrap();
+    assert!(source.contains("if cpu.pc != 0x00001000 {\n    break;\n}"));
+    assert!(source.contains("if cpu.pc == 0x00001004 {\n    break 'b00001004;\n}"));
+    assert!(!source.contains("if cpu.pc == 0x00001000 {"));
+}
+
+#[test]
+fn a_call_comes_back_and_a_return_leaves() {
+    let source = shard(
+        0,
+        &[
+            block(0x1000, &[0x4800_1001]),
+            block(0x1004, &[0x4E80_0421]),
+            block(0x1008, &[0x4E80_0020]),
+        ],
+    )
+    .unwrap();
+    for after in ["1004", "1008"] {
+        let call =
+            format!("if cpu.call(memory, 0x0000{after}) {{\n    break 'b0000{after};\n}}\nreturn;");
+        assert!(source.contains(&call), "{after}");
+    }
+    assert!(source.contains("block_00001008(cpu, flat);\nreturn;\n"));
 }
 
 #[test]

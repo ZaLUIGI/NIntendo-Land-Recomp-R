@@ -7,7 +7,7 @@ use nl_ppc::Access;
 
 use super::harness::{CODE, IMPORT, Machine, READ_WRITE, reason};
 use crate::context::Context;
-use crate::executor::{NlHleResult, NlSliceEnd};
+use crate::executor::{self, NlHleResult, NlSliceEnd};
 use crate::executor_ffi::nl_executor_is_patched;
 
 const ADDI_R3_ONE: u32 = 0x3863_0001;
@@ -55,6 +55,45 @@ unsafe extern "C-unwind" fn chained(cpu: *mut c_void, _: *mut c_void) {
     }
     context.cpu.gpr[5] = 0xDEAD_BEEF;
     context.running = false;
+}
+
+/// Counts, and goes back to its caller.
+unsafe extern "C-unwind" fn counts_and_returns(cpu: *mut c_void, _: *mut c_void) {
+    PATCH_HITS.set(PATCH_HITS.get() + 1);
+    // SAFETY: the executor passes its context.
+    let context = unsafe { &mut *cpu.cast::<Context>() };
+    context.trace(0x4E80_0020);
+    context.cpu.pc = context.cpu.lr;
+}
+
+/// Calls the function at `NATIVE` twice and ends the program.
+unsafe extern "C-unwind" fn calls_twice(cpu: *mut c_void, memory: *mut c_void) {
+    let context = cpu.cast::<Context>();
+    let executor = EXECUTOR.get() as *mut _;
+    for after in [CODE + 4, CODE + 8] {
+        // SAFETY: the executor passes its context, and the test keeps the
+        // executor that runs this block.
+        unsafe {
+            (*context).trace(0x4800_0001);
+            (*context).cpu.lr = after;
+            (*context).cpu.pc = NATIVE;
+            if !executor::call(executor, context, memory, after) {
+                return;
+            }
+        }
+    }
+    // SAFETY: as above.
+    unsafe { (*context).running = false };
+}
+
+/// Calls itself without end.
+unsafe extern "C-unwind" fn recurses(cpu: *mut c_void, memory: *mut c_void) {
+    let context = cpu.cast::<Context>();
+    // SAFETY: as for `calls_twice`.
+    unsafe {
+        (*context).trace(0x4BFF_FFFD);
+        executor::call(EXECUTOR.get() as *mut _, context, memory, CODE + 4);
+    }
 }
 
 fn answer(context: &mut Context) -> NlHleResult {
@@ -277,6 +316,51 @@ fn a_block_yields_to_a_patch_inside_it() {
     assert_eq!(PATCH_HITS.get(), 1);
     assert_eq!((cpu.gpr[4], cpu.gpr[5]), (0xBEEF, 0));
     assert_eq!(cpu.instruction_count, 2);
+}
+
+#[test]
+fn a_call_comes_back_to_its_caller() {
+    let mut machine = Machine::new(&[]);
+    EXECUTOR.set(machine.executor() as usize);
+    PATCH_HITS.set(0);
+    machine.register_native(CODE, 1, calls_twice);
+    machine.register_native(NATIVE, 1, counts_and_returns);
+    assert_eq!(machine.run(10).end, NlSliceEnd::Exit);
+    let cpu = &machine.context.cpu;
+    assert_eq!((PATCH_HITS.get(), cpu.pc), (2, CODE + 8));
+    assert_eq!(cpu.instruction_count, 4);
+}
+
+#[test]
+fn a_patched_function_runs_at_every_call() {
+    let mut machine = Machine::new(&[]);
+    EXECUTOR.set(machine.executor() as usize);
+    PATCH_HITS.set(0);
+    machine.register_native(CODE, 1, calls_twice);
+    machine.register_patch(NATIVE, counts_and_returns);
+    assert_eq!(machine.run(10).end, NlSliceEnd::Exit);
+    assert_eq!(PATCH_HITS.get(), 2);
+}
+
+#[test]
+fn a_call_ends_with_the_time_slice() {
+    let mut machine = Machine::new(&[]);
+    EXECUTOR.set(machine.executor() as usize);
+    PATCH_HITS.set(0);
+    machine.register_native(CODE, 1, calls_twice);
+    machine.register_native(NATIVE, 1, counts_and_returns);
+    assert_eq!(machine.run(1).end, NlSliceEnd::Quantum);
+    let cpu = &machine.context.cpu;
+    assert_eq!((PATCH_HITS.get(), cpu.pc), (0, NATIVE));
+}
+
+#[test]
+fn endless_recursion_ends_with_the_time_slice() {
+    let mut machine = Machine::new(&[]);
+    EXECUTOR.set(machine.executor() as usize);
+    machine.register_native(CODE, 1, recurses);
+    assert_eq!(machine.run(1_000_000).end, NlSliceEnd::Quantum);
+    assert_eq!(machine.context.cpu.instruction_count, 1_000_000);
 }
 
 #[test]

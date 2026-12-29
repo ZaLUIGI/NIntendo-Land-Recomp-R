@@ -101,6 +101,16 @@ impl Instruction {
         })
     }
 
+    /// Whether it is a branch that leaves its return address behind.
+    pub fn is_call(self) -> bool {
+        self.is_branch() && self.0 & 1 != 0
+    }
+
+    /// Whether it goes to the address in the link register.
+    pub fn is_return(self) -> bool {
+        (self.opcode(), self.extended()) == (19, 16) && !self.is_call()
+    }
+
     pub fn is_branch(self) -> bool {
         matches!(
             (self.opcode(), self.extended()),

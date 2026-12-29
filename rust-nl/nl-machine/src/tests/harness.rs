@@ -80,19 +80,15 @@ unsafe extern "C" fn branch_override(_: *mut NlExecutor, address: u32, target: *
 }
 
 unsafe extern "C-unwind" fn call_blocks(
-    _: *mut NlExecutor,
+    executor: *mut NlExecutor,
     thunk: NlThunk,
     cpu: *mut c_void,
     memory: *mut c_void,
-    _: u64,
     entry: *mut u32,
 ) -> bool {
     // SAFETY: the executor passes the context it runs and a place for the
     // address it started at.
-    unsafe {
-        entry.write((*cpu.cast::<Context>()).cpu.pc);
-        thunk(cpu, memory);
-    }
+    unsafe { entry.write(executor::run_blocks(executor, thunk, cpu.cast(), memory)) };
     true
 }
 

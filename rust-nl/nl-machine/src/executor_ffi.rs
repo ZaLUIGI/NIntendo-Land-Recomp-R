@@ -24,6 +24,8 @@ pub unsafe extern "C" fn nl_executor_new(executor: *mut NlExecutor, host: &'stat
     let dispatch = NlDispatch {
         pages: natives.pages(),
         dispatched: 0,
+        last_entry: 0,
+        depth: 0,
     };
     let state = Box::new(ExecutorState {
         host,
@@ -135,16 +137,6 @@ pub unsafe extern "C" fn nl_executor_trace(
         }
         count
     }
-}
-
-/// Good as long as the executor.
-///
-/// # Safety
-/// See the module.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn nl_executor_dispatch(executor: *mut NlExecutor) -> *mut NlDispatch {
-    // SAFETY: the caller vouches for the executor.
-    unsafe { &raw mut (*(*executor).state).dispatch }
 }
 
 /// # Safety

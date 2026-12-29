@@ -19,10 +19,10 @@ mod tests;
 pub use context::{Context, MaybeWord};
 pub use executor::{
     NlBlockSlot, NlDispatch, NlExecutor, NlExecutorHost, NlHleCall, NlHleResult, NlImport,
-    NlSliceEnd, NlThunk, NlWork, TRACE_CAPACITY,
+    NlSliceEnd, NlThunk, NlWork, TRACE_CAPACITY, run_blocks,
 };
 pub use executor_ffi::{
-    nl_executor_dispatch, nl_executor_dispatch_count, nl_executor_fallback_count, nl_executor_free,
+    nl_executor_dispatch_count, nl_executor_fallback_count, nl_executor_free,
     nl_executor_is_patched, nl_executor_new, nl_executor_register_native,
     nl_executor_register_patch, nl_executor_run_slice, nl_executor_set_trace, nl_executor_step,
     nl_executor_trace,

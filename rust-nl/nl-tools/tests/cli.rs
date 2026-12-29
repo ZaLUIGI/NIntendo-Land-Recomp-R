@@ -257,8 +257,9 @@ fn a_generated_program_runs_its_blocks_and_reports_the_stop() {
         "{report}"
     );
     assert!(report.contains("\nAccess: execute\nInstruction: unavailable\n"));
+    // The entry point and the function it calls.
     assert!(
-        report.ends_with("Native dispatches: 1\nNative fallbacks: 0\n"),
+        report.ends_with("Native dispatches: 2\nNative fallbacks: 0\n"),
         "{report}"
     );
 

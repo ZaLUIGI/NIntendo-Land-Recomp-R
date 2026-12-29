@@ -1,10 +1,11 @@
 //! What recompiled code calls, declared in nl-ppc/src/host.rs. A refused
 //! access unwinds with the runtime's exception.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 
 use nl_ppc::Access;
 
+use crate::context::Context;
 use crate::executor::{NlExecutor, NlThunk};
 use crate::fault::{NlFault, raise};
 use crate::memory_ffi::{NlMemory, state};
@@ -54,6 +55,17 @@ extern "C-unwind" fn nl_ppc_check(
 extern "C-unwind" fn nl_ppc_has_patch(executor: *const NlExecutor, start: u32, end: u32) -> bool {
     // SAFETY: the executor put itself into the processor state.
     unsafe { (*(*executor).state).natives.has_patch(start, end) }
+}
+
+#[unsafe(no_mangle)]
+extern "C-unwind" fn nl_ppc_call(
+    executor: *mut NlExecutor,
+    context: *mut Context,
+    memory: *mut c_void,
+    after: u32,
+) -> bool {
+    // SAFETY: recompiled code hands back the pointers it was given.
+    unsafe { crate::executor::call(executor, context, memory, after) }
 }
 
 #[unsafe(no_mangle)]

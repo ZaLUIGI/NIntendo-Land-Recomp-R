@@ -2338,343 +2338,3697 @@ fn block_00001530(cpu: &mut Cpu, memory: &mut FlatMemory) {
 extern "C-unwind" fn dispatch_recompiled_blocks_0000(cpu: &mut Cpu, memory: &mut Memory) {
     let flat = &mut memory.flat(cpu);
     let original = cpu.runs_original(0x00001000, 0x00001534);
-    loop {
-        match cpu.pc {
-            0x00001000 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001000, 1, &[])) => block_00001000(cpu, flat),
-            0x00001004 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001004, 1, &[])) => block_00001004(cpu, flat),
-            0x00001008 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001008, 1, &[])) => block_00001008(cpu, flat),
-            0x0000100C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000100C, 1, &[])) => block_0000100c(cpu, flat),
-            0x00001010 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001010, 1, &[])) => block_00001010(cpu, flat),
-            0x00001014 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001014, 1, &[])) => block_00001014(cpu, flat),
-            0x00001018 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001018, 1, &[])) => block_00001018(cpu, flat),
-            0x0000101C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000101C, 1, &[])) => block_0000101c(cpu, flat),
-            0x00001020 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001020, 1, &[])) => block_00001020(cpu, flat),
-            0x00001024 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001024, 1, &[])) => block_00001024(cpu, flat),
-            0x00001028 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001028, 1, &[])) => block_00001028(cpu, flat),
-            0x0000102C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000102C, 1, &[])) => block_0000102c(cpu, flat),
-            0x00001030 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001030, 1, &[])) => block_00001030(cpu, flat),
-            0x00001034 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001034, 1, &[])) => block_00001034(cpu, flat),
-            0x00001038 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001038, 1, &[])) => block_00001038(cpu, flat),
-            0x0000103C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000103C, 1, &[])) => block_0000103c(cpu, flat),
-            0x00001040 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001040, 1, &[])) => block_00001040(cpu, flat),
-            0x00001044 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001044, 1, &[])) => block_00001044(cpu, flat),
-            0x00001048 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001048, 1, &[])) => block_00001048(cpu, flat),
-            0x0000104C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000104C, 1, &[])) => block_0000104c(cpu, flat),
-            0x00001050 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001050, 1, &[])) => block_00001050(cpu, flat),
-            0x00001054 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001054, 1, &[])) => block_00001054(cpu, flat),
-            0x00001058 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001058, 1, &[])) => block_00001058(cpu, flat),
-            0x0000105C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000105C, 1, &[])) => block_0000105c(cpu, flat),
-            0x00001060 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001060, 1, &[])) => block_00001060(cpu, flat),
-            0x00001064 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001064, 1, &[])) => block_00001064(cpu, flat),
-            0x00001068 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001068, 1, &[])) => block_00001068(cpu, flat),
-            0x0000106C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000106C, 1, &[])) => block_0000106c(cpu, flat),
-            0x00001070 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001070, 1, &[])) => block_00001070(cpu, flat),
-            0x00001074 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001074, 1, &[])) => block_00001074(cpu, flat),
-            0x00001078 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001078, 1, &[])) => block_00001078(cpu, flat),
-            0x0000107C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000107C, 1, &[])) => block_0000107c(cpu, flat),
-            0x00001080 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001080, 1, &[])) => block_00001080(cpu, flat),
-            0x00001084 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001084, 1, &[])) => block_00001084(cpu, flat),
-            0x00001088 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001088, 1, &[])) => block_00001088(cpu, flat),
-            0x0000108C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000108C, 1, &[])) => block_0000108c(cpu, flat),
-            0x00001090 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001090, 1, &[])) => block_00001090(cpu, flat),
-            0x00001094 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001094, 1, &[])) => block_00001094(cpu, flat),
-            0x00001098 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001098, 1, &[])) => block_00001098(cpu, flat),
-            0x0000109C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000109C, 1, &[])) => block_0000109c(cpu, flat),
-            0x000010A0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A0, 1, &[])) => block_000010a0(cpu, flat),
-            0x000010A4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A4, 1, &[])) => block_000010a4(cpu, flat),
-            0x000010A8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A8, 1, &[])) => block_000010a8(cpu, flat),
-            0x000010AC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010AC, 1, &[])) => block_000010ac(cpu, flat),
-            0x000010B0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B0, 1, &[])) => block_000010b0(cpu, flat),
-            0x000010B4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B4, 1, &[])) => block_000010b4(cpu, flat),
-            0x000010B8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B8, 1, &[])) => block_000010b8(cpu, flat),
-            0x000010BC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010BC, 1, &[])) => block_000010bc(cpu, flat),
-            0x000010C0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C0, 1, &[])) => block_000010c0(cpu, flat),
-            0x000010C4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C4, 1, &[])) => block_000010c4(cpu, flat),
-            0x000010C8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C8, 1, &[])) => block_000010c8(cpu, flat),
-            0x000010CC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010CC, 1, &[])) => block_000010cc(cpu, flat),
-            0x000010D0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D0, 1, &[])) => block_000010d0(cpu, flat),
-            0x000010D4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D4, 1, &[])) => block_000010d4(cpu, flat),
-            0x000010D8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D8, 1, &[])) => block_000010d8(cpu, flat),
-            0x000010DC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010DC, 1, &[])) => block_000010dc(cpu, flat),
-            0x000010E0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E0, 1, &[])) => block_000010e0(cpu, flat),
-            0x000010E4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E4, 1, &[])) => block_000010e4(cpu, flat),
-            0x000010E8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E8, 1, &[])) => block_000010e8(cpu, flat),
-            0x000010EC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010EC, 1, &[])) => block_000010ec(cpu, flat),
-            0x000010F0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F0, 1, &[])) => block_000010f0(cpu, flat),
-            0x000010F4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F4, 1, &[])) => block_000010f4(cpu, flat),
-            0x000010F8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F8, 1, &[])) => block_000010f8(cpu, flat),
-            0x000010FC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010FC, 1, &[])) => block_000010fc(cpu, flat),
-            0x00001100 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001100, 1, &[])) => block_00001100(cpu, flat),
-            0x00001104 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001104, 1, &[])) => block_00001104(cpu, flat),
-            0x00001108 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001108, 1, &[])) => block_00001108(cpu, flat),
-            0x0000110C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000110C, 1, &[])) => block_0000110c(cpu, flat),
-            0x00001110 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001110, 1, &[])) => block_00001110(cpu, flat),
-            0x00001114 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001114, 1, &[])) => block_00001114(cpu, flat),
-            0x00001118 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001118, 1, &[])) => block_00001118(cpu, flat),
-            0x0000111C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000111C, 1, &[])) => block_0000111c(cpu, flat),
-            0x00001120 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001120, 1, &[])) => block_00001120(cpu, flat),
-            0x00001124 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001124, 1, &[])) => block_00001124(cpu, flat),
-            0x00001128 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001128, 1, &[])) => block_00001128(cpu, flat),
-            0x0000112C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000112C, 1, &[])) => block_0000112c(cpu, flat),
-            0x00001130 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001130, 1, &[])) => block_00001130(cpu, flat),
-            0x00001134 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001134, 1, &[])) => block_00001134(cpu, flat),
-            0x00001138 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001138, 1, &[])) => block_00001138(cpu, flat),
-            0x0000113C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000113C, 1, &[])) => block_0000113c(cpu, flat),
-            0x00001140 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001140, 1, &[])) => block_00001140(cpu, flat),
-            0x00001144 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001144, 1, &[])) => block_00001144(cpu, flat),
-            0x00001148 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001148, 1, &[])) => block_00001148(cpu, flat),
-            0x0000114C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000114C, 1, &[])) => block_0000114c(cpu, flat),
-            0x00001150 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001150, 1, &[])) => block_00001150(cpu, flat),
-            0x00001154 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001154, 1, &[])) => block_00001154(cpu, flat),
-            0x00001158 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001158, 1, &[])) => block_00001158(cpu, flat),
-            0x0000115C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000115C, 1, &[])) => block_0000115c(cpu, flat),
-            0x00001160 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001160, 1, &[])) => block_00001160(cpu, flat),
-            0x00001164 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001164, 1, &[])) => block_00001164(cpu, flat),
-            0x00001168 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001168, 1, &[])) => block_00001168(cpu, flat),
-            0x0000116C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000116C, 1, &[])) => block_0000116c(cpu, flat),
-            0x00001170 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001170, 1, &[])) => block_00001170(cpu, flat),
-            0x00001174 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001174, 1, &[])) => block_00001174(cpu, flat),
-            0x00001178 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001178, 1, &[])) => block_00001178(cpu, flat),
-            0x0000117C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000117C, 1, &[])) => block_0000117c(cpu, flat),
-            0x00001180 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001180, 1, &[])) => block_00001180(cpu, flat),
-            0x00001184 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001184, 1, &[])) => block_00001184(cpu, flat),
-            0x00001188 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001188, 1, &[])) => block_00001188(cpu, flat),
-            0x0000118C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000118C, 1, &[])) => block_0000118c(cpu, flat),
-            0x00001190 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001190, 1, &[])) => block_00001190(cpu, flat),
-            0x00001194 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001194, 1, &[])) => block_00001194(cpu, flat),
-            0x00001198 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001198, 1, &[])) => block_00001198(cpu, flat),
-            0x0000119C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000119C, 1, &[])) => block_0000119c(cpu, flat),
-            0x000011A0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A0, 1, &[])) => block_000011a0(cpu, flat),
-            0x000011A4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A4, 1, &[])) => block_000011a4(cpu, flat),
-            0x000011A8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A8, 1, &[])) => block_000011a8(cpu, flat),
-            0x000011AC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011AC, 1, &[])) => block_000011ac(cpu, flat),
-            0x000011B0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B0, 1, &[])) => block_000011b0(cpu, flat),
-            0x000011B4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B4, 1, &[])) => block_000011b4(cpu, flat),
-            0x000011B8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B8, 1, &[])) => block_000011b8(cpu, flat),
-            0x000011BC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011BC, 1, &[])) => block_000011bc(cpu, flat),
-            0x000011C0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C0, 1, &[])) => block_000011c0(cpu, flat),
-            0x000011C4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C4, 1, &[])) => block_000011c4(cpu, flat),
-            0x000011C8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C8, 1, &[])) => block_000011c8(cpu, flat),
-            0x000011CC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011CC, 1, &[])) => block_000011cc(cpu, flat),
-            0x000011D0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D0, 1, &[])) => block_000011d0(cpu, flat),
-            0x000011D4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D4, 1, &[])) => block_000011d4(cpu, flat),
-            0x000011D8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D8, 1, &[])) => block_000011d8(cpu, flat),
-            0x000011DC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011DC, 1, &[])) => block_000011dc(cpu, flat),
-            0x000011E0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E0, 1, &[])) => block_000011e0(cpu, flat),
-            0x000011E4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E4, 1, &[])) => block_000011e4(cpu, flat),
-            0x000011E8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E8, 1, &[])) => block_000011e8(cpu, flat),
-            0x000011EC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011EC, 1, &[])) => block_000011ec(cpu, flat),
-            0x000011F0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F0, 1, &[])) => block_000011f0(cpu, flat),
-            0x000011F4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F4, 1, &[])) => block_000011f4(cpu, flat),
-            0x000011F8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F8, 1, &[])) => block_000011f8(cpu, flat),
-            0x000011FC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011FC, 1, &[])) => block_000011fc(cpu, flat),
-            0x00001200 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001200, 1, &[])) => block_00001200(cpu, flat),
-            0x00001204 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001204, 1, &[])) => block_00001204(cpu, flat),
-            0x00001208 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001208, 1, &[])) => block_00001208(cpu, flat),
-            0x0000120C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000120C, 1, &[])) => block_0000120c(cpu, flat),
-            0x00001210 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001210, 1, &[])) => block_00001210(cpu, flat),
-            0x00001214 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001214, 1, &[])) => block_00001214(cpu, flat),
-            0x00001218 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001218, 1, &[])) => block_00001218(cpu, flat),
-            0x0000121C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000121C, 1, &[])) => block_0000121c(cpu, flat),
-            0x00001220 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001220, 1, &[])) => block_00001220(cpu, flat),
-            0x00001224 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001224, 1, &[])) => block_00001224(cpu, flat),
-            0x00001228 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001228, 1, &[])) => block_00001228(cpu, flat),
-            0x0000122C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000122C, 1, &[])) => block_0000122c(cpu, flat),
-            0x00001230 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001230, 1, &[])) => block_00001230(cpu, flat),
-            0x00001234 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001234, 1, &[])) => block_00001234(cpu, flat),
-            0x00001238 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001238, 1, &[])) => block_00001238(cpu, flat),
-            0x0000123C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000123C, 1, &[])) => block_0000123c(cpu, flat),
-            0x00001240 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001240, 1, &[])) => block_00001240(cpu, flat),
-            0x00001244 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001244, 1, &[])) => block_00001244(cpu, flat),
-            0x00001248 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001248, 1, &[])) => block_00001248(cpu, flat),
-            0x0000124C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000124C, 1, &[])) => block_0000124c(cpu, flat),
-            0x00001250 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001250, 1, &[])) => block_00001250(cpu, flat),
-            0x00001254 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001254, 1, &[])) => block_00001254(cpu, flat),
-            0x00001258 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001258, 1, &[])) => block_00001258(cpu, flat),
-            0x0000125C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000125C, 1, &[])) => block_0000125c(cpu, flat),
-            0x00001260 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001260, 1, &[])) => block_00001260(cpu, flat),
-            0x00001264 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001264, 1, &[])) => block_00001264(cpu, flat),
-            0x00001268 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001268, 1, &[])) => block_00001268(cpu, flat),
-            0x0000126C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000126C, 1, &[])) => block_0000126c(cpu, flat),
-            0x00001270 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001270, 1, &[])) => block_00001270(cpu, flat),
-            0x00001274 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001274, 1, &[])) => block_00001274(cpu, flat),
-            0x00001278 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001278, 1, &[])) => block_00001278(cpu, flat),
-            0x0000127C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000127C, 1, &[])) => block_0000127c(cpu, flat),
-            0x00001280 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001280, 1, &[])) => block_00001280(cpu, flat),
-            0x00001284 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001284, 1, &[])) => block_00001284(cpu, flat),
-            0x00001288 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001288, 1, &[])) => block_00001288(cpu, flat),
-            0x0000128C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000128C, 1, &[])) => block_0000128c(cpu, flat),
-            0x00001290 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001290, 1, &[])) => block_00001290(cpu, flat),
-            0x00001294 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001294, 1, &[])) => block_00001294(cpu, flat),
-            0x00001298 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001298, 1, &[])) => block_00001298(cpu, flat),
-            0x0000129C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000129C, 1, &[])) => block_0000129c(cpu, flat),
-            0x000012A0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A0, 1, &[])) => block_000012a0(cpu, flat),
-            0x000012A4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A4, 1, &[])) => block_000012a4(cpu, flat),
-            0x000012A8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A8, 1, &[])) => block_000012a8(cpu, flat),
-            0x000012AC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012AC, 1, &[])) => block_000012ac(cpu, flat),
-            0x000012B0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B0, 1, &[])) => block_000012b0(cpu, flat),
-            0x000012B4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B4, 1, &[])) => block_000012b4(cpu, flat),
-            0x000012B8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B8, 1, &[])) => block_000012b8(cpu, flat),
-            0x000012BC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012BC, 1, &[])) => block_000012bc(cpu, flat),
-            0x000012C0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C0, 1, &[])) => block_000012c0(cpu, flat),
-            0x000012C4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C4, 1, &[])) => block_000012c4(cpu, flat),
-            0x000012C8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C8, 1, &[])) => block_000012c8(cpu, flat),
-            0x000012CC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012CC, 1, &[])) => block_000012cc(cpu, flat),
-            0x000012D0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D0, 1, &[])) => block_000012d0(cpu, flat),
-            0x000012D4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D4, 1, &[])) => block_000012d4(cpu, flat),
-            0x000012D8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D8, 1, &[])) => block_000012d8(cpu, flat),
-            0x000012DC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012DC, 1, &[])) => block_000012dc(cpu, flat),
-            0x000012E0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E0, 1, &[])) => block_000012e0(cpu, flat),
-            0x000012E4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E4, 1, &[])) => block_000012e4(cpu, flat),
-            0x000012E8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E8, 1, &[])) => block_000012e8(cpu, flat),
-            0x000012EC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012EC, 1, &[])) => block_000012ec(cpu, flat),
-            0x000012F0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F0, 1, &[])) => block_000012f0(cpu, flat),
-            0x000012F4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F4, 1, &[])) => block_000012f4(cpu, flat),
-            0x000012F8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F8, 1, &[])) => block_000012f8(cpu, flat),
-            0x000012FC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012FC, 1, &[])) => block_000012fc(cpu, flat),
-            0x00001300 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001300, 1, &[])) => block_00001300(cpu, flat),
-            0x00001304 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001304, 1, &[])) => block_00001304(cpu, flat),
-            0x00001308 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001308, 1, &[])) => block_00001308(cpu, flat),
-            0x0000130C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000130C, 1, &[])) => block_0000130c(cpu, flat),
-            0x00001310 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001310, 1, &[])) => block_00001310(cpu, flat),
-            0x00001314 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001314, 1, &[])) => block_00001314(cpu, flat),
-            0x00001318 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001318, 1, &[])) => block_00001318(cpu, flat),
-            0x0000131C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000131C, 1, &[])) => block_0000131c(cpu, flat),
-            0x00001320 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001320, 1, &[])) => block_00001320(cpu, flat),
-            0x00001324 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001324, 1, &[])) => block_00001324(cpu, flat),
-            0x00001328 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001328, 1, &[])) => block_00001328(cpu, flat),
-            0x0000132C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000132C, 1, &[])) => block_0000132c(cpu, flat),
-            0x00001330 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001330, 1, &[])) => block_00001330(cpu, flat),
-            0x00001334 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001334, 1, &[])) => block_00001334(cpu, flat),
-            0x00001338 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001338, 1, &[])) => block_00001338(cpu, flat),
-            0x0000133C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000133C, 1, &[])) => block_0000133c(cpu, flat),
-            0x00001340 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001340, 1, &[])) => block_00001340(cpu, flat),
-            0x00001344 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001344, 1, &[])) => block_00001344(cpu, flat),
-            0x00001348 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001348, 1, &[])) => block_00001348(cpu, flat),
-            0x0000134C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000134C, 1, &[])) => block_0000134c(cpu, flat),
-            0x00001350 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001350, 1, &[])) => block_00001350(cpu, flat),
-            0x00001354 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001354, 1, &[])) => block_00001354(cpu, flat),
-            0x00001358 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001358, 1, &[])) => block_00001358(cpu, flat),
-            0x0000135C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000135C, 1, &[])) => block_0000135c(cpu, flat),
-            0x00001360 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001360, 1, &[])) => block_00001360(cpu, flat),
-            0x00001364 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001364, 1, &[])) => block_00001364(cpu, flat),
-            0x00001368 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001368, 1, &[])) => block_00001368(cpu, flat),
-            0x0000136C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000136C, 1, &[])) => block_0000136c(cpu, flat),
-            0x00001370 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001370, 1, &[])) => block_00001370(cpu, flat),
-            0x00001374 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001374, 1, &[])) => block_00001374(cpu, flat),
-            0x00001378 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001378, 1, &[])) => block_00001378(cpu, flat),
-            0x0000137C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000137C, 1, &[])) => block_0000137c(cpu, flat),
-            0x00001380 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001380, 1, &[])) => block_00001380(cpu, flat),
-            0x00001384 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001384, 1, &[])) => block_00001384(cpu, flat),
-            0x00001388 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001388, 1, &[])) => block_00001388(cpu, flat),
-            0x0000138C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000138C, 1, &[])) => block_0000138c(cpu, flat),
-            0x00001390 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001390, 1, &[])) => block_00001390(cpu, flat),
-            0x00001394 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001394, 1, &[])) => block_00001394(cpu, flat),
-            0x00001398 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001398, 1, &[])) => block_00001398(cpu, flat),
-            0x0000139C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000139C, 1, &[])) => block_0000139c(cpu, flat),
-            0x000013A0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A0, 1, &[])) => block_000013a0(cpu, flat),
-            0x000013A4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A4, 1, &[])) => block_000013a4(cpu, flat),
-            0x000013A8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A8, 1, &[])) => block_000013a8(cpu, flat),
-            0x000013AC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013AC, 1, &[])) => block_000013ac(cpu, flat),
-            0x000013B0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B0, 1, &[])) => block_000013b0(cpu, flat),
-            0x000013B4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B4, 1, &[])) => block_000013b4(cpu, flat),
-            0x000013B8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B8, 1, &[])) => block_000013b8(cpu, flat),
-            0x000013BC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013BC, 1, &[])) => block_000013bc(cpu, flat),
-            0x000013C0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C0, 1, &[])) => block_000013c0(cpu, flat),
-            0x000013C4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C4, 1, &[])) => block_000013c4(cpu, flat),
-            0x000013C8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C8, 1, &[])) => block_000013c8(cpu, flat),
-            0x000013CC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013CC, 1, &[])) => block_000013cc(cpu, flat),
-            0x000013D0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D0, 1, &[])) => block_000013d0(cpu, flat),
-            0x000013D4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D4, 1, &[])) => block_000013d4(cpu, flat),
-            0x000013D8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D8, 1, &[])) => block_000013d8(cpu, flat),
-            0x000013DC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013DC, 1, &[])) => block_000013dc(cpu, flat),
-            0x000013E0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E0, 1, &[])) => block_000013e0(cpu, flat),
-            0x000013E4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E4, 1, &[])) => block_000013e4(cpu, flat),
-            0x000013E8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E8, 1, &[])) => block_000013e8(cpu, flat),
-            0x000013EC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013EC, 1, &[])) => block_000013ec(cpu, flat),
-            0x000013F0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F0, 1, &[])) => block_000013f0(cpu, flat),
-            0x000013F4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F4, 1, &[])) => block_000013f4(cpu, flat),
-            0x000013F8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F8, 1, &[])) => block_000013f8(cpu, flat),
-            0x000013FC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013FC, 1, &[])) => block_000013fc(cpu, flat),
-            0x00001400 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001400, 1, &[])) => block_00001400(cpu, flat),
-            0x00001404 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001404, 1, &[])) => block_00001404(cpu, flat),
-            0x00001408 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001408, 1, &[])) => block_00001408(cpu, flat),
-            0x0000140C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000140C, 1, &[])) => block_0000140c(cpu, flat),
-            0x00001410 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001410, 1, &[])) => block_00001410(cpu, flat),
-            0x00001414 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001414, 1, &[])) => block_00001414(cpu, flat),
-            0x00001418 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001418, 1, &[])) => block_00001418(cpu, flat),
-            0x0000141C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000141C, 1, &[])) => block_0000141c(cpu, flat),
-            0x00001420 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001420, 1, &[])) => block_00001420(cpu, flat),
-            0x00001424 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001424, 1, &[])) => block_00001424(cpu, flat),
-            0x00001428 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001428, 1, &[])) => block_00001428(cpu, flat),
-            0x0000142C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000142C, 1, &[])) => block_0000142c(cpu, flat),
-            0x00001430 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001430, 1, &[])) => block_00001430(cpu, flat),
-            0x00001434 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001434, 1, &[])) => block_00001434(cpu, flat),
-            0x00001438 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001438, 1, &[])) => block_00001438(cpu, flat),
-            0x0000143C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000143C, 1, &[])) => block_0000143c(cpu, flat),
-            0x00001440 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001440, 1, &[])) => block_00001440(cpu, flat),
-            0x00001444 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001444, 1, &[])) => block_00001444(cpu, flat),
-            0x00001448 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001448, 1, &[])) => block_00001448(cpu, flat),
-            0x0000144C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000144C, 1, &[])) => block_0000144c(cpu, flat),
-            0x00001450 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001450, 1, &[])) => block_00001450(cpu, flat),
-            0x00001454 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001454, 1, &[])) => block_00001454(cpu, flat),
-            0x00001458 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001458, 1, &[])) => block_00001458(cpu, flat),
-            0x0000145C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000145C, 1, &[])) => block_0000145c(cpu, flat),
-            0x00001460 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001460, 1, &[])) => block_00001460(cpu, flat),
-            0x00001464 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001464, 1, &[])) => block_00001464(cpu, flat),
-            0x00001468 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001468, 1, &[])) => block_00001468(cpu, flat),
-            0x0000146C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000146C, 1, &[])) => block_0000146c(cpu, flat),
-            0x00001470 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001470, 1, &[])) => block_00001470(cpu, flat),
-            0x00001474 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001474, 1, &[])) => block_00001474(cpu, flat),
-            0x00001478 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001478, 1, &[])) => block_00001478(cpu, flat),
-            0x0000147C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000147C, 1, &[])) => block_0000147c(cpu, flat),
-            0x00001480 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001480, 1, &[])) => block_00001480(cpu, flat),
-            0x00001484 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001484, 1, &[])) => block_00001484(cpu, flat),
-            0x00001488 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001488, 1, &[])) => block_00001488(cpu, flat),
-            0x0000148C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000148C, 1, &[])) => block_0000148c(cpu, flat),
-            0x00001490 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001490, 1, &[])) => block_00001490(cpu, flat),
-            0x00001494 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001494, 1, &[])) => block_00001494(cpu, flat),
-            0x00001498 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001498, 1, &[])) => block_00001498(cpu, flat),
-            0x0000149C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000149C, 1, &[])) => block_0000149c(cpu, flat),
-            0x000014A0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A0, 1, &[])) => block_000014a0(cpu, flat),
-            0x000014A4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A4, 1, &[])) => block_000014a4(cpu, flat),
-            0x000014A8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A8, 1, &[])) => block_000014a8(cpu, flat),
-            0x000014AC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014AC, 1, &[])) => block_000014ac(cpu, flat),
-            0x000014B0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B0, 1, &[])) => block_000014b0(cpu, flat),
-            0x000014B4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B4, 1, &[])) => block_000014b4(cpu, flat),
-            0x000014B8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B8, 1, &[])) => block_000014b8(cpu, flat),
-            0x000014BC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014BC, 1, &[])) => block_000014bc(cpu, flat),
-            0x000014C0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C0, 1, &[])) => block_000014c0(cpu, flat),
-            0x000014C4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C4, 1, &[])) => block_000014c4(cpu, flat),
-            0x000014C8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C8, 1, &[])) => block_000014c8(cpu, flat),
-            0x000014CC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014CC, 1, &[])) => block_000014cc(cpu, flat),
-            0x000014D0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D0, 1, &[])) => block_000014d0(cpu, flat),
-            0x000014D4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D4, 1, &[])) => block_000014d4(cpu, flat),
-            0x000014D8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D8, 1, &[])) => block_000014d8(cpu, flat),
-            0x000014DC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014DC, 1, &[])) => block_000014dc(cpu, flat),
-            0x000014E0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E0, 1, &[])) => block_000014e0(cpu, flat),
-            0x000014E4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E4, 1, &[])) => block_000014e4(cpu, flat),
-            0x000014E8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E8, 1, &[])) => block_000014e8(cpu, flat),
-            0x000014EC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014EC, 1, &[])) => block_000014ec(cpu, flat),
-            0x000014F0 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F0, 1, &[])) => block_000014f0(cpu, flat),
-            0x000014F4 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F4, 1, &[])) => block_000014f4(cpu, flat),
-            0x000014F8 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F8, 1, &[])) => block_000014f8(cpu, flat),
-            0x000014FC if cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014FC, 1, &[])) => block_000014fc(cpu, flat),
-            0x00001500 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001500, 1, &[])) => block_00001500(cpu, flat),
-            0x00001504 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001504, 1, &[])) => block_00001504(cpu, flat),
-            0x00001508 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001508, 1, &[])) => block_00001508(cpu, flat),
-            0x0000150C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000150C, 1, &[])) => block_0000150c(cpu, flat),
-            0x00001510 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001510, 1, &[])) => block_00001510(cpu, flat),
-            0x00001514 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001514, 1, &[])) => block_00001514(cpu, flat),
-            0x00001518 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001518, 1, &[])) => block_00001518(cpu, flat),
-            0x0000151C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000151C, 1, &[])) => block_0000151c(cpu, flat),
-            0x00001520 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001520, 1, &[])) => block_00001520(cpu, flat),
-            0x00001524 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001524, 1, &[])) => block_00001524(cpu, flat),
-            0x00001528 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001528, 1, &[])) => block_00001528(cpu, flat),
-            0x0000152C if cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000152C, 1, &[])) => block_0000152c(cpu, flat),
-            0x00001530 if cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001530, 1, &[])) => block_00001530(cpu, flat),
-            _ => return,
-        }
+    'table: loop {
+'b00001530: {
+'b0000152c: {
+'b00001528: {
+'b00001524: {
+'b00001520: {
+'b0000151c: {
+'b00001518: {
+'b00001514: {
+'b00001510: {
+'b0000150c: {
+'b00001508: {
+'b00001504: {
+'b00001500: {
+'b000014fc: {
+'b000014f8: {
+'b000014f4: {
+'b000014f0: {
+'b000014ec: {
+'b000014e8: {
+'b000014e4: {
+'b000014e0: {
+'b000014dc: {
+'b000014d8: {
+'b000014d4: {
+'b000014d0: {
+'b000014cc: {
+'b000014c8: {
+'b000014c4: {
+'b000014c0: {
+'b000014bc: {
+'b000014b8: {
+'b000014b4: {
+'b000014b0: {
+'b000014ac: {
+'b000014a8: {
+'b000014a4: {
+'b000014a0: {
+'b0000149c: {
+'b00001498: {
+'b00001494: {
+'b00001490: {
+'b0000148c: {
+'b00001488: {
+'b00001484: {
+'b00001480: {
+'b0000147c: {
+'b00001478: {
+'b00001474: {
+'b00001470: {
+'b0000146c: {
+'b00001468: {
+'b00001464: {
+'b00001460: {
+'b0000145c: {
+'b00001458: {
+'b00001454: {
+'b00001450: {
+'b0000144c: {
+'b00001448: {
+'b00001444: {
+'b00001440: {
+'b0000143c: {
+'b00001438: {
+'b00001434: {
+'b00001430: {
+'b0000142c: {
+'b00001428: {
+'b00001424: {
+'b00001420: {
+'b0000141c: {
+'b00001418: {
+'b00001414: {
+'b00001410: {
+'b0000140c: {
+'b00001408: {
+'b00001404: {
+'b00001400: {
+'b000013fc: {
+'b000013f8: {
+'b000013f4: {
+'b000013f0: {
+'b000013ec: {
+'b000013e8: {
+'b000013e4: {
+'b000013e0: {
+'b000013dc: {
+'b000013d8: {
+'b000013d4: {
+'b000013d0: {
+'b000013cc: {
+'b000013c8: {
+'b000013c4: {
+'b000013c0: {
+'b000013bc: {
+'b000013b8: {
+'b000013b4: {
+'b000013b0: {
+'b000013ac: {
+'b000013a8: {
+'b000013a4: {
+'b000013a0: {
+'b0000139c: {
+'b00001398: {
+'b00001394: {
+'b00001390: {
+'b0000138c: {
+'b00001388: {
+'b00001384: {
+'b00001380: {
+'b0000137c: {
+'b00001378: {
+'b00001374: {
+'b00001370: {
+'b0000136c: {
+'b00001368: {
+'b00001364: {
+'b00001360: {
+'b0000135c: {
+'b00001358: {
+'b00001354: {
+'b00001350: {
+'b0000134c: {
+'b00001348: {
+'b00001344: {
+'b00001340: {
+'b0000133c: {
+'b00001338: {
+'b00001334: {
+'b00001330: {
+'b0000132c: {
+'b00001328: {
+'b00001324: {
+'b00001320: {
+'b0000131c: {
+'b00001318: {
+'b00001314: {
+'b00001310: {
+'b0000130c: {
+'b00001308: {
+'b00001304: {
+'b00001300: {
+'b000012fc: {
+'b000012f8: {
+'b000012f4: {
+'b000012f0: {
+'b000012ec: {
+'b000012e8: {
+'b000012e4: {
+'b000012e0: {
+'b000012dc: {
+'b000012d8: {
+'b000012d4: {
+'b000012d0: {
+'b000012cc: {
+'b000012c8: {
+'b000012c4: {
+'b000012c0: {
+'b000012bc: {
+'b000012b8: {
+'b000012b4: {
+'b000012b0: {
+'b000012ac: {
+'b000012a8: {
+'b000012a4: {
+'b000012a0: {
+'b0000129c: {
+'b00001298: {
+'b00001294: {
+'b00001290: {
+'b0000128c: {
+'b00001288: {
+'b00001284: {
+'b00001280: {
+'b0000127c: {
+'b00001278: {
+'b00001274: {
+'b00001270: {
+'b0000126c: {
+'b00001268: {
+'b00001264: {
+'b00001260: {
+'b0000125c: {
+'b00001258: {
+'b00001254: {
+'b00001250: {
+'b0000124c: {
+'b00001248: {
+'b00001244: {
+'b00001240: {
+'b0000123c: {
+'b00001238: {
+'b00001234: {
+'b00001230: {
+'b0000122c: {
+'b00001228: {
+'b00001224: {
+'b00001220: {
+'b0000121c: {
+'b00001218: {
+'b00001214: {
+'b00001210: {
+'b0000120c: {
+'b00001208: {
+'b00001204: {
+'b00001200: {
+'b000011fc: {
+'b000011f8: {
+'b000011f4: {
+'b000011f0: {
+'b000011ec: {
+'b000011e8: {
+'b000011e4: {
+'b000011e0: {
+'b000011dc: {
+'b000011d8: {
+'b000011d4: {
+'b000011d0: {
+'b000011cc: {
+'b000011c8: {
+'b000011c4: {
+'b000011c0: {
+'b000011bc: {
+'b000011b8: {
+'b000011b4: {
+'b000011b0: {
+'b000011ac: {
+'b000011a8: {
+'b000011a4: {
+'b000011a0: {
+'b0000119c: {
+'b00001198: {
+'b00001194: {
+'b00001190: {
+'b0000118c: {
+'b00001188: {
+'b00001184: {
+'b00001180: {
+'b0000117c: {
+'b00001178: {
+'b00001174: {
+'b00001170: {
+'b0000116c: {
+'b00001168: {
+'b00001164: {
+'b00001160: {
+'b0000115c: {
+'b00001158: {
+'b00001154: {
+'b00001150: {
+'b0000114c: {
+'b00001148: {
+'b00001144: {
+'b00001140: {
+'b0000113c: {
+'b00001138: {
+'b00001134: {
+'b00001130: {
+'b0000112c: {
+'b00001128: {
+'b00001124: {
+'b00001120: {
+'b0000111c: {
+'b00001118: {
+'b00001114: {
+'b00001110: {
+'b0000110c: {
+'b00001108: {
+'b00001104: {
+'b00001100: {
+'b000010fc: {
+'b000010f8: {
+'b000010f4: {
+'b000010f0: {
+'b000010ec: {
+'b000010e8: {
+'b000010e4: {
+'b000010e0: {
+'b000010dc: {
+'b000010d8: {
+'b000010d4: {
+'b000010d0: {
+'b000010cc: {
+'b000010c8: {
+'b000010c4: {
+'b000010c0: {
+'b000010bc: {
+'b000010b8: {
+'b000010b4: {
+'b000010b0: {
+'b000010ac: {
+'b000010a8: {
+'b000010a4: {
+'b000010a0: {
+'b0000109c: {
+'b00001098: {
+'b00001094: {
+'b00001090: {
+'b0000108c: {
+'b00001088: {
+'b00001084: {
+'b00001080: {
+'b0000107c: {
+'b00001078: {
+'b00001074: {
+'b00001070: {
+'b0000106c: {
+'b00001068: {
+'b00001064: {
+'b00001060: {
+'b0000105c: {
+'b00001058: {
+'b00001054: {
+'b00001050: {
+'b0000104c: {
+'b00001048: {
+'b00001044: {
+'b00001040: {
+'b0000103c: {
+'b00001038: {
+'b00001034: {
+'b00001030: {
+'b0000102c: {
+'b00001028: {
+'b00001024: {
+'b00001020: {
+'b0000101c: {
+'b00001018: {
+'b00001014: {
+'b00001010: {
+'b0000100c: {
+'b00001008: {
+'b00001004: {
+'b00001000: {
+match cpu.pc {
+    0x00001000 => break 'b00001000,
+    0x00001004 => break 'b00001004,
+    0x00001008 => break 'b00001008,
+    0x0000100C => break 'b0000100c,
+    0x00001010 => break 'b00001010,
+    0x00001014 => break 'b00001014,
+    0x00001018 => break 'b00001018,
+    0x0000101C => break 'b0000101c,
+    0x00001020 => break 'b00001020,
+    0x00001024 => break 'b00001024,
+    0x00001028 => break 'b00001028,
+    0x0000102C => break 'b0000102c,
+    0x00001030 => break 'b00001030,
+    0x00001034 => break 'b00001034,
+    0x00001038 => break 'b00001038,
+    0x0000103C => break 'b0000103c,
+    0x00001040 => break 'b00001040,
+    0x00001044 => break 'b00001044,
+    0x00001048 => break 'b00001048,
+    0x0000104C => break 'b0000104c,
+    0x00001050 => break 'b00001050,
+    0x00001054 => break 'b00001054,
+    0x00001058 => break 'b00001058,
+    0x0000105C => break 'b0000105c,
+    0x00001060 => break 'b00001060,
+    0x00001064 => break 'b00001064,
+    0x00001068 => break 'b00001068,
+    0x0000106C => break 'b0000106c,
+    0x00001070 => break 'b00001070,
+    0x00001074 => break 'b00001074,
+    0x00001078 => break 'b00001078,
+    0x0000107C => break 'b0000107c,
+    0x00001080 => break 'b00001080,
+    0x00001084 => break 'b00001084,
+    0x00001088 => break 'b00001088,
+    0x0000108C => break 'b0000108c,
+    0x00001090 => break 'b00001090,
+    0x00001094 => break 'b00001094,
+    0x00001098 => break 'b00001098,
+    0x0000109C => break 'b0000109c,
+    0x000010A0 => break 'b000010a0,
+    0x000010A4 => break 'b000010a4,
+    0x000010A8 => break 'b000010a8,
+    0x000010AC => break 'b000010ac,
+    0x000010B0 => break 'b000010b0,
+    0x000010B4 => break 'b000010b4,
+    0x000010B8 => break 'b000010b8,
+    0x000010BC => break 'b000010bc,
+    0x000010C0 => break 'b000010c0,
+    0x000010C4 => break 'b000010c4,
+    0x000010C8 => break 'b000010c8,
+    0x000010CC => break 'b000010cc,
+    0x000010D0 => break 'b000010d0,
+    0x000010D4 => break 'b000010d4,
+    0x000010D8 => break 'b000010d8,
+    0x000010DC => break 'b000010dc,
+    0x000010E0 => break 'b000010e0,
+    0x000010E4 => break 'b000010e4,
+    0x000010E8 => break 'b000010e8,
+    0x000010EC => break 'b000010ec,
+    0x000010F0 => break 'b000010f0,
+    0x000010F4 => break 'b000010f4,
+    0x000010F8 => break 'b000010f8,
+    0x000010FC => break 'b000010fc,
+    0x00001100 => break 'b00001100,
+    0x00001104 => break 'b00001104,
+    0x00001108 => break 'b00001108,
+    0x0000110C => break 'b0000110c,
+    0x00001110 => break 'b00001110,
+    0x00001114 => break 'b00001114,
+    0x00001118 => break 'b00001118,
+    0x0000111C => break 'b0000111c,
+    0x00001120 => break 'b00001120,
+    0x00001124 => break 'b00001124,
+    0x00001128 => break 'b00001128,
+    0x0000112C => break 'b0000112c,
+    0x00001130 => break 'b00001130,
+    0x00001134 => break 'b00001134,
+    0x00001138 => break 'b00001138,
+    0x0000113C => break 'b0000113c,
+    0x00001140 => break 'b00001140,
+    0x00001144 => break 'b00001144,
+    0x00001148 => break 'b00001148,
+    0x0000114C => break 'b0000114c,
+    0x00001150 => break 'b00001150,
+    0x00001154 => break 'b00001154,
+    0x00001158 => break 'b00001158,
+    0x0000115C => break 'b0000115c,
+    0x00001160 => break 'b00001160,
+    0x00001164 => break 'b00001164,
+    0x00001168 => break 'b00001168,
+    0x0000116C => break 'b0000116c,
+    0x00001170 => break 'b00001170,
+    0x00001174 => break 'b00001174,
+    0x00001178 => break 'b00001178,
+    0x0000117C => break 'b0000117c,
+    0x00001180 => break 'b00001180,
+    0x00001184 => break 'b00001184,
+    0x00001188 => break 'b00001188,
+    0x0000118C => break 'b0000118c,
+    0x00001190 => break 'b00001190,
+    0x00001194 => break 'b00001194,
+    0x00001198 => break 'b00001198,
+    0x0000119C => break 'b0000119c,
+    0x000011A0 => break 'b000011a0,
+    0x000011A4 => break 'b000011a4,
+    0x000011A8 => break 'b000011a8,
+    0x000011AC => break 'b000011ac,
+    0x000011B0 => break 'b000011b0,
+    0x000011B4 => break 'b000011b4,
+    0x000011B8 => break 'b000011b8,
+    0x000011BC => break 'b000011bc,
+    0x000011C0 => break 'b000011c0,
+    0x000011C4 => break 'b000011c4,
+    0x000011C8 => break 'b000011c8,
+    0x000011CC => break 'b000011cc,
+    0x000011D0 => break 'b000011d0,
+    0x000011D4 => break 'b000011d4,
+    0x000011D8 => break 'b000011d8,
+    0x000011DC => break 'b000011dc,
+    0x000011E0 => break 'b000011e0,
+    0x000011E4 => break 'b000011e4,
+    0x000011E8 => break 'b000011e8,
+    0x000011EC => break 'b000011ec,
+    0x000011F0 => break 'b000011f0,
+    0x000011F4 => break 'b000011f4,
+    0x000011F8 => break 'b000011f8,
+    0x000011FC => break 'b000011fc,
+    0x00001200 => break 'b00001200,
+    0x00001204 => break 'b00001204,
+    0x00001208 => break 'b00001208,
+    0x0000120C => break 'b0000120c,
+    0x00001210 => break 'b00001210,
+    0x00001214 => break 'b00001214,
+    0x00001218 => break 'b00001218,
+    0x0000121C => break 'b0000121c,
+    0x00001220 => break 'b00001220,
+    0x00001224 => break 'b00001224,
+    0x00001228 => break 'b00001228,
+    0x0000122C => break 'b0000122c,
+    0x00001230 => break 'b00001230,
+    0x00001234 => break 'b00001234,
+    0x00001238 => break 'b00001238,
+    0x0000123C => break 'b0000123c,
+    0x00001240 => break 'b00001240,
+    0x00001244 => break 'b00001244,
+    0x00001248 => break 'b00001248,
+    0x0000124C => break 'b0000124c,
+    0x00001250 => break 'b00001250,
+    0x00001254 => break 'b00001254,
+    0x00001258 => break 'b00001258,
+    0x0000125C => break 'b0000125c,
+    0x00001260 => break 'b00001260,
+    0x00001264 => break 'b00001264,
+    0x00001268 => break 'b00001268,
+    0x0000126C => break 'b0000126c,
+    0x00001270 => break 'b00001270,
+    0x00001274 => break 'b00001274,
+    0x00001278 => break 'b00001278,
+    0x0000127C => break 'b0000127c,
+    0x00001280 => break 'b00001280,
+    0x00001284 => break 'b00001284,
+    0x00001288 => break 'b00001288,
+    0x0000128C => break 'b0000128c,
+    0x00001290 => break 'b00001290,
+    0x00001294 => break 'b00001294,
+    0x00001298 => break 'b00001298,
+    0x0000129C => break 'b0000129c,
+    0x000012A0 => break 'b000012a0,
+    0x000012A4 => break 'b000012a4,
+    0x000012A8 => break 'b000012a8,
+    0x000012AC => break 'b000012ac,
+    0x000012B0 => break 'b000012b0,
+    0x000012B4 => break 'b000012b4,
+    0x000012B8 => break 'b000012b8,
+    0x000012BC => break 'b000012bc,
+    0x000012C0 => break 'b000012c0,
+    0x000012C4 => break 'b000012c4,
+    0x000012C8 => break 'b000012c8,
+    0x000012CC => break 'b000012cc,
+    0x000012D0 => break 'b000012d0,
+    0x000012D4 => break 'b000012d4,
+    0x000012D8 => break 'b000012d8,
+    0x000012DC => break 'b000012dc,
+    0x000012E0 => break 'b000012e0,
+    0x000012E4 => break 'b000012e4,
+    0x000012E8 => break 'b000012e8,
+    0x000012EC => break 'b000012ec,
+    0x000012F0 => break 'b000012f0,
+    0x000012F4 => break 'b000012f4,
+    0x000012F8 => break 'b000012f8,
+    0x000012FC => break 'b000012fc,
+    0x00001300 => break 'b00001300,
+    0x00001304 => break 'b00001304,
+    0x00001308 => break 'b00001308,
+    0x0000130C => break 'b0000130c,
+    0x00001310 => break 'b00001310,
+    0x00001314 => break 'b00001314,
+    0x00001318 => break 'b00001318,
+    0x0000131C => break 'b0000131c,
+    0x00001320 => break 'b00001320,
+    0x00001324 => break 'b00001324,
+    0x00001328 => break 'b00001328,
+    0x0000132C => break 'b0000132c,
+    0x00001330 => break 'b00001330,
+    0x00001334 => break 'b00001334,
+    0x00001338 => break 'b00001338,
+    0x0000133C => break 'b0000133c,
+    0x00001340 => break 'b00001340,
+    0x00001344 => break 'b00001344,
+    0x00001348 => break 'b00001348,
+    0x0000134C => break 'b0000134c,
+    0x00001350 => break 'b00001350,
+    0x00001354 => break 'b00001354,
+    0x00001358 => break 'b00001358,
+    0x0000135C => break 'b0000135c,
+    0x00001360 => break 'b00001360,
+    0x00001364 => break 'b00001364,
+    0x00001368 => break 'b00001368,
+    0x0000136C => break 'b0000136c,
+    0x00001370 => break 'b00001370,
+    0x00001374 => break 'b00001374,
+    0x00001378 => break 'b00001378,
+    0x0000137C => break 'b0000137c,
+    0x00001380 => break 'b00001380,
+    0x00001384 => break 'b00001384,
+    0x00001388 => break 'b00001388,
+    0x0000138C => break 'b0000138c,
+    0x00001390 => break 'b00001390,
+    0x00001394 => break 'b00001394,
+    0x00001398 => break 'b00001398,
+    0x0000139C => break 'b0000139c,
+    0x000013A0 => break 'b000013a0,
+    0x000013A4 => break 'b000013a4,
+    0x000013A8 => break 'b000013a8,
+    0x000013AC => break 'b000013ac,
+    0x000013B0 => break 'b000013b0,
+    0x000013B4 => break 'b000013b4,
+    0x000013B8 => break 'b000013b8,
+    0x000013BC => break 'b000013bc,
+    0x000013C0 => break 'b000013c0,
+    0x000013C4 => break 'b000013c4,
+    0x000013C8 => break 'b000013c8,
+    0x000013CC => break 'b000013cc,
+    0x000013D0 => break 'b000013d0,
+    0x000013D4 => break 'b000013d4,
+    0x000013D8 => break 'b000013d8,
+    0x000013DC => break 'b000013dc,
+    0x000013E0 => break 'b000013e0,
+    0x000013E4 => break 'b000013e4,
+    0x000013E8 => break 'b000013e8,
+    0x000013EC => break 'b000013ec,
+    0x000013F0 => break 'b000013f0,
+    0x000013F4 => break 'b000013f4,
+    0x000013F8 => break 'b000013f8,
+    0x000013FC => break 'b000013fc,
+    0x00001400 => break 'b00001400,
+    0x00001404 => break 'b00001404,
+    0x00001408 => break 'b00001408,
+    0x0000140C => break 'b0000140c,
+    0x00001410 => break 'b00001410,
+    0x00001414 => break 'b00001414,
+    0x00001418 => break 'b00001418,
+    0x0000141C => break 'b0000141c,
+    0x00001420 => break 'b00001420,
+    0x00001424 => break 'b00001424,
+    0x00001428 => break 'b00001428,
+    0x0000142C => break 'b0000142c,
+    0x00001430 => break 'b00001430,
+    0x00001434 => break 'b00001434,
+    0x00001438 => break 'b00001438,
+    0x0000143C => break 'b0000143c,
+    0x00001440 => break 'b00001440,
+    0x00001444 => break 'b00001444,
+    0x00001448 => break 'b00001448,
+    0x0000144C => break 'b0000144c,
+    0x00001450 => break 'b00001450,
+    0x00001454 => break 'b00001454,
+    0x00001458 => break 'b00001458,
+    0x0000145C => break 'b0000145c,
+    0x00001460 => break 'b00001460,
+    0x00001464 => break 'b00001464,
+    0x00001468 => break 'b00001468,
+    0x0000146C => break 'b0000146c,
+    0x00001470 => break 'b00001470,
+    0x00001474 => break 'b00001474,
+    0x00001478 => break 'b00001478,
+    0x0000147C => break 'b0000147c,
+    0x00001480 => break 'b00001480,
+    0x00001484 => break 'b00001484,
+    0x00001488 => break 'b00001488,
+    0x0000148C => break 'b0000148c,
+    0x00001490 => break 'b00001490,
+    0x00001494 => break 'b00001494,
+    0x00001498 => break 'b00001498,
+    0x0000149C => break 'b0000149c,
+    0x000014A0 => break 'b000014a0,
+    0x000014A4 => break 'b000014a4,
+    0x000014A8 => break 'b000014a8,
+    0x000014AC => break 'b000014ac,
+    0x000014B0 => break 'b000014b0,
+    0x000014B4 => break 'b000014b4,
+    0x000014B8 => break 'b000014b8,
+    0x000014BC => break 'b000014bc,
+    0x000014C0 => break 'b000014c0,
+    0x000014C4 => break 'b000014c4,
+    0x000014C8 => break 'b000014c8,
+    0x000014CC => break 'b000014cc,
+    0x000014D0 => break 'b000014d0,
+    0x000014D4 => break 'b000014d4,
+    0x000014D8 => break 'b000014d8,
+    0x000014DC => break 'b000014dc,
+    0x000014E0 => break 'b000014e0,
+    0x000014E4 => break 'b000014e4,
+    0x000014E8 => break 'b000014e8,
+    0x000014EC => break 'b000014ec,
+    0x000014F0 => break 'b000014f0,
+    0x000014F4 => break 'b000014f4,
+    0x000014F8 => break 'b000014f8,
+    0x000014FC => break 'b000014fc,
+    0x00001500 => break 'b00001500,
+    0x00001504 => break 'b00001504,
+    0x00001508 => break 'b00001508,
+    0x0000150C => break 'b0000150c,
+    0x00001510 => break 'b00001510,
+    0x00001514 => break 'b00001514,
+    0x00001518 => break 'b00001518,
+    0x0000151C => break 'b0000151c,
+    0x00001520 => break 'b00001520,
+    0x00001524 => break 'b00001524,
+    0x00001528 => break 'b00001528,
+    0x0000152C => break 'b0000152c,
+    0x00001530 => break 'b00001530,
+    _ => return,
+}
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001000, 1, &[]))) {
+    return;
+}
+block_00001000(cpu, flat);
+if cpu.pc == 0x00001004 {
+    break 'b00001004;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001004, 1, &[]))) {
+    return;
+}
+block_00001004(cpu, flat);
+if cpu.pc == 0x00001008 {
+    break 'b00001008;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001008, 1, &[]))) {
+    return;
+}
+block_00001008(cpu, flat);
+if cpu.pc == 0x0000100C {
+    break 'b0000100c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000100C, 1, &[]))) {
+    return;
+}
+block_0000100c(cpu, flat);
+if cpu.pc == 0x00001010 {
+    break 'b00001010;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001010, 1, &[]))) {
+    return;
+}
+block_00001010(cpu, flat);
+if cpu.pc == 0x00001014 {
+    break 'b00001014;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001014, 1, &[]))) {
+    return;
+}
+block_00001014(cpu, flat);
+if cpu.pc == 0x00001018 {
+    break 'b00001018;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001018, 1, &[]))) {
+    return;
+}
+block_00001018(cpu, flat);
+if cpu.pc == 0x0000101C {
+    break 'b0000101c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000101C, 1, &[]))) {
+    return;
+}
+block_0000101c(cpu, flat);
+if cpu.pc == 0x00001020 {
+    break 'b00001020;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001020, 1, &[]))) {
+    return;
+}
+block_00001020(cpu, flat);
+if cpu.pc == 0x00001024 {
+    break 'b00001024;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001024, 1, &[]))) {
+    return;
+}
+block_00001024(cpu, flat);
+if cpu.pc == 0x00001028 {
+    break 'b00001028;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001028, 1, &[]))) {
+    return;
+}
+block_00001028(cpu, flat);
+if cpu.pc == 0x0000102C {
+    break 'b0000102c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000102C, 1, &[]))) {
+    return;
+}
+block_0000102c(cpu, flat);
+if cpu.pc == 0x00001030 {
+    break 'b00001030;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001030, 1, &[]))) {
+    return;
+}
+block_00001030(cpu, flat);
+if cpu.pc == 0x00001034 {
+    break 'b00001034;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001034, 1, &[]))) {
+    return;
+}
+block_00001034(cpu, flat);
+if cpu.pc == 0x00001038 {
+    break 'b00001038;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001038, 1, &[]))) {
+    return;
+}
+block_00001038(cpu, flat);
+if cpu.pc == 0x0000103C {
+    break 'b0000103c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000103C, 1, &[]))) {
+    return;
+}
+block_0000103c(cpu, flat);
+if cpu.pc == 0x00001040 {
+    break 'b00001040;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001040, 1, &[]))) {
+    return;
+}
+block_00001040(cpu, flat);
+if cpu.pc == 0x00001044 {
+    break 'b00001044;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001044, 1, &[]))) {
+    return;
+}
+block_00001044(cpu, flat);
+if cpu.pc == 0x00001048 {
+    break 'b00001048;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001048, 1, &[]))) {
+    return;
+}
+block_00001048(cpu, flat);
+if cpu.pc == 0x0000104C {
+    break 'b0000104c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000104C, 1, &[]))) {
+    return;
+}
+block_0000104c(cpu, flat);
+if cpu.pc == 0x00001050 {
+    break 'b00001050;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001050, 1, &[]))) {
+    return;
+}
+block_00001050(cpu, flat);
+if cpu.pc == 0x00001054 {
+    break 'b00001054;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001054, 1, &[]))) {
+    return;
+}
+block_00001054(cpu, flat);
+if cpu.pc == 0x00001058 {
+    break 'b00001058;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001058, 1, &[]))) {
+    return;
+}
+block_00001058(cpu, flat);
+if cpu.pc == 0x0000105C {
+    break 'b0000105c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000105C, 1, &[]))) {
+    return;
+}
+block_0000105c(cpu, flat);
+if cpu.pc == 0x00001060 {
+    break 'b00001060;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001060, 1, &[]))) {
+    return;
+}
+block_00001060(cpu, flat);
+if cpu.pc == 0x00001064 {
+    break 'b00001064;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001064, 1, &[]))) {
+    return;
+}
+block_00001064(cpu, flat);
+if cpu.pc == 0x00001068 {
+    break 'b00001068;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001068, 1, &[]))) {
+    return;
+}
+block_00001068(cpu, flat);
+if cpu.pc == 0x0000106C {
+    break 'b0000106c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000106C, 1, &[]))) {
+    return;
+}
+block_0000106c(cpu, flat);
+if cpu.pc == 0x00001070 {
+    break 'b00001070;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001070, 1, &[]))) {
+    return;
+}
+block_00001070(cpu, flat);
+if cpu.pc == 0x00001074 {
+    break 'b00001074;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001074, 1, &[]))) {
+    return;
+}
+block_00001074(cpu, flat);
+if cpu.pc == 0x00001078 {
+    break 'b00001078;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001078, 1, &[]))) {
+    return;
+}
+block_00001078(cpu, flat);
+if cpu.pc == 0x0000107C {
+    break 'b0000107c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000107C, 1, &[]))) {
+    return;
+}
+block_0000107c(cpu, flat);
+if cpu.pc == 0x00001080 {
+    break 'b00001080;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001080, 1, &[]))) {
+    return;
+}
+block_00001080(cpu, flat);
+if cpu.pc == 0x00001084 {
+    break 'b00001084;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001084, 1, &[]))) {
+    return;
+}
+block_00001084(cpu, flat);
+if cpu.pc == 0x00001088 {
+    break 'b00001088;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001088, 1, &[]))) {
+    return;
+}
+block_00001088(cpu, flat);
+if cpu.pc == 0x0000108C {
+    break 'b0000108c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000108C, 1, &[]))) {
+    return;
+}
+block_0000108c(cpu, flat);
+if cpu.pc == 0x00001090 {
+    break 'b00001090;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001090, 1, &[]))) {
+    return;
+}
+block_00001090(cpu, flat);
+if cpu.pc == 0x00001094 {
+    break 'b00001094;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001094, 1, &[]))) {
+    return;
+}
+block_00001094(cpu, flat);
+if cpu.pc == 0x00001098 {
+    break 'b00001098;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001098, 1, &[]))) {
+    return;
+}
+block_00001098(cpu, flat);
+if cpu.pc == 0x0000109C {
+    break 'b0000109c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000109C, 1, &[]))) {
+    return;
+}
+block_0000109c(cpu, flat);
+if cpu.pc == 0x000010A0 {
+    break 'b000010a0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A0, 1, &[]))) {
+    return;
+}
+block_000010a0(cpu, flat);
+if cpu.pc == 0x000010A4 {
+    break 'b000010a4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A4, 1, &[]))) {
+    return;
+}
+block_000010a4(cpu, flat);
+if cpu.pc == 0x000010A8 {
+    break 'b000010a8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010A8, 1, &[]))) {
+    return;
+}
+block_000010a8(cpu, flat);
+if cpu.pc == 0x000010AC {
+    break 'b000010ac;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010AC, 1, &[]))) {
+    return;
+}
+block_000010ac(cpu, flat);
+if cpu.pc == 0x000010B0 {
+    break 'b000010b0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B0, 1, &[]))) {
+    return;
+}
+block_000010b0(cpu, flat);
+if cpu.pc == 0x000010B4 {
+    break 'b000010b4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B4, 1, &[]))) {
+    return;
+}
+block_000010b4(cpu, flat);
+if cpu.pc == 0x000010B8 {
+    break 'b000010b8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010B8, 1, &[]))) {
+    return;
+}
+block_000010b8(cpu, flat);
+if cpu.pc == 0x000010BC {
+    break 'b000010bc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010BC, 1, &[]))) {
+    return;
+}
+block_000010bc(cpu, flat);
+if cpu.pc == 0x000010C0 {
+    break 'b000010c0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C0, 1, &[]))) {
+    return;
+}
+block_000010c0(cpu, flat);
+if cpu.pc == 0x000010C4 {
+    break 'b000010c4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C4, 1, &[]))) {
+    return;
+}
+block_000010c4(cpu, flat);
+if cpu.pc == 0x000010C8 {
+    break 'b000010c8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010C8, 1, &[]))) {
+    return;
+}
+block_000010c8(cpu, flat);
+if cpu.pc == 0x000010CC {
+    break 'b000010cc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010CC, 1, &[]))) {
+    return;
+}
+block_000010cc(cpu, flat);
+if cpu.pc == 0x000010D0 {
+    break 'b000010d0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D0, 1, &[]))) {
+    return;
+}
+block_000010d0(cpu, flat);
+if cpu.pc == 0x000010D4 {
+    break 'b000010d4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D4, 1, &[]))) {
+    return;
+}
+block_000010d4(cpu, flat);
+if cpu.pc == 0x000010D8 {
+    break 'b000010d8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010D8, 1, &[]))) {
+    return;
+}
+block_000010d8(cpu, flat);
+if cpu.pc == 0x000010DC {
+    break 'b000010dc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010DC, 1, &[]))) {
+    return;
+}
+block_000010dc(cpu, flat);
+if cpu.pc == 0x000010E0 {
+    break 'b000010e0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E0, 1, &[]))) {
+    return;
+}
+block_000010e0(cpu, flat);
+if cpu.pc == 0x000010E4 {
+    break 'b000010e4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E4, 1, &[]))) {
+    return;
+}
+block_000010e4(cpu, flat);
+if cpu.pc == 0x000010E8 {
+    break 'b000010e8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010E8, 1, &[]))) {
+    return;
+}
+block_000010e8(cpu, flat);
+if cpu.pc == 0x000010EC {
+    break 'b000010ec;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010EC, 1, &[]))) {
+    return;
+}
+block_000010ec(cpu, flat);
+if cpu.pc == 0x000010F0 {
+    break 'b000010f0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F0, 1, &[]))) {
+    return;
+}
+block_000010f0(cpu, flat);
+if cpu.pc == 0x000010F4 {
+    break 'b000010f4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F4, 1, &[]))) {
+    return;
+}
+block_000010f4(cpu, flat);
+if cpu.pc == 0x000010F8 {
+    break 'b000010f8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010F8, 1, &[]))) {
+    return;
+}
+block_000010f8(cpu, flat);
+if cpu.pc == 0x000010FC {
+    break 'b000010fc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000010FC, 1, &[]))) {
+    return;
+}
+block_000010fc(cpu, flat);
+if cpu.pc == 0x00001100 {
+    break 'b00001100;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001100, 1, &[]))) {
+    return;
+}
+block_00001100(cpu, flat);
+if cpu.pc == 0x00001104 {
+    break 'b00001104;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001104, 1, &[]))) {
+    return;
+}
+block_00001104(cpu, flat);
+if cpu.pc == 0x00001108 {
+    break 'b00001108;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001108, 1, &[]))) {
+    return;
+}
+block_00001108(cpu, flat);
+if cpu.pc == 0x0000110C {
+    break 'b0000110c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000110C, 1, &[]))) {
+    return;
+}
+block_0000110c(cpu, flat);
+if cpu.pc == 0x00001110 {
+    break 'b00001110;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001110, 1, &[]))) {
+    return;
+}
+block_00001110(cpu, flat);
+if cpu.pc == 0x00001114 {
+    break 'b00001114;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001114, 1, &[]))) {
+    return;
+}
+block_00001114(cpu, flat);
+if cpu.pc == 0x00001118 {
+    break 'b00001118;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001118, 1, &[]))) {
+    return;
+}
+block_00001118(cpu, flat);
+if cpu.pc == 0x0000111C {
+    break 'b0000111c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000111C, 1, &[]))) {
+    return;
+}
+block_0000111c(cpu, flat);
+if cpu.pc == 0x00001120 {
+    break 'b00001120;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001120, 1, &[]))) {
+    return;
+}
+block_00001120(cpu, flat);
+if cpu.pc == 0x00001124 {
+    break 'b00001124;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001124, 1, &[]))) {
+    return;
+}
+block_00001124(cpu, flat);
+if cpu.pc == 0x00001128 {
+    break 'b00001128;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001128, 1, &[]))) {
+    return;
+}
+block_00001128(cpu, flat);
+if cpu.pc == 0x0000112C {
+    break 'b0000112c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000112C, 1, &[]))) {
+    return;
+}
+block_0000112c(cpu, flat);
+if cpu.pc == 0x00001130 {
+    break 'b00001130;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001130, 1, &[]))) {
+    return;
+}
+block_00001130(cpu, flat);
+if cpu.pc == 0x00001134 {
+    break 'b00001134;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001134, 1, &[]))) {
+    return;
+}
+block_00001134(cpu, flat);
+if cpu.pc == 0x00001138 {
+    break 'b00001138;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001138, 1, &[]))) {
+    return;
+}
+block_00001138(cpu, flat);
+if cpu.pc == 0x0000113C {
+    break 'b0000113c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000113C, 1, &[]))) {
+    return;
+}
+block_0000113c(cpu, flat);
+if cpu.pc == 0x00001140 {
+    break 'b00001140;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001140, 1, &[]))) {
+    return;
+}
+block_00001140(cpu, flat);
+if cpu.pc == 0x00001144 {
+    break 'b00001144;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001144, 1, &[]))) {
+    return;
+}
+block_00001144(cpu, flat);
+if cpu.pc == 0x00001148 {
+    break 'b00001148;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001148, 1, &[]))) {
+    return;
+}
+block_00001148(cpu, flat);
+if cpu.pc == 0x0000114C {
+    break 'b0000114c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000114C, 1, &[]))) {
+    return;
+}
+block_0000114c(cpu, flat);
+if cpu.pc == 0x00001150 {
+    break 'b00001150;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001150, 1, &[]))) {
+    return;
+}
+block_00001150(cpu, flat);
+if cpu.pc == 0x00001154 {
+    break 'b00001154;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001154, 1, &[]))) {
+    return;
+}
+block_00001154(cpu, flat);
+if cpu.pc == 0x00001158 {
+    break 'b00001158;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001158, 1, &[]))) {
+    return;
+}
+block_00001158(cpu, flat);
+if cpu.pc == 0x0000115C {
+    break 'b0000115c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000115C, 1, &[]))) {
+    return;
+}
+block_0000115c(cpu, flat);
+if cpu.pc == 0x00001160 {
+    break 'b00001160;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001160, 1, &[]))) {
+    return;
+}
+block_00001160(cpu, flat);
+if cpu.pc == 0x00001164 {
+    break 'b00001164;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001164, 1, &[]))) {
+    return;
+}
+block_00001164(cpu, flat);
+if cpu.pc == 0x00001168 {
+    break 'b00001168;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001168, 1, &[]))) {
+    return;
+}
+block_00001168(cpu, flat);
+if cpu.pc == 0x0000116C {
+    break 'b0000116c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000116C, 1, &[]))) {
+    return;
+}
+block_0000116c(cpu, flat);
+if cpu.pc == 0x00001170 {
+    break 'b00001170;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001170, 1, &[]))) {
+    return;
+}
+block_00001170(cpu, flat);
+if cpu.pc == 0x00001174 {
+    break 'b00001174;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001174, 1, &[]))) {
+    return;
+}
+block_00001174(cpu, flat);
+if cpu.pc == 0x00001178 {
+    break 'b00001178;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001178, 1, &[]))) {
+    return;
+}
+block_00001178(cpu, flat);
+if cpu.pc == 0x0000117C {
+    break 'b0000117c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000117C, 1, &[]))) {
+    return;
+}
+block_0000117c(cpu, flat);
+if cpu.pc == 0x00001180 {
+    break 'b00001180;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001180, 1, &[]))) {
+    return;
+}
+block_00001180(cpu, flat);
+if cpu.pc == 0x00001184 {
+    break 'b00001184;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001184, 1, &[]))) {
+    return;
+}
+block_00001184(cpu, flat);
+if cpu.pc == 0x00001188 {
+    break 'b00001188;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001188, 1, &[]))) {
+    return;
+}
+block_00001188(cpu, flat);
+if cpu.pc == 0x0000118C {
+    break 'b0000118c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000118C, 1, &[]))) {
+    return;
+}
+block_0000118c(cpu, flat);
+if cpu.pc == 0x00001190 {
+    break 'b00001190;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001190, 1, &[]))) {
+    return;
+}
+block_00001190(cpu, flat);
+if cpu.pc == 0x00001194 {
+    break 'b00001194;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001194, 1, &[]))) {
+    return;
+}
+block_00001194(cpu, flat);
+if cpu.pc == 0x00001198 {
+    break 'b00001198;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001198, 1, &[]))) {
+    return;
+}
+block_00001198(cpu, flat);
+if cpu.pc == 0x0000119C {
+    break 'b0000119c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000119C, 1, &[]))) {
+    return;
+}
+block_0000119c(cpu, flat);
+if cpu.pc == 0x000011A0 {
+    break 'b000011a0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A0, 1, &[]))) {
+    return;
+}
+block_000011a0(cpu, flat);
+if cpu.pc == 0x000011A4 {
+    break 'b000011a4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A4, 1, &[]))) {
+    return;
+}
+block_000011a4(cpu, flat);
+if cpu.pc == 0x000011A8 {
+    break 'b000011a8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011A8, 1, &[]))) {
+    return;
+}
+block_000011a8(cpu, flat);
+if cpu.pc == 0x000011AC {
+    break 'b000011ac;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011AC, 1, &[]))) {
+    return;
+}
+block_000011ac(cpu, flat);
+if cpu.pc == 0x000011B0 {
+    break 'b000011b0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B0, 1, &[]))) {
+    return;
+}
+block_000011b0(cpu, flat);
+if cpu.pc == 0x000011B4 {
+    break 'b000011b4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B4, 1, &[]))) {
+    return;
+}
+block_000011b4(cpu, flat);
+if cpu.pc == 0x000011B8 {
+    break 'b000011b8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011B8, 1, &[]))) {
+    return;
+}
+block_000011b8(cpu, flat);
+if cpu.pc == 0x000011BC {
+    break 'b000011bc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011BC, 1, &[]))) {
+    return;
+}
+block_000011bc(cpu, flat);
+if cpu.pc == 0x000011C0 {
+    break 'b000011c0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C0, 1, &[]))) {
+    return;
+}
+block_000011c0(cpu, flat);
+if cpu.pc == 0x000011C4 {
+    break 'b000011c4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C4, 1, &[]))) {
+    return;
+}
+block_000011c4(cpu, flat);
+if cpu.pc == 0x000011C8 {
+    break 'b000011c8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011C8, 1, &[]))) {
+    return;
+}
+block_000011c8(cpu, flat);
+if cpu.pc == 0x000011CC {
+    break 'b000011cc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011CC, 1, &[]))) {
+    return;
+}
+block_000011cc(cpu, flat);
+if cpu.pc == 0x000011D0 {
+    break 'b000011d0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D0, 1, &[]))) {
+    return;
+}
+block_000011d0(cpu, flat);
+if cpu.pc == 0x000011D4 {
+    break 'b000011d4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D4, 1, &[]))) {
+    return;
+}
+block_000011d4(cpu, flat);
+if cpu.pc == 0x000011D8 {
+    break 'b000011d8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011D8, 1, &[]))) {
+    return;
+}
+block_000011d8(cpu, flat);
+if cpu.pc == 0x000011DC {
+    break 'b000011dc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011DC, 1, &[]))) {
+    return;
+}
+block_000011dc(cpu, flat);
+if cpu.pc == 0x000011E0 {
+    break 'b000011e0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E0, 1, &[]))) {
+    return;
+}
+block_000011e0(cpu, flat);
+if cpu.pc == 0x000011E4 {
+    break 'b000011e4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E4, 1, &[]))) {
+    return;
+}
+block_000011e4(cpu, flat);
+if cpu.pc == 0x000011E8 {
+    break 'b000011e8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011E8, 1, &[]))) {
+    return;
+}
+block_000011e8(cpu, flat);
+if cpu.pc == 0x000011EC {
+    break 'b000011ec;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011EC, 1, &[]))) {
+    return;
+}
+block_000011ec(cpu, flat);
+if cpu.pc == 0x000011F0 {
+    break 'b000011f0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F0, 1, &[]))) {
+    return;
+}
+block_000011f0(cpu, flat);
+if cpu.pc == 0x000011F4 {
+    break 'b000011f4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F4, 1, &[]))) {
+    return;
+}
+block_000011f4(cpu, flat);
+if cpu.pc == 0x000011F8 {
+    break 'b000011f8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011F8, 1, &[]))) {
+    return;
+}
+block_000011f8(cpu, flat);
+if cpu.pc == 0x000011FC {
+    break 'b000011fc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000011FC, 1, &[]))) {
+    return;
+}
+block_000011fc(cpu, flat);
+if cpu.pc == 0x00001200 {
+    break 'b00001200;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001200, 1, &[]))) {
+    return;
+}
+block_00001200(cpu, flat);
+if cpu.pc == 0x00001204 {
+    break 'b00001204;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001204, 1, &[]))) {
+    return;
+}
+block_00001204(cpu, flat);
+if cpu.pc == 0x00001208 {
+    break 'b00001208;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001208, 1, &[]))) {
+    return;
+}
+block_00001208(cpu, flat);
+if cpu.pc == 0x0000120C {
+    break 'b0000120c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000120C, 1, &[]))) {
+    return;
+}
+block_0000120c(cpu, flat);
+if cpu.pc == 0x00001210 {
+    break 'b00001210;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001210, 1, &[]))) {
+    return;
+}
+block_00001210(cpu, flat);
+if cpu.pc == 0x00001214 {
+    break 'b00001214;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001214, 1, &[]))) {
+    return;
+}
+block_00001214(cpu, flat);
+if cpu.pc == 0x00001218 {
+    break 'b00001218;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001218, 1, &[]))) {
+    return;
+}
+block_00001218(cpu, flat);
+if cpu.pc == 0x0000121C {
+    break 'b0000121c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000121C, 1, &[]))) {
+    return;
+}
+block_0000121c(cpu, flat);
+if cpu.pc == 0x00001220 {
+    break 'b00001220;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001220, 1, &[]))) {
+    return;
+}
+block_00001220(cpu, flat);
+if cpu.pc == 0x00001224 {
+    break 'b00001224;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001224, 1, &[]))) {
+    return;
+}
+block_00001224(cpu, flat);
+if cpu.pc == 0x00001228 {
+    break 'b00001228;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001228, 1, &[]))) {
+    return;
+}
+block_00001228(cpu, flat);
+if cpu.pc == 0x0000122C {
+    break 'b0000122c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000122C, 1, &[]))) {
+    return;
+}
+block_0000122c(cpu, flat);
+if cpu.pc == 0x00001230 {
+    break 'b00001230;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001230, 1, &[]))) {
+    return;
+}
+block_00001230(cpu, flat);
+if cpu.pc == 0x00001234 {
+    break 'b00001234;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001234, 1, &[]))) {
+    return;
+}
+block_00001234(cpu, flat);
+if cpu.pc == 0x00001238 {
+    break 'b00001238;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001238, 1, &[]))) {
+    return;
+}
+block_00001238(cpu, flat);
+if cpu.pc == 0x0000123C {
+    break 'b0000123c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000123C, 1, &[]))) {
+    return;
+}
+block_0000123c(cpu, flat);
+if cpu.pc == 0x00001240 {
+    break 'b00001240;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001240, 1, &[]))) {
+    return;
+}
+block_00001240(cpu, flat);
+if cpu.pc == 0x00001244 {
+    break 'b00001244;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001244, 1, &[]))) {
+    return;
+}
+block_00001244(cpu, flat);
+if cpu.pc == 0x00001248 {
+    break 'b00001248;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001248, 1, &[]))) {
+    return;
+}
+block_00001248(cpu, flat);
+if cpu.pc == 0x0000124C {
+    break 'b0000124c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000124C, 1, &[]))) {
+    return;
+}
+block_0000124c(cpu, flat);
+if cpu.pc == 0x00001250 {
+    break 'b00001250;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001250, 1, &[]))) {
+    return;
+}
+block_00001250(cpu, flat);
+if cpu.pc == 0x00001254 {
+    break 'b00001254;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001254, 1, &[]))) {
+    return;
+}
+block_00001254(cpu, flat);
+if cpu.pc == 0x00001258 {
+    break 'b00001258;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001258, 1, &[]))) {
+    return;
+}
+block_00001258(cpu, flat);
+if cpu.pc == 0x0000125C {
+    break 'b0000125c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000125C, 1, &[]))) {
+    return;
+}
+block_0000125c(cpu, flat);
+if cpu.pc == 0x00001260 {
+    break 'b00001260;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001260, 1, &[]))) {
+    return;
+}
+block_00001260(cpu, flat);
+if cpu.pc == 0x00001264 {
+    break 'b00001264;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001264, 1, &[]))) {
+    return;
+}
+block_00001264(cpu, flat);
+if cpu.pc == 0x00001268 {
+    break 'b00001268;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001268, 1, &[]))) {
+    return;
+}
+block_00001268(cpu, flat);
+if cpu.pc == 0x0000126C {
+    break 'b0000126c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000126C, 1, &[]))) {
+    return;
+}
+block_0000126c(cpu, flat);
+if cpu.pc == 0x00001270 {
+    break 'b00001270;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001270, 1, &[]))) {
+    return;
+}
+block_00001270(cpu, flat);
+if cpu.pc == 0x00001274 {
+    break 'b00001274;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001274, 1, &[]))) {
+    return;
+}
+block_00001274(cpu, flat);
+if cpu.pc == 0x00001278 {
+    break 'b00001278;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001278, 1, &[]))) {
+    return;
+}
+block_00001278(cpu, flat);
+if cpu.pc == 0x0000127C {
+    break 'b0000127c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000127C, 1, &[]))) {
+    return;
+}
+block_0000127c(cpu, flat);
+if cpu.pc == 0x00001280 {
+    break 'b00001280;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001280, 1, &[]))) {
+    return;
+}
+block_00001280(cpu, flat);
+if cpu.pc == 0x00001284 {
+    break 'b00001284;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001284, 1, &[]))) {
+    return;
+}
+block_00001284(cpu, flat);
+if cpu.pc == 0x00001288 {
+    break 'b00001288;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001288, 1, &[]))) {
+    return;
+}
+block_00001288(cpu, flat);
+if cpu.pc == 0x0000128C {
+    break 'b0000128c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000128C, 1, &[]))) {
+    return;
+}
+block_0000128c(cpu, flat);
+if cpu.pc == 0x00001290 {
+    break 'b00001290;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001290, 1, &[]))) {
+    return;
+}
+block_00001290(cpu, flat);
+if cpu.pc == 0x00001294 {
+    break 'b00001294;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001294, 1, &[]))) {
+    return;
+}
+block_00001294(cpu, flat);
+if cpu.pc == 0x00001298 {
+    break 'b00001298;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001298, 1, &[]))) {
+    return;
+}
+block_00001298(cpu, flat);
+if cpu.pc == 0x0000129C {
+    break 'b0000129c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000129C, 1, &[]))) {
+    return;
+}
+block_0000129c(cpu, flat);
+if cpu.pc == 0x000012A0 {
+    break 'b000012a0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A0, 1, &[]))) {
+    return;
+}
+block_000012a0(cpu, flat);
+if cpu.pc == 0x000012A4 {
+    break 'b000012a4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A4, 1, &[]))) {
+    return;
+}
+block_000012a4(cpu, flat);
+if cpu.pc == 0x000012A8 {
+    break 'b000012a8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012A8, 1, &[]))) {
+    return;
+}
+block_000012a8(cpu, flat);
+if cpu.pc == 0x000012AC {
+    break 'b000012ac;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012AC, 1, &[]))) {
+    return;
+}
+block_000012ac(cpu, flat);
+if cpu.pc == 0x000012B0 {
+    break 'b000012b0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B0, 1, &[]))) {
+    return;
+}
+block_000012b0(cpu, flat);
+if cpu.pc == 0x000012B4 {
+    break 'b000012b4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B4, 1, &[]))) {
+    return;
+}
+block_000012b4(cpu, flat);
+if cpu.pc == 0x000012B8 {
+    break 'b000012b8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012B8, 1, &[]))) {
+    return;
+}
+block_000012b8(cpu, flat);
+if cpu.pc == 0x000012BC {
+    break 'b000012bc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012BC, 1, &[]))) {
+    return;
+}
+block_000012bc(cpu, flat);
+if cpu.pc == 0x000012C0 {
+    break 'b000012c0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C0, 1, &[]))) {
+    return;
+}
+block_000012c0(cpu, flat);
+if cpu.pc == 0x000012C4 {
+    break 'b000012c4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C4, 1, &[]))) {
+    return;
+}
+block_000012c4(cpu, flat);
+if cpu.pc == 0x000012C8 {
+    break 'b000012c8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012C8, 1, &[]))) {
+    return;
+}
+block_000012c8(cpu, flat);
+if cpu.pc == 0x000012CC {
+    break 'b000012cc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012CC, 1, &[]))) {
+    return;
+}
+block_000012cc(cpu, flat);
+if cpu.pc == 0x000012D0 {
+    break 'b000012d0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D0, 1, &[]))) {
+    return;
+}
+block_000012d0(cpu, flat);
+if cpu.pc == 0x000012D4 {
+    break 'b000012d4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D4, 1, &[]))) {
+    return;
+}
+block_000012d4(cpu, flat);
+if cpu.pc == 0x000012D8 {
+    break 'b000012d8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012D8, 1, &[]))) {
+    return;
+}
+block_000012d8(cpu, flat);
+if cpu.pc == 0x000012DC {
+    break 'b000012dc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012DC, 1, &[]))) {
+    return;
+}
+block_000012dc(cpu, flat);
+if cpu.pc == 0x000012E0 {
+    break 'b000012e0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E0, 1, &[]))) {
+    return;
+}
+block_000012e0(cpu, flat);
+if cpu.pc == 0x000012E4 {
+    break 'b000012e4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E4, 1, &[]))) {
+    return;
+}
+block_000012e4(cpu, flat);
+if cpu.pc == 0x000012E8 {
+    break 'b000012e8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012E8, 1, &[]))) {
+    return;
+}
+block_000012e8(cpu, flat);
+if cpu.pc == 0x000012EC {
+    break 'b000012ec;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012EC, 1, &[]))) {
+    return;
+}
+block_000012ec(cpu, flat);
+if cpu.pc == 0x000012F0 {
+    break 'b000012f0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F0, 1, &[]))) {
+    return;
+}
+block_000012f0(cpu, flat);
+if cpu.pc == 0x000012F4 {
+    break 'b000012f4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F4, 1, &[]))) {
+    return;
+}
+block_000012f4(cpu, flat);
+if cpu.pc == 0x000012F8 {
+    break 'b000012f8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012F8, 1, &[]))) {
+    return;
+}
+block_000012f8(cpu, flat);
+if cpu.pc == 0x000012FC {
+    break 'b000012fc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000012FC, 1, &[]))) {
+    return;
+}
+block_000012fc(cpu, flat);
+if cpu.pc == 0x00001300 {
+    break 'b00001300;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001300, 1, &[]))) {
+    return;
+}
+block_00001300(cpu, flat);
+if cpu.pc == 0x00001304 {
+    break 'b00001304;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001304, 1, &[]))) {
+    return;
+}
+block_00001304(cpu, flat);
+if cpu.pc == 0x00001308 {
+    break 'b00001308;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001308, 1, &[]))) {
+    return;
+}
+block_00001308(cpu, flat);
+if cpu.pc == 0x0000130C {
+    break 'b0000130c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000130C, 1, &[]))) {
+    return;
+}
+block_0000130c(cpu, flat);
+if cpu.pc == 0x00001310 {
+    break 'b00001310;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001310, 1, &[]))) {
+    return;
+}
+block_00001310(cpu, flat);
+if cpu.pc == 0x00001314 {
+    break 'b00001314;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001314, 1, &[]))) {
+    return;
+}
+block_00001314(cpu, flat);
+if cpu.pc == 0x00001318 {
+    break 'b00001318;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001318, 1, &[]))) {
+    return;
+}
+block_00001318(cpu, flat);
+if cpu.pc == 0x0000131C {
+    break 'b0000131c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000131C, 1, &[]))) {
+    return;
+}
+block_0000131c(cpu, flat);
+if cpu.pc == 0x00001320 {
+    break 'b00001320;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001320, 1, &[]))) {
+    return;
+}
+block_00001320(cpu, flat);
+if cpu.pc == 0x00001324 {
+    break 'b00001324;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001324, 1, &[]))) {
+    return;
+}
+block_00001324(cpu, flat);
+if cpu.pc == 0x00001328 {
+    break 'b00001328;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001328, 1, &[]))) {
+    return;
+}
+block_00001328(cpu, flat);
+if cpu.pc == 0x0000132C {
+    break 'b0000132c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000132C, 1, &[]))) {
+    return;
+}
+block_0000132c(cpu, flat);
+if cpu.pc == 0x00001330 {
+    break 'b00001330;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001330, 1, &[]))) {
+    return;
+}
+block_00001330(cpu, flat);
+if cpu.pc == 0x00001334 {
+    break 'b00001334;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001334, 1, &[]))) {
+    return;
+}
+block_00001334(cpu, flat);
+if cpu.pc == 0x00001338 {
+    break 'b00001338;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001338, 1, &[]))) {
+    return;
+}
+block_00001338(cpu, flat);
+if cpu.pc == 0x0000133C {
+    break 'b0000133c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000133C, 1, &[]))) {
+    return;
+}
+block_0000133c(cpu, flat);
+if cpu.pc == 0x00001340 {
+    break 'b00001340;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001340, 1, &[]))) {
+    return;
+}
+block_00001340(cpu, flat);
+if cpu.pc == 0x00001344 {
+    break 'b00001344;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001344, 1, &[]))) {
+    return;
+}
+block_00001344(cpu, flat);
+if cpu.pc == 0x00001348 {
+    break 'b00001348;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001348, 1, &[]))) {
+    return;
+}
+block_00001348(cpu, flat);
+if cpu.pc == 0x0000134C {
+    break 'b0000134c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000134C, 1, &[]))) {
+    return;
+}
+block_0000134c(cpu, flat);
+if cpu.pc == 0x00001350 {
+    break 'b00001350;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001350, 1, &[]))) {
+    return;
+}
+block_00001350(cpu, flat);
+if cpu.pc == 0x00001354 {
+    break 'b00001354;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001354, 1, &[]))) {
+    return;
+}
+block_00001354(cpu, flat);
+if cpu.pc == 0x00001358 {
+    break 'b00001358;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001358, 1, &[]))) {
+    return;
+}
+block_00001358(cpu, flat);
+if cpu.pc == 0x0000135C {
+    break 'b0000135c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000135C, 1, &[]))) {
+    return;
+}
+block_0000135c(cpu, flat);
+if cpu.pc == 0x00001360 {
+    break 'b00001360;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001360, 1, &[]))) {
+    return;
+}
+block_00001360(cpu, flat);
+if cpu.pc == 0x00001364 {
+    break 'b00001364;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001364, 1, &[]))) {
+    return;
+}
+block_00001364(cpu, flat);
+if cpu.pc == 0x00001368 {
+    break 'b00001368;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001368, 1, &[]))) {
+    return;
+}
+block_00001368(cpu, flat);
+if cpu.pc == 0x0000136C {
+    break 'b0000136c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000136C, 1, &[]))) {
+    return;
+}
+block_0000136c(cpu, flat);
+if cpu.pc == 0x00001370 {
+    break 'b00001370;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001370, 1, &[]))) {
+    return;
+}
+block_00001370(cpu, flat);
+if cpu.pc == 0x00001374 {
+    break 'b00001374;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001374, 1, &[]))) {
+    return;
+}
+block_00001374(cpu, flat);
+if cpu.pc == 0x00001378 {
+    break 'b00001378;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001378, 1, &[]))) {
+    return;
+}
+block_00001378(cpu, flat);
+if cpu.pc == 0x0000137C {
+    break 'b0000137c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000137C, 1, &[]))) {
+    return;
+}
+block_0000137c(cpu, flat);
+if cpu.pc == 0x00001380 {
+    break 'b00001380;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001380, 1, &[]))) {
+    return;
+}
+block_00001380(cpu, flat);
+if cpu.pc == 0x00001384 {
+    break 'b00001384;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001384, 1, &[]))) {
+    return;
+}
+block_00001384(cpu, flat);
+if cpu.pc == 0x00001388 {
+    break 'b00001388;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001388, 1, &[]))) {
+    return;
+}
+block_00001388(cpu, flat);
+if cpu.pc == 0x0000138C {
+    break 'b0000138c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000138C, 1, &[]))) {
+    return;
+}
+block_0000138c(cpu, flat);
+if cpu.pc == 0x00001390 {
+    break 'b00001390;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001390, 1, &[]))) {
+    return;
+}
+block_00001390(cpu, flat);
+if cpu.pc == 0x00001394 {
+    break 'b00001394;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001394, 1, &[]))) {
+    return;
+}
+block_00001394(cpu, flat);
+if cpu.pc == 0x00001398 {
+    break 'b00001398;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001398, 1, &[]))) {
+    return;
+}
+block_00001398(cpu, flat);
+if cpu.pc == 0x0000139C {
+    break 'b0000139c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000139C, 1, &[]))) {
+    return;
+}
+block_0000139c(cpu, flat);
+if cpu.pc == 0x000013A0 {
+    break 'b000013a0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A0, 1, &[]))) {
+    return;
+}
+block_000013a0(cpu, flat);
+if cpu.pc == 0x000013A4 {
+    break 'b000013a4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A4, 1, &[]))) {
+    return;
+}
+block_000013a4(cpu, flat);
+if cpu.pc == 0x000013A8 {
+    break 'b000013a8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013A8, 1, &[]))) {
+    return;
+}
+block_000013a8(cpu, flat);
+if cpu.pc == 0x000013AC {
+    break 'b000013ac;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013AC, 1, &[]))) {
+    return;
+}
+block_000013ac(cpu, flat);
+if cpu.pc == 0x000013B0 {
+    break 'b000013b0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B0, 1, &[]))) {
+    return;
+}
+block_000013b0(cpu, flat);
+if cpu.pc == 0x000013B4 {
+    break 'b000013b4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B4, 1, &[]))) {
+    return;
+}
+block_000013b4(cpu, flat);
+if cpu.pc == 0x000013B8 {
+    break 'b000013b8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013B8, 1, &[]))) {
+    return;
+}
+block_000013b8(cpu, flat);
+if cpu.pc == 0x000013BC {
+    break 'b000013bc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013BC, 1, &[]))) {
+    return;
+}
+block_000013bc(cpu, flat);
+if cpu.pc == 0x000013C0 {
+    break 'b000013c0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C0, 1, &[]))) {
+    return;
+}
+block_000013c0(cpu, flat);
+if cpu.pc == 0x000013C4 {
+    break 'b000013c4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C4, 1, &[]))) {
+    return;
+}
+block_000013c4(cpu, flat);
+if cpu.pc == 0x000013C8 {
+    break 'b000013c8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013C8, 1, &[]))) {
+    return;
+}
+block_000013c8(cpu, flat);
+if cpu.pc == 0x000013CC {
+    break 'b000013cc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013CC, 1, &[]))) {
+    return;
+}
+block_000013cc(cpu, flat);
+if cpu.pc == 0x000013D0 {
+    break 'b000013d0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D0, 1, &[]))) {
+    return;
+}
+block_000013d0(cpu, flat);
+if cpu.pc == 0x000013D4 {
+    break 'b000013d4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D4, 1, &[]))) {
+    return;
+}
+block_000013d4(cpu, flat);
+if cpu.pc == 0x000013D8 {
+    break 'b000013d8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013D8, 1, &[]))) {
+    return;
+}
+block_000013d8(cpu, flat);
+if cpu.pc == 0x000013DC {
+    break 'b000013dc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013DC, 1, &[]))) {
+    return;
+}
+block_000013dc(cpu, flat);
+if cpu.pc == 0x000013E0 {
+    break 'b000013e0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E0, 1, &[]))) {
+    return;
+}
+block_000013e0(cpu, flat);
+if cpu.pc == 0x000013E4 {
+    break 'b000013e4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E4, 1, &[]))) {
+    return;
+}
+block_000013e4(cpu, flat);
+if cpu.pc == 0x00001424 {
+    break 'b00001424;
+}
+if cpu.pc == 0x000013E8 {
+    break 'b000013e8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013E8, 1, &[]))) {
+    return;
+}
+block_000013e8(cpu, flat);
+if cpu.call(memory, 0x000013EC) {
+    break 'b000013ec;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013EC, 1, &[]))) {
+    return;
+}
+block_000013ec(cpu, flat);
+if cpu.pc == 0x000013F0 {
+    break 'b000013f0;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F0, 1, &[]))) {
+    return;
+}
+block_000013f0(cpu, flat);
+if cpu.pc == 0x00001430 {
+    break 'b00001430;
+}
+if cpu.pc == 0x000013F4 {
+    break 'b000013f4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F4, 1, &[]))) {
+    return;
+}
+block_000013f4(cpu, flat);
+if cpu.call(memory, 0x000013F8) {
+    break 'b000013f8;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013F8, 1, &[]))) {
+    return;
+}
+block_000013f8(cpu, flat);
+if cpu.pc == 0x000013FC {
+    break 'b000013fc;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000013FC, 1, &[]))) {
+    return;
+}
+block_000013fc(cpu, flat);
+if cpu.pc == 0x0000143C {
+    break 'b0000143c;
+}
+if cpu.pc == 0x00001400 {
+    break 'b00001400;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001400, 1, &[]))) {
+    return;
+}
+block_00001400(cpu, flat);
+if cpu.call(memory, 0x00001404) {
+    break 'b00001404;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001404, 1, &[]))) {
+    return;
+}
+block_00001404(cpu, flat);
+if cpu.pc == 0x00001408 {
+    break 'b00001408;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001408, 1, &[]))) {
+    return;
+}
+block_00001408(cpu, flat);
+if cpu.call(memory, 0x0000140C) {
+    break 'b0000140c;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000140C, 1, &[]))) {
+    return;
+}
+block_0000140c(cpu, flat);
+if cpu.pc == 0x0000144C {
+    break 'b0000144c;
+}
+if cpu.pc == 0x00001410 {
+    break 'b00001410;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001410, 1, &[]))) {
+    return;
+}
+block_00001410(cpu, flat);
+if cpu.call(memory, 0x00001414) {
+    break 'b00001414;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001414, 1, &[]))) {
+    return;
+}
+block_00001414(cpu, flat);
+if cpu.pc == 0x00001418 {
+    break 'b00001418;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001418, 1, &[]))) {
+    return;
+}
+block_00001418(cpu, flat);
+if cpu.pc == 0x00001458 {
+    break 'b00001458;
+}
+if cpu.pc == 0x0000141C {
+    break 'b0000141c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000141C, 1, &[]))) {
+    return;
+}
+block_0000141c(cpu, flat);
+if cpu.call(memory, 0x00001420) {
+    break 'b00001420;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001420, 1, &[]))) {
+    return;
+}
+block_00001420(cpu, flat);
+if cpu.pc == 0x00001424 {
+    break 'b00001424;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001424, 1, &[]))) {
+    return;
+}
+block_00001424(cpu, flat);
+if cpu.pc == 0x00001464 {
+    break 'b00001464;
+}
+if cpu.pc == 0x00001428 {
+    break 'b00001428;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001428, 1, &[]))) {
+    return;
+}
+block_00001428(cpu, flat);
+if cpu.call(memory, 0x0000142C) {
+    break 'b0000142c;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000142C, 1, &[]))) {
+    return;
+}
+block_0000142c(cpu, flat);
+if cpu.pc == 0x00001430 {
+    break 'b00001430;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001430, 1, &[]))) {
+    return;
+}
+block_00001430(cpu, flat);
+if cpu.call(memory, 0x00001434) {
+    break 'b00001434;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001434, 1, &[]))) {
+    return;
+}
+block_00001434(cpu, flat);
+if cpu.pc == 0x00001474 {
+    break 'b00001474;
+}
+if cpu.pc == 0x00001438 {
+    break 'b00001438;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001438, 1, &[]))) {
+    return;
+}
+block_00001438(cpu, flat);
+if cpu.call(memory, 0x0000143C) {
+    break 'b0000143c;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000143C, 1, &[]))) {
+    return;
+}
+block_0000143c(cpu, flat);
+if cpu.pc == 0x00001440 {
+    break 'b00001440;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001440, 1, &[]))) {
+    return;
+}
+block_00001440(cpu, flat);
+if cpu.pc == 0x00001480 {
+    break 'b00001480;
+}
+if cpu.pc == 0x00001444 {
+    break 'b00001444;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001444, 1, &[]))) {
+    return;
+}
+block_00001444(cpu, flat);
+if cpu.call(memory, 0x00001448) {
+    break 'b00001448;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001448, 1, &[]))) {
+    return;
+}
+block_00001448(cpu, flat);
+if cpu.pc == 0x0000144C {
+    break 'b0000144c;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000144C, 1, &[]))) {
+    return;
+}
+block_0000144c(cpu, flat);
+if cpu.pc == 0x0000148C {
+    break 'b0000148c;
+}
+if cpu.pc == 0x00001450 {
+    break 'b00001450;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001450, 1, &[]))) {
+    return;
+}
+block_00001450(cpu, flat);
+if cpu.call(memory, 0x00001454) {
+    break 'b00001454;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001454, 1, &[]))) {
+    return;
+}
+block_00001454(cpu, flat);
+if cpu.pc == 0x00001458 {
+    break 'b00001458;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001458, 1, &[]))) {
+    return;
+}
+block_00001458(cpu, flat);
+if cpu.call(memory, 0x0000145C) {
+    break 'b0000145c;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000145C, 1, &[]))) {
+    return;
+}
+block_0000145c(cpu, flat);
+if cpu.pc == 0x00001460 {
+    break 'b00001460;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001460, 1, &[]))) {
+    return;
+}
+block_00001460(cpu, flat);
+if cpu.call(memory, 0x00001464) {
+    break 'b00001464;
+}
+return;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001464, 1, &[]))) {
+    return;
+}
+block_00001464(cpu, flat);
+if cpu.pc == 0x00001468 {
+    break 'b00001468;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001468, 1, &[]))) {
+    return;
+}
+block_00001468(cpu, flat);
+if cpu.pc == 0x0000146C {
+    break 'b0000146c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000146C, 1, &[]))) {
+    return;
+}
+block_0000146c(cpu, flat);
+if cpu.pc == 0x00001470 {
+    break 'b00001470;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001470, 1, &[]))) {
+    return;
+}
+block_00001470(cpu, flat);
+if cpu.pc == 0x00001474 {
+    break 'b00001474;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001474, 1, &[]))) {
+    return;
+}
+block_00001474(cpu, flat);
+if cpu.pc == 0x00001478 {
+    break 'b00001478;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001478, 1, &[]))) {
+    return;
+}
+block_00001478(cpu, flat);
+if cpu.pc == 0x0000147C {
+    break 'b0000147c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000147C, 1, &[]))) {
+    return;
+}
+block_0000147c(cpu, flat);
+if cpu.pc == 0x00001480 {
+    break 'b00001480;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001480, 1, &[]))) {
+    return;
+}
+block_00001480(cpu, flat);
+if cpu.pc == 0x00001484 {
+    break 'b00001484;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001484, 1, &[]))) {
+    return;
+}
+block_00001484(cpu, flat);
+if cpu.pc == 0x00001488 {
+    break 'b00001488;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001488, 1, &[]))) {
+    return;
+}
+block_00001488(cpu, flat);
+if cpu.pc == 0x0000148C {
+    break 'b0000148c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000148C, 1, &[]))) {
+    return;
+}
+block_0000148c(cpu, flat);
+if cpu.pc == 0x00001490 {
+    break 'b00001490;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001490, 1, &[]))) {
+    return;
+}
+block_00001490(cpu, flat);
+if cpu.pc == 0x00001494 {
+    break 'b00001494;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001494, 1, &[]))) {
+    return;
+}
+block_00001494(cpu, flat);
+if cpu.pc == 0x00001498 {
+    break 'b00001498;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001498, 1, &[]))) {
+    return;
+}
+block_00001498(cpu, flat);
+if cpu.pc == 0x0000149C {
+    break 'b0000149c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000149C, 1, &[]))) {
+    return;
+}
+block_0000149c(cpu, flat);
+if cpu.pc == 0x000014A0 {
+    break 'b000014a0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A0, 1, &[]))) {
+    return;
+}
+block_000014a0(cpu, flat);
+if cpu.pc == 0x000014A4 {
+    break 'b000014a4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A4, 1, &[]))) {
+    return;
+}
+block_000014a4(cpu, flat);
+if cpu.pc == 0x000014A8 {
+    break 'b000014a8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014A8, 1, &[]))) {
+    return;
+}
+block_000014a8(cpu, flat);
+if cpu.pc == 0x000014AC {
+    break 'b000014ac;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014AC, 1, &[]))) {
+    return;
+}
+block_000014ac(cpu, flat);
+if cpu.pc == 0x000014B0 {
+    break 'b000014b0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B0, 1, &[]))) {
+    return;
+}
+block_000014b0(cpu, flat);
+if cpu.pc == 0x000014B4 {
+    break 'b000014b4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B4, 1, &[]))) {
+    return;
+}
+block_000014b4(cpu, flat);
+if cpu.pc == 0x000014B8 {
+    break 'b000014b8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014B8, 1, &[]))) {
+    return;
+}
+block_000014b8(cpu, flat);
+if cpu.pc == 0x000014BC {
+    break 'b000014bc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014BC, 1, &[]))) {
+    return;
+}
+block_000014bc(cpu, flat);
+if cpu.pc == 0x000014C0 {
+    break 'b000014c0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C0, 1, &[]))) {
+    return;
+}
+block_000014c0(cpu, flat);
+if cpu.pc == 0x000014C4 {
+    break 'b000014c4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C4, 1, &[]))) {
+    return;
+}
+block_000014c4(cpu, flat);
+if cpu.pc == 0x000014C8 {
+    break 'b000014c8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014C8, 1, &[]))) {
+    return;
+}
+block_000014c8(cpu, flat);
+if cpu.pc == 0x000014CC {
+    break 'b000014cc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014CC, 1, &[]))) {
+    return;
+}
+block_000014cc(cpu, flat);
+if cpu.pc == 0x000014D0 {
+    break 'b000014d0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D0, 1, &[]))) {
+    return;
+}
+block_000014d0(cpu, flat);
+if cpu.pc == 0x000014D4 {
+    break 'b000014d4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D4, 1, &[]))) {
+    return;
+}
+block_000014d4(cpu, flat);
+if cpu.pc == 0x000014D8 {
+    break 'b000014d8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014D8, 1, &[]))) {
+    return;
+}
+block_000014d8(cpu, flat);
+if cpu.pc == 0x000014DC {
+    break 'b000014dc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014DC, 1, &[]))) {
+    return;
+}
+block_000014dc(cpu, flat);
+if cpu.pc == 0x000014E0 {
+    break 'b000014e0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E0, 1, &[]))) {
+    return;
+}
+block_000014e0(cpu, flat);
+if cpu.pc == 0x000014E4 {
+    break 'b000014e4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E4, 1, &[]))) {
+    return;
+}
+block_000014e4(cpu, flat);
+if cpu.pc == 0x000014E8 {
+    break 'b000014e8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014E8, 1, &[]))) {
+    return;
+}
+block_000014e8(cpu, flat);
+if cpu.pc == 0x000014EC {
+    break 'b000014ec;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014EC, 1, &[]))) {
+    return;
+}
+block_000014ec(cpu, flat);
+if cpu.pc == 0x000014F0 {
+    break 'b000014f0;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F0, 1, &[]))) {
+    return;
+}
+block_000014f0(cpu, flat);
+if cpu.pc == 0x000014F4 {
+    break 'b000014f4;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F4, 1, &[]))) {
+    return;
+}
+block_000014f4(cpu, flat);
+if cpu.pc == 0x000014F8 {
+    break 'b000014f8;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014F8, 1, &[]))) {
+    return;
+}
+block_000014f8(cpu, flat);
+if cpu.pc == 0x000014FC {
+    break 'b000014fc;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x000014FC, 1, &[]))) {
+    return;
+}
+block_000014fc(cpu, flat);
+if cpu.pc == 0x00001500 {
+    break 'b00001500;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001500, 1, &[]))) {
+    return;
+}
+block_00001500(cpu, flat);
+if cpu.pc == 0x00001504 {
+    break 'b00001504;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001504, 1, &[]))) {
+    return;
+}
+block_00001504(cpu, flat);
+if cpu.pc == 0x00001508 {
+    break 'b00001508;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001508, 1, &[]))) {
+    return;
+}
+block_00001508(cpu, flat);
+if cpu.pc == 0x0000150C {
+    break 'b0000150c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000150C, 1, &[]))) {
+    return;
+}
+block_0000150c(cpu, flat);
+if cpu.pc == 0x00001510 {
+    break 'b00001510;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001510, 1, &[]))) {
+    return;
+}
+block_00001510(cpu, flat);
+if cpu.pc == 0x00001514 {
+    break 'b00001514;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001514, 1, &[]))) {
+    return;
+}
+block_00001514(cpu, flat);
+if cpu.pc == 0x00001518 {
+    break 'b00001518;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001518, 1, &[]))) {
+    return;
+}
+block_00001518(cpu, flat);
+if cpu.pc == 0x0000151C {
+    break 'b0000151c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000151C, 1, &[]))) {
+    return;
+}
+block_0000151c(cpu, flat);
+if cpu.pc == 0x00001520 {
+    break 'b00001520;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001520, 1, &[]))) {
+    return;
+}
+block_00001520(cpu, flat);
+if cpu.pc == 0x00001524 {
+    break 'b00001524;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001524, 1, &[]))) {
+    return;
+}
+block_00001524(cpu, flat);
+if cpu.pc == 0x00001528 {
+    break 'b00001528;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001528, 1, &[]))) {
+    return;
+}
+block_00001528(cpu, flat);
+if cpu.pc == 0x0000152C {
+    break 'b0000152c;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x0000152C, 1, &[]))) {
+    return;
+}
+block_0000152c(cpu, flat);
+if cpu.pc == 0x00001530 {
+    break 'b00001530;
+}
+continue 'table;
+}
+if !(cpu.has_time(1) && (original || cpu.may_run(flat, 0x00001530, 1, &[]))) {
+    return;
+}
+block_00001530(cpu, flat);
+continue 'table;
     }
 }
 

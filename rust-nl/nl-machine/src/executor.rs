@@ -66,14 +66,13 @@ pub enum NlSliceEnd {
 pub struct NlExecutorHost {
     pub import: unsafe extern "C" fn(*mut NlExecutor, u32, *mut NlImport) -> bool,
     pub branch_override: unsafe extern "C" fn(*mut NlExecutor, u32, *mut u32) -> bool,
-    /// Runs the block, then the ones that follow while `NlDispatch` has them,
-    /// and leaves the address of the last one in `entry`.
+    /// Runs the block with `run_blocks` and leaves what that returns in the
+    /// last argument.
     pub call_blocks: unsafe extern "C-unwind" fn(
         *mut NlExecutor,
         NlThunk,
         *mut c_void,
         *mut c_void,
-        u64,
         *mut u32,
     ) -> bool,
     pub call_hle: unsafe extern "C-unwind" fn(*mut NlExecutor, *mut c_void) -> NlHleResult,
@@ -146,14 +145,25 @@ pub struct NlBlockSlot {
     pub thunk: Option<unsafe extern "C-unwind" fn(*mut c_void, *mut c_void)>,
 }
 
-/// What the runtime reads by itself to go from block to block.
+/// The state of going from block to block.
 #[repr(C)]
 pub struct NlDispatch {
     /// One table per 64 KiB of code, or null. The list itself never moves.
     pub pages: *const *const NlBlockSlot,
     /// Blocks run so far.
     pub dispatched: u64,
+    /// Where the last block began.
+    pub last_entry: u32,
+    /// Calls of recompiled code by recompiled code that are open.
+    pub depth: u32,
 }
+
+/// Bounds what recursion in the game takes of the host's stack. Deeper calls
+/// work as well, but come back the long way.
+const DEEPEST_CALL: u32 = 128;
+
+/// Where no block begins.
+const NO_ENTRY: u32 = u32::MAX;
 
 type Page = [NlBlockSlot; PAGE_WORDS];
 
@@ -334,6 +344,104 @@ unsafe fn take_block(
     }
 }
 
+/// The block at the program counter, or none where `run_slice` has to decide.
+///
+/// # Safety
+/// The pointers must be live.
+#[inline]
+unsafe fn next_block(state: *mut ExecutorState, context: *mut Context) -> Option<NlThunk> {
+    // SAFETY: the caller vouches for the pointers; the tables cover every
+    // address of their page.
+    unsafe {
+        let cpu = &mut (*context).cpu;
+        let dispatch = &mut (*state).dispatch;
+        let left = cpu
+            .native_instruction_endpoint
+            .saturating_sub(cpu.instruction_count);
+        if !(*context).running
+            || left == 0
+            || !cpu.pc.is_multiple_of(4)
+            || (cpu.pc == dispatch.last_entry && (*state).is_patched(cpu.pc))
+        {
+            return None;
+        }
+        let page = *dispatch.pages.add((cpu.pc >> 16) as usize);
+        if page.is_null() {
+            return None;
+        }
+        let slot = &*page.add(((cpu.pc & 0xFFFF) >> 2) as usize);
+        if slot.count == 0 || slot.count > left {
+            return None;
+        }
+        dispatch.dispatched += 1;
+        dispatch.last_entry = cpu.pc;
+        (*context).current_instruction.present = false;
+        slot.thunk
+    }
+}
+
+/// Runs `first` and the blocks that follow it. Returns the address where the
+/// last one began.
+///
+/// # Safety
+/// The pointers must be the runtime's executor, processor state and memory.
+pub unsafe fn run_blocks(
+    executor: *mut NlExecutor,
+    first: NlThunk,
+    context: *mut Context,
+    memory: *mut c_void,
+) -> u32 {
+    // SAFETY: the caller vouches for the pointers.
+    unsafe {
+        let state = (*executor).state;
+        // A refused access leaves calls open.
+        (*state).dispatch.depth = 0;
+        (*state).dispatch.last_entry = (*context).cpu.pc;
+        first(context.cast(), memory);
+        while let Some(thunk) = next_block(state, context) {
+            thunk(context.cast(), memory);
+        }
+        (*state).dispatch.last_entry
+    }
+}
+
+/// Runs the function at the program counter for recompiled code. Returns
+/// whether it came back to `after`; if not, the caller has to return too.
+///
+/// # Safety
+/// As for `run_blocks`, which must be running.
+pub unsafe fn call(
+    executor: *mut NlExecutor,
+    context: *mut Context,
+    memory: *mut c_void,
+    after: u32,
+) -> bool {
+    // SAFETY: the caller vouches for the pointers.
+    unsafe {
+        let state = (*executor).state;
+        if (*state).dispatch.depth == DEEPEST_CALL {
+            return false;
+        }
+        (*state).dispatch.depth += 1;
+        // A hook that this function calls again is not one that only looked.
+        (*state).dispatch.last_entry = NO_ENTRY;
+        let returned = loop {
+            if (*context).cpu.pc == after {
+                break true;
+            }
+            let Some(thunk) = next_block(state, context) else {
+                break false;
+            };
+            thunk(context.cast(), memory);
+        };
+        (*state).dispatch.depth -= 1;
+        if returned {
+            (*state).dispatch.last_entry = NO_ENTRY;
+        }
+        returned
+    }
+}
+
 /// Whether the block at `entry` was a hook that only looked, so the code it
 /// sits on still has to run.
 ///
@@ -445,7 +553,7 @@ pub unsafe fn run_slice(
             if let Some(thunk) = take_block(state, context, endpoint) {
                 let mut entry = 0;
                 let (cpu, guest) = (context.cast(), memory.cast());
-                if !(host.call_blocks)(executor, thunk, cpu, guest, endpoint, &mut entry) {
+                if !(host.call_blocks)(executor, thunk, cpu, guest, &mut entry) {
                     return NlSliceEnd::Threw;
                 }
                 if only_looked(state, context, entry)

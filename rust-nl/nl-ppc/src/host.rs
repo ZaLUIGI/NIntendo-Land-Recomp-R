@@ -26,6 +26,12 @@ unsafe extern "C-unwind" {
     pub safe fn nl_ppc_check(memory: &Memory, address: u32, size: u32, pc: u32, access: Access);
 
     pub safe fn nl_ppc_has_patch(executor: &Executor, start: u32, end: u32) -> bool;
+    pub safe fn nl_ppc_call(
+        executor: &Executor,
+        cpu: &mut Cpu,
+        memory: &mut Memory,
+        after: u32,
+    ) -> bool;
     pub safe fn nl_ppc_register(executor: &mut Executor, address: u32, count: u64, thunk: Thunk);
     /// Comes with the recompiled title, whose profile names the hooks.
     safe fn nl_recompiled_hook(address: u32) -> Option<Thunk>;

@@ -68,6 +68,26 @@ typedef struct NlExecutor {
   struct ExecutorState *state;
 } NlExecutor;
 
+/**
+ * A word that may be missing.
+ */
+typedef struct MaybeWord {
+  uint32_t word;
+  bool present;
+} MaybeWord;
+
+typedef struct Context {
+  Cpu cpu;
+  /**
+   * The instruction the interpreter is on.
+   */
+  struct MaybeWord current_instruction;
+  uint32_t pc_history[HISTORY];
+  size_t history_size;
+  size_t history_cursor;
+  bool running;
+} Context;
+
 typedef struct NlImport {
   NlText module;
   NlText symbol;
@@ -93,10 +113,10 @@ typedef struct NlExecutorHost {
   bool (*import)(struct NlExecutor*, uint32_t, struct NlImport*);
   bool (*branch_override)(struct NlExecutor*, uint32_t, uint32_t*);
   /**
-   * Runs the block, then the ones that follow while `NlDispatch` has them,
-   * and leaves the address of the last one in `entry`.
+   * Runs the block with `run_blocks` and leaves what that returns in the
+   * last argument.
    */
-  bool (*call_blocks)(struct NlExecutor*, NlThunk, void*, void*, uint64_t, uint32_t*);
+  bool (*call_blocks)(struct NlExecutor*, NlThunk, void*, void*, uint32_t*);
   enum NlHleResult (*call_hle)(struct NlExecutor*, void*);
   bool (*guard)(struct NlExecutor*, NlWork, void*);
 } NlExecutorHost;
@@ -108,31 +128,6 @@ typedef struct NlHleCall {
   NlText symbol;
   bool returned;
 } NlHleCall;
-
-/**
- * What is registered for one instruction address.
- */
-typedef struct NlBlockSlot {
-  /**
-   * The instructions the block stands for, or 0 for no block.
-   */
-  uint64_t count;
-  void (*thunk)(void*, void*);
-} NlBlockSlot;
-
-/**
- * What the runtime reads by itself to go from block to block.
- */
-typedef struct NlDispatch {
-  /**
-   * One table per 64 KiB of code, or null. The list itself never moves.
-   */
-  const struct NlBlockSlot *const *pages;
-  /**
-   * Blocks run so far.
-   */
-  uint64_t dispatched;
-} NlDispatch;
 
 /**
  * The first fields of the runtime's `GuestMemory`. Recompiled code reads
@@ -204,6 +199,11 @@ extern "C" {
 
 bool nl_ppc_has_patch(const struct NlExecutor *executor, uint32_t start, uint32_t end);
 
+bool nl_ppc_call(struct NlExecutor *executor,
+                 struct Context *context,
+                 void *memory,
+                 uint32_t after);
+
 /**
  * # Safety
  * `executor` must be writable.
@@ -268,14 +268,6 @@ void nl_executor_set_trace(struct NlExecutor *executor, bool enabled);
 size_t nl_executor_trace(const struct NlExecutor *executor,
                          struct NlHleCall *calls,
                          bool *truncated);
-
-/**
- * Good as long as the executor.
- *
- * # Safety
- * See the module.
- */
-struct NlDispatch *nl_executor_dispatch(struct NlExecutor *executor);
 
 /**
  * # Safety

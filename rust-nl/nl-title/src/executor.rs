@@ -1,12 +1,10 @@
-//! What the executor of nl-machine asks of the title, and the loop from one
-//! native block to the next.
+//! What the executor of nl-machine asks of the title.
 
 use std::ffi::c_void;
 
 use nl_guest::NlText;
 use nl_machine::{
-    Context, NlDispatch, NlExecutor, NlExecutorHost, NlHleResult, NlImport, NlThunk, NlWork,
-    nl_executor_dispatch, nl_executor_is_patched,
+    Context, NlExecutor, NlExecutorHost, NlHleResult, NlImport, NlThunk, NlWork, run_blocks,
 };
 use nl_ppc::Cpu;
 
@@ -70,73 +68,21 @@ unsafe extern "C" fn branch_override(
     true
 }
 
-/// The block that follows the one at `entry`, or none where nl-machine's loop
-/// has to decide. It reads the table itself because a call for every block
-/// costs as much as a short block does.
-///
-/// # Safety
-/// The pointers must be the executor's and the running thread's.
-#[inline]
-unsafe fn next_block(
-    executor: *mut NlExecutor,
-    dispatch: *mut NlDispatch,
-    context: *mut Context,
-    endpoint: u64,
-    entry: u32,
-) -> Option<NlThunk> {
-    // SAFETY: the caller vouches for the pointers; the tables cover every
-    // address of their page.
-    unsafe {
-        let running = (*context).running;
-        let cpu = &mut (*context).cpu;
-        if !running
-            || cpu.instruction_count >= endpoint
-            || !cpu.pc.is_multiple_of(4)
-            || (cpu.pc == entry && nl_executor_is_patched(executor, entry))
-        {
-            return None;
-        }
-        let page = *(*dispatch).pages.add((cpu.pc >> 16) as usize);
-        if page.is_null() {
-            return None;
-        }
-        let slot = &*page.add(((cpu.pc & 0xFFFF) >> 2) as usize);
-        if slot.count == 0 || slot.count > endpoint - cpu.instruction_count {
-            return None;
-        }
-        (*dispatch).dispatched += 1;
-        cpu.native_instruction_endpoint = endpoint;
-        (*context).current_instruction.present = false;
-        slot.thunk
-    }
-}
-
 unsafe extern "C-unwind" fn call_blocks(
     executor: *mut NlExecutor,
-    mut thunk: NlThunk,
+    thunk: NlThunk,
     cpu: *mut c_void,
     memory: *mut c_void,
-    endpoint: u64,
     last_entry: *mut u32,
 ) -> bool {
     // SAFETY: nl-machine passes the executor the title made, and it passes its
     // own arguments through.
     unsafe {
-        let context = cpu.cast::<Context>();
-        let dispatch = nl_executor_dispatch(executor);
         let ran = guarded(|| {
             cpu.byte_add(EXECUTOR_OFFSET)
                 .cast::<*const NlExecutor>()
                 .write(executor);
-            loop {
-                let entry = (*context).cpu.pc;
-                *last_entry = entry;
-                thunk(cpu, memory);
-                match next_block(executor, dispatch, context, endpoint, entry) {
-                    Some(next) => thunk = next,
-                    None => break,
-                }
-            }
+            *last_entry = run_blocks(executor, thunk, cpu.cast(), memory);
         });
         match ran {
             Ok(()) => true,

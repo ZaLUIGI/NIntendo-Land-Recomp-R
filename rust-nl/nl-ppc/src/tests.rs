@@ -51,6 +51,11 @@ extern "C-unwind" fn nl_ppc_has_patch(_: &Executor, _: u32, _: u32) -> bool {
 }
 
 #[unsafe(no_mangle)]
+extern "C-unwind" fn nl_ppc_call(_: &Executor, _: &mut Cpu, _: &mut Memory, _: u32) -> bool {
+    false
+}
+
+#[unsafe(no_mangle)]
 extern "C-unwind" fn nl_ppc_register(_: &mut Executor, _: u32, _: u64, _: Thunk) {}
 
 #[unsafe(no_mangle)]
