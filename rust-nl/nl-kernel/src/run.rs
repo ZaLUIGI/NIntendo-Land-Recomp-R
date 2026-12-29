@@ -144,7 +144,8 @@ impl NlScheduler {
     fn end_turn(&self, turn: OpenTurn, goes_on: bool) -> Result<u64, Error> {
         // SAFETY: the pointer is one of ours.
         let delta = unsafe { count(turn.context) }.wrapping_sub(turn.before);
-        self.coreinit().advance_ticks(delta);
+        let ticks = self.state().spend(delta);
+        self.coreinit().advance_ticks(ticks);
         {
             let mut state = self.state();
             if turn.exited {

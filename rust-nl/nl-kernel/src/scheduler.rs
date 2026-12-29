@@ -20,6 +20,9 @@ use crate::run::OpenTurn;
 use crate::threads::Thread;
 use crate::title_memory::{Refusal, with_memory};
 
+/// The console runs many instructions in one tick of its clock. With fewer the
+/// threads that wait for an idle core, such as those that load, hardly run.
+pub const INSTRUCTIONS_PER_TICK: u64 = 4;
 const BOOT_THREAD_AFFINITY: u8 = 0b111;
 const LAST_PRIORITY: i32 = 31;
 const THREAD_STATE_OFFSET: u32 = 0x324;
@@ -98,6 +101,8 @@ pub struct State {
     contexts: Vec<NonNull<Context>>,
     /// The instruction count at which the current turn started.
     pub slice_start: u64,
+    /// Instructions of earlier turns that did not fill a tick.
+    spare_instructions: u64,
     pub last_thread: u32,
     /// What the running callback interrupted.
     pub interrupted: Option<Context>,
@@ -110,6 +115,19 @@ pub struct State {
 }
 
 impl State {
+    /// The ticks that `instructions` more take.
+    fn ticks_after(&self, instructions: u64) -> u64 {
+        self.spare_instructions.wrapping_add(instructions) / INSTRUCTIONS_PER_TICK
+    }
+
+    /// Counts a finished turn and returns its ticks.
+    pub fn spend(&mut self, instructions: u64) -> u64 {
+        let ticks = self.ticks_after(instructions);
+        self.spare_instructions =
+            self.spare_instructions.wrapping_add(instructions) % INSTRUCTIONS_PER_TICK;
+        ticks
+    }
+
     pub fn context(&self, address: u32) -> Option<*mut Context> {
         let index = self.machine.index(address)?;
         Some(self.contexts[index].as_ptr())
@@ -409,7 +427,7 @@ impl NlScheduler {
         };
         // SAFETY: the pointer is one of ours.
         let count = unsafe { (*context).cpu.instruction_count };
-        ticks.wrapping_add(count.wrapping_sub(state.slice_start))
+        ticks.wrapping_add(state.ticks_after(count.wrapping_sub(state.slice_start)))
     }
 
     pub fn block_until(&self, object: u32, delta: u64) -> Result<(), Error> {

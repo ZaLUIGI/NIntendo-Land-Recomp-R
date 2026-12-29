@@ -18,6 +18,12 @@
 #define NL_MAIN_THREAD_AFFINITY 2
 
 /**
+ * The console runs many instructions in one tick of its clock. With fewer the
+ * threads that wait for an idle core, such as those that load, hardly run.
+ */
+#define INSTRUCTIONS_PER_TICK 4
+
+/**
  * Which exception the runtime throws.
  */
 enum NlStatusKind

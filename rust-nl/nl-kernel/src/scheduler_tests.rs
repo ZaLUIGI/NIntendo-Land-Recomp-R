@@ -9,7 +9,7 @@ use nl_machine::{
 use nl_sound::{NlSound, nl_sound_free, nl_sound_new};
 
 use crate::machine::Callback;
-use crate::scheduler::{Error, NlScheduler, NlSchedulerParts};
+use crate::scheduler::{Error, INSTRUCTIONS_PER_TICK, NlScheduler, NlSchedulerParts, State};
 
 const EXIT_THREAD: u32 = 0x0200_0000;
 const MEMORY: u32 = 0x1000_0000;
@@ -257,8 +257,15 @@ fn the_time_includes_what_the_turn_has_run() {
     let (console, context) = running();
     let before = console.scheduler.now();
     // SAFETY: the context is the running thread's and in no other use.
-    unsafe { (*context).cpu.instruction_count += 5 };
+    unsafe { (*context).cpu.instruction_count += 5 * INSTRUCTIONS_PER_TICK };
     assert_eq!(console.scheduler.now(), before + 5);
+}
+
+#[test]
+fn turns_shorter_than_a_tick_add_up() {
+    let mut state = State::default();
+    let ticks: u64 = (0..INSTRUCTIONS_PER_TICK).map(|_| state.spend(1)).sum();
+    assert_eq!(ticks, 1);
 }
 
 #[test]
