@@ -94,6 +94,9 @@ pub struct GameConfig {
     pub look_around: WordRule,
     /// While that player draws a bow with the right stick.
     pub bow: WordRule,
+    /// The mutex that the calls returning to `values` lock before and unlock
+    /// after their own. The last of `path` is its offset, which is not read.
+    pub lock_first: WordRule,
     /// Links the Rust core into the runtime, which answers the `nl_*` hooks.
     pub rust_core: bool,
     pub port: PortSettings,
@@ -121,6 +124,7 @@ impl Default for GameConfig {
             nunchuk_in_play: WordRule::default(),
             look_around: WordRule::default(),
             bow: WordRule::default(),
+            lock_first: WordRule::default(),
             rust_core: false,
             port: PortSettings::default(),
             blocks_per_shard: 0,
@@ -166,6 +170,7 @@ enum Table {
     NunchukInPlay,
     LookAround,
     Bow,
+    LockFirst,
     System,
     Port,
 }
@@ -296,6 +301,7 @@ impl Line {
             b"nunchuk_in_play" => Ok(Table::NunchukInPlay),
             b"look_around" => Ok(Table::LookAround),
             b"bow" => Ok(Table::Bow),
+            b"lock_first" => Ok(Table::LockFirst),
             b"system" => Ok(Table::System),
             b"port" => Ok(Table::Port),
             _ => Err(self.unknown("table", &name)),
@@ -412,6 +418,7 @@ fn assign(
         Table::NunchukInPlay => assign_rule(&mut config.nunchuk_in_play, key, value, line)?,
         Table::LookAround => assign_rule(&mut config.look_around, key, value, line)?,
         Table::Bow => assign_rule(&mut config.bow, key, value, line)?,
+        Table::LockFirst => assign_rule(&mut config.lock_first, key, value, line)?,
         Table::System => {
             if key != b"platform" {
                 return Err(line.unknown("[system] key", key));

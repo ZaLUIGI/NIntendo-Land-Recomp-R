@@ -22,7 +22,7 @@ pub const CALLS: &[Call<Shared>] = &[
     },
     Call {
         symbol: "OSLockMutex",
-        run: |shared, guest| lock(shared, guest, guest.gpr[3]),
+        run: |shared, guest| lock_in_order(shared, guest, guest.gpr[3]),
     },
     Call {
         symbol: "OSTryLockMutex",
@@ -30,7 +30,7 @@ pub const CALLS: &[Call<Shared>] = &[
     },
     Call {
         symbol: "OSUnlockMutex",
-        run: |shared, guest| unlock(shared, guest, guest.gpr[3]),
+        run: |shared, guest| unlock_in_order(shared, guest, guest.gpr[3]),
     },
     Call {
         symbol: "__ghsLock",
@@ -105,7 +105,49 @@ fn check_readable(guest: &mut Guest, mutex: u32) -> Result<(), Fault> {
         .check_whole(mutex, OS_MUTEX_SIZE, NlAccess::Read)
 }
 
+/// Locks for the code that has to take another mutex first.
+fn lock_in_order(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<(), Fault> {
+    let ([pointer, offset], [locked, _]) = {
+        let rule = &shared.borrow().lock_first;
+        (rule.path, rule.returns)
+    };
+    let thread = guest.console.current_thread();
+    let holds = |shared: &Shared| {
+        let held = &shared.borrow().lock_first.held;
+        held.iter().any(|&(holder, _)| holder == thread)
+    };
+    // A call that had to wait comes here again.
+    if locked != 0 && guest.lr == locked && !holds(shared) {
+        let object = guest.read_word(pointer)?;
+        if object != 0 {
+            let first = object.wrapping_add(offset);
+            if !take(shared, guest, first)? {
+                return Ok(());
+            }
+            shared.borrow_mut().lock_first.held.push((thread, first));
+        }
+    }
+    lock(shared, guest, mutex)
+}
+
+fn unlock_in_order(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<(), Fault> {
+    unlock(shared, guest, mutex)?;
+    let thread = guest.console.current_thread();
+    let first = {
+        let rule = &mut shared.borrow_mut().lock_first;
+        let place = rule.held.iter().position(|&(holder, _)| holder == thread);
+        let place = place.filter(|_| guest.lr == rule.returns[1]);
+        place.map(|place| rule.held.swap_remove(place).1)
+    };
+    first.map_or(Ok(()), |first| unlock(shared, guest, first))
+}
+
 fn lock(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<(), Fault> {
+    take(shared, guest, mutex).map(|_| ())
+}
+
+/// False if the thread has to wait and call again.
+fn take(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<bool, Fault> {
     check_readable(guest, mutex)?;
     require_scheduler(guest, "mutex requires Cafe scheduler", mutex, OS_MUTEX_SIZE)?;
     let running = guest.console.running()?;
@@ -117,8 +159,9 @@ fn lock(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<(), Fault> {
     )?;
     if let Outcome::Block(object) = outcome {
         guest.console.block_current(object);
+        return Ok(false);
     }
-    Ok(())
+    Ok(true)
 }
 
 fn try_lock(shared: &Shared, guest: &mut Guest, mutex: u32) -> Result<(), Fault> {

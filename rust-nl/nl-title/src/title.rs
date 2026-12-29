@@ -102,6 +102,8 @@ pub struct TitleConfig<'a> {
     pub look_around: WordRule<'a>,
     /// While that player draws a bow with the right stick.
     pub bow: WordRule<'a>,
+    /// A mutex and the calls that take it before their own.
+    pub lock_first: WordRule<'a>,
 }
 
 /// The executor of nl-machine, freed with the title.
@@ -335,6 +337,10 @@ impl Title {
         title.start_scheduler(main, stack_top, stack_base)?;
         for &(start, end) in config.whole_code {
             title.scheduler().keep_whole(start..end);
+        }
+        if let (&[pointer, offset], &[locked, unlocked]) = config.lock_first {
+            let coreinit = &title.core().coreinit;
+            coreinit.set_lock_first([pointer, offset], [locked, unlocked]);
         }
         Ok(title)
     }
@@ -745,6 +751,7 @@ mod tests {
             nunchuk_in_play: (&[STACK + 0x10], &[1]),
             look_around: (&[STACK + 0x10], &[1]),
             bow: (&[STACK + 0x10], &[2]),
+            lock_first: (&[], &[]),
         };
         Title::new(image, &config).ok().unwrap()
     }

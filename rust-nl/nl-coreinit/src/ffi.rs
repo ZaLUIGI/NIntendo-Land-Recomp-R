@@ -6,7 +6,7 @@ use nl_guest::{Fault, Library, Memory, NlConsole, NlLibrary, NlText};
 
 use crate::calls;
 use crate::calls::GHS_MUTEX;
-use crate::state::{NlDynloadAllocator, NlHeapCall, Shared};
+use crate::state::{LockFirst, NlDynloadAllocator, NlHeapCall, Shared};
 use crate::sys;
 
 /// The coreinit library, shared by the title's calls and the runtime.
@@ -48,6 +48,16 @@ impl NlCoreinit {
         }
         self.0.borrow_mut().font = font;
         NlFontStatus::Loaded
+    }
+
+    /// Code whose lock call returns to `returns[0]` takes the mutex at `path`
+    /// first, until its unlock call returns to `returns[1]`.
+    pub fn set_lock_first(&self, path: [u32; 2], returns: [u32; 2]) {
+        self.0.borrow_mut().lock_first = LockFirst {
+            path,
+            returns,
+            held: Vec::new(),
+        };
     }
 
     pub fn set_language(&self, language: u32) {

@@ -40,6 +40,13 @@ controllers = "gamepad-and-remotes"
 "02AF6854" = "02AF6870"
 "02AF4EB8" = "02AF4ED0"
 
+[lock_first]
+# The main thread takes the drawing lock for each frame and the lock of the
+# resource manager inside it. The loading thread takes them the other way round
+# when it prepares a file, and files load so fast here that the two can meet.
+path = "0x101DA1E0, 40"
+values = "0x02A31DB8, 0x02A31E00"
+
 [sideways_remote]
 # The class of the attraction being played, or 0 in the menus.
 path = "0x101DDC98"

@@ -218,6 +218,7 @@ to get the SHA-256 fingerprint and entry point, and fill in `[target]`:
 | `[port]` | `fullscreen`, `gamepad_window`, `controllers` |
 | `[hle_hooks]` | Guest block address to native routine hook table |
 | `[whole_code]` | Address ranges where thread turns never yield |
+| `[lock_first]` | A mutex that the lock call returning to one address takes before its own |
 | `[sideways_remote]` | `address` of a word and its `values` while Wii Remotes are held sideways |
 
 `nWiiUAnalyzer/Ghidra/ExportWiiUProfile.java` can generate a starting profile

@@ -37,6 +37,18 @@ pub enum NlHeapCall {
     ExpandedTotalFree,
 }
 
+/// A mutex that one piece of code takes before the mutex it asks for, because
+/// another thread takes the two in that order.
+#[derive(Default)]
+pub struct LockFirst {
+    /// The word to read and the offset of the mutex from what it holds.
+    pub path: [u32; 2],
+    /// Where the code's calls to lock and to unlock return to.
+    pub returns: [u32; 2],
+    /// The threads in that code and the mutex each took first.
+    pub held: Vec<(u32, u32)>,
+}
+
 pub struct Coreinit {
     pub heaps: Heaps,
     pub sync: Sync,
@@ -58,6 +70,7 @@ pub struct Coreinit {
     pub iob_alias: u32,
     /// Value returned for `cafe.language` in `UCReadSysConfig`.
     pub language: u32,
+    pub lock_first: LockFirst,
 }
 
 impl Default for Coreinit {
@@ -77,6 +90,7 @@ impl Default for Coreinit {
             exit_thread: None,
             iob_alias: 0,
             language: crate::sys::LANGUAGE_ENGLISH,
+            lock_first: LockFirst::default(),
         }
     }
 }

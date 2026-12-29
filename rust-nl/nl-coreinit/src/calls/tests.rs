@@ -10,7 +10,7 @@ use nl_guest::{Fault, NlThreadStatus};
 
 use super::CoreinitCalls;
 use super::threads::JOIN_QUEUE_OFFSET;
-use crate::state::Shared;
+use crate::state::{LockFirst, Shared};
 use crate::sys::OS_THREAD_SUSPEND_OFFSET;
 
 const CALLER: u32 = BASE + 0x1000;
@@ -91,6 +91,49 @@ fn a_taken_mutex_blocks_the_next_thread() {
     game.clock.thread = OTHER;
     game.call(&mut calls, "OSLockMutex", &[OBJECT]).unwrap();
     assert_eq!(game.clock.blocked, [OBJECT]);
+}
+
+/// Two threads that take `FIRST` and `OBJECT` in opposite order would wait for
+/// each other for ever.
+#[test]
+fn code_that_locks_out_of_order_takes_the_other_mutex_first() {
+    const POINTER: u32 = BASE + 0x3800;
+    const FIRST: u32 = BASE + 0x3900;
+    const LOCKED: u32 = BASE + 0x10;
+    const UNLOCKED: u32 = BASE + 0x20;
+    let (mut game, mut calls) = setup();
+    let owners = |calls: &CoreinitCalls| {
+        let sync = &calls.0.borrow().sync;
+        (sync.mutex_owner(FIRST), sync.mutex_owner(OBJECT))
+    };
+    calls.0.borrow_mut().lock_first = LockFirst {
+        path: [POINTER, 0x28],
+        returns: [LOCKED, UNLOCKED],
+        held: Vec::new(),
+    };
+    game.set_word(POINTER, FIRST - 0x28);
+    for mutex in [FIRST, OBJECT] {
+        game.call(&mut calls, "OSInitMutex", &[mutex]).unwrap();
+    }
+    game.call(&mut calls, "OSLockMutex", &[FIRST]).unwrap();
+
+    (game.clock.thread, game.lr) = (OTHER, LOCKED);
+    game.call(&mut calls, "OSLockMutex", &[OBJECT]).unwrap();
+    assert_eq!(game.clock.blocked, [FIRST]);
+    assert_eq!(owners(&calls), (CALLER, 0));
+
+    (game.clock.thread, game.lr) = (CALLER, 0);
+    for call in ["OSLockMutex", "OSUnlockMutex"] {
+        game.call(&mut calls, call, &[OBJECT]).unwrap();
+    }
+    game.call(&mut calls, "OSUnlockMutex", &[FIRST]).unwrap();
+
+    (game.clock.thread, game.lr) = (OTHER, LOCKED);
+    game.call(&mut calls, "OSLockMutex", &[OBJECT]).unwrap();
+    assert_eq!(owners(&calls), (OTHER, OTHER));
+    game.lr = UNLOCKED;
+    game.call(&mut calls, "OSUnlockMutex", &[OBJECT]).unwrap();
+    assert_eq!(owners(&calls), (0, 0));
 }
 
 #[test]

@@ -51,7 +51,8 @@ fn profile(config: &GameConfig) -> String {
              nunchuk: {},\n    \
              nunchuk_in_play: {},\n    \
              look_around: {},\n    \
-             bow: {},\n\
+             bow: {},\n    \
+             lock_first: {},\n\
          }};\n",
         bytes(&target.product_code),
         bytes(&target.title_id),
@@ -66,6 +67,7 @@ fn profile(config: &GameConfig) -> String {
         rule(&config.nunchuk_in_play),
         rule(&config.look_around),
         rule(&config.bow),
+        rule(&config.lock_first),
     )
 }
 
