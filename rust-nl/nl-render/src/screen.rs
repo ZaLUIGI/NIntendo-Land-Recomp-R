@@ -317,7 +317,26 @@ impl Renderer {
             }
             break;
         }
+        self.lend_mouse();
         open
+    }
+
+    /// Gives the mouse to the focused window while the player looks around with
+    /// it.
+    fn lend_mouse(&mut self) {
+        let windows = self.screens.screens.map(|screen| screen.window);
+        let focused = unsafe { sdl::SDL_GetKeyboardFocus() };
+        let mut players = self.input.host();
+        let looks = !focused.is_null() && windows.contains(&focused) && players.wants_mouse();
+        for window in windows.into_iter().filter(|window| !window.is_null()) {
+            let lent = looks && window == focused;
+            unsafe {
+                if sdl::SDL_GetWindowRelativeMouseMode(window) != lent {
+                    sdl::SDL_SetWindowRelativeMouseMode(window, lent);
+                }
+            }
+        }
+        players.let_mouse_look(looks);
     }
 
     /// Scales a colour buffer into the picture of screen `index`, whose size

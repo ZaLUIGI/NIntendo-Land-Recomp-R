@@ -18,6 +18,12 @@ pub enum Action {
     /// Tilts with the mouse while held.
     Tilt,
     TurnSideways,
+    /// Fires, or draws a bow that shoots when let go.
+    Shoot,
+    /// Climbs, or dives when negative, while the right stick looks around.
+    Climb(i8),
+    /// Lets go of a mouse that looks around, and takes it back.
+    FreeMouse,
 }
 
 /// A control's name in the settings file, what it does, and the keys and the
@@ -108,6 +114,10 @@ const GAMEPAD: &[Control] = &[
     ("touch", Action::Touch, "mouse left", ""),
     ("tilt", Action::Tilt, "mouse right", ""),
     ("turn_sideways", Action::TurnSideways, "r", ""),
+    ("shoot", Action::Shoot, "mouse left", "right trigger"),
+    ("climb", Action::Climb(1), "", "right shoulder"),
+    ("dive", Action::Climb(-1), "", "left shoulder"),
+    ("free_mouse", Action::FreeMouse, "left alt", ""),
 ];
 
 /// The directions are the player's, whichever way the remote is held.
@@ -273,10 +283,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_nunchuk_stick_shares_its_inputs_at_first() {
+    fn only_the_nunchuk_stick_and_the_view_share_their_inputs_at_first() {
         for bindings in [Bindings::gamepad(), Bindings::remote()] {
             let is_remote = bindings == Bindings::remote();
-            let apart = |pair: &(Action, Input)| !(is_remote && matches!(pair.0, Action::Left(..)));
+            let apart = |pair: &(Action, Input)| match pair.0 {
+                Action::Left(..) => !is_remote,
+                Action::Shoot | Action::Climb(_) => false,
+                _ => true,
+            };
             let pairs = bindings.pairs().filter(apart);
             let mut inputs: Vec<_> = pairs.map(|pair| pair.1).collect();
             while let Some(input) = inputs.pop() {

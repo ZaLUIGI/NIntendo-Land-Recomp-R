@@ -11,7 +11,7 @@ use nl_analyzer::{ExecutionImage, ImportTarget};
 use nl_coreinit::{NlCoreinit, NlFontStatus, init_boot_thread};
 use nl_draw::Bridge;
 use nl_gx2::Shared;
-use nl_input::Hold;
+use nl_input::{Hold, View};
 use nl_kernel::{
     NL_MAIN_THREAD_AFFINITY, NlScheduler, NlSchedulerParts, NlThread, Stop as SchedulerStop,
 };
@@ -96,6 +96,12 @@ pub struct TitleConfig<'a> {
     pub sideways_remote: WordRule<'a>,
     /// While a Nunchuk is plugged into them.
     pub nunchuk: WordRule<'a>,
+    /// The same, for a title that forgets the first word while it is played.
+    pub nunchuk_in_play: WordRule<'a>,
+    /// While the GamePad's player looks around through it.
+    pub look_around: WordRule<'a>,
+    /// While that player draws a bow with the right stick.
+    pub bow: WordRule<'a>,
 }
 
 /// The executor of nl-machine, freed with the title.
@@ -138,6 +144,9 @@ pub struct Core {
     memory: GuestRam,
     sideways_remote: OwnedRule,
     nunchuk: OwnedRule,
+    nunchuk_in_play: OwnedRule,
+    look_around: OwnedRule,
+    bow: OwnedRule,
     /// What ended the last call that could not say why.
     thrown: RefCell<Option<Failure>>,
     /// Why the last sound frame failed.
@@ -154,10 +163,21 @@ impl Core {
     pub fn wanted_hold(&self) -> Hold {
         if self.applies(&self.sideways_remote) {
             Hold::Sideways
-        } else if self.applies(&self.nunchuk) {
+        } else if self.applies(&self.nunchuk) || self.applies(&self.nunchuk_in_play) {
             Hold::WithNunchuk
         } else {
             Hold::Upright
+        }
+    }
+
+    /// What the game now has the GamePad's player do with the view.
+    pub fn wanted_view(&self) -> View {
+        if self.applies(&self.bow) {
+            View::AlongBow
+        } else if self.applies(&self.look_around) {
+            View::Around
+        } else {
+            View::Still
         }
     }
 
@@ -301,6 +321,9 @@ impl Title {
             memory,
             sideways_remote: owned(config.sideways_remote),
             nunchuk: owned(config.nunchuk),
+            nunchuk_in_play: owned(config.nunchuk_in_play),
+            look_around: owned(config.look_around),
+            bow: owned(config.bow),
             thrown: RefCell::new(None),
             sound_failure: RefCell::new(None),
         });
@@ -719,12 +742,15 @@ mod tests {
             whole_code: &[],
             sideways_remote: (&[STACK], &[1]),
             nunchuk: (&[STACK + 4, 8], &[6]),
+            nunchuk_in_play: (&[STACK + 0x10], &[1]),
+            look_around: (&[STACK + 0x10], &[1]),
+            bow: (&[STACK + 0x10], &[2]),
         };
         Title::new(image, &config).ok().unwrap()
     }
 
     #[test]
-    fn words_of_the_game_tell_how_remotes_are_held() {
+    fn words_of_the_game_tell_how_controllers_are_held() {
         let title = program(&[ADD_ONE]);
         let core = title.core();
         let write = |address, word| assert!(core.memory().write32(address, word, 0).is_ok());
@@ -734,6 +760,15 @@ mod tests {
         assert_eq!(core.wanted_hold(), Hold::WithNunchuk);
         write(STACK, 1);
         assert_eq!(core.wanted_hold(), Hold::Sideways);
+        for (word, view) in [(0, View::Still), (1, View::Around), (2, View::AlongBow)] {
+            write(STACK + 0x10, word);
+            assert_eq!(core.wanted_view(), view);
+        }
+        write(STACK, 0);
+        write(STACK + 0x108, 0);
+        assert_eq!(core.wanted_hold(), Hold::Upright);
+        write(STACK + 0x10, 1);
+        assert_eq!(core.wanted_hold(), Hold::WithNunchuk);
     }
 
     #[test]

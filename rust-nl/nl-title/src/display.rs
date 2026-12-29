@@ -34,7 +34,7 @@ unsafe extern "C" fn read_gamepad(core: *mut c_void, sample: *mut u8) -> bool {
     };
     match core.display.borrow().as_ref() {
         Some(display) => {
-            display.read_gamepad(sample);
+            display.read_gamepad(core.wanted_view(), sample);
             true
         }
         None => false,

@@ -566,6 +566,9 @@ unsafe extern "C" {
     pub fn SDL_GetWindowID(window: Handle) -> u32;
     pub fn SDL_GetWindowSize(window: Handle, w: *mut i32, h: *mut i32) -> bool;
     pub fn SDL_SetWindowTitle(window: Handle, title: *const c_char) -> bool;
+    pub fn SDL_GetKeyboardFocus() -> Handle;
+    pub fn SDL_GetWindowRelativeMouseMode(window: Handle) -> bool;
+    pub fn SDL_SetWindowRelativeMouseMode(window: Handle, enabled: bool) -> bool;
     pub fn SDL_SetWindowFullscreen(window: Handle, fullscreen: bool) -> bool;
     pub fn SDL_ShowWindow(window: Handle) -> bool;
     pub fn SDL_HideWindow(window: Handle) -> bool;

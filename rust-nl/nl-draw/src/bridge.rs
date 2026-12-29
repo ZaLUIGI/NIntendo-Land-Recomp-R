@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::{MutexGuard, PoisonError};
 
 use nl_gx2::{Shared, Subscriber};
-use nl_input::{Hold, Players};
+use nl_input::{Hold, Players, View};
 use nl_render::api::{NlRenderConfig, NlSpirv};
 use nl_shader::{ShaderStage, compile_renderer_shader};
 
@@ -94,8 +94,8 @@ impl Bridge {
         players.unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub fn read_gamepad(&self, sample: &mut [u8]) {
-        sample.copy_from_slice(&self.players().read_gamepad().0);
+    pub fn read_gamepad(&self, view: View, sample: &mut [u8]) {
+        sample.copy_from_slice(&self.players().read_gamepad(view).0);
     }
 
     pub fn has_remote(&self, remote: usize) -> bool {

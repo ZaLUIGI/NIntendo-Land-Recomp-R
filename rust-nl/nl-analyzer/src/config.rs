@@ -88,6 +88,12 @@ pub struct GameConfig {
     pub sideways_remote: WordRule,
     /// While a Nunchuk is plugged into every Wii Remote.
     pub nunchuk: WordRule,
+    /// The same, for a title that forgets the first word while it is played.
+    pub nunchuk_in_play: WordRule,
+    /// While the GamePad's player looks around through it.
+    pub look_around: WordRule,
+    /// While that player draws a bow with the right stick.
+    pub bow: WordRule,
     /// Links the Rust core into the runtime, which answers the `nl_*` hooks.
     pub rust_core: bool,
     pub port: PortSettings,
@@ -112,6 +118,9 @@ impl Default for GameConfig {
             whole_code: BTreeMap::new(),
             sideways_remote: WordRule::default(),
             nunchuk: WordRule::default(),
+            nunchuk_in_play: WordRule::default(),
+            look_around: WordRule::default(),
+            bow: WordRule::default(),
             rust_core: false,
             port: PortSettings::default(),
             blocks_per_shard: 0,
@@ -154,6 +163,9 @@ enum Table {
     WholeCode,
     SidewaysRemote,
     Nunchuk,
+    NunchukInPlay,
+    LookAround,
+    Bow,
     System,
     Port,
 }
@@ -281,6 +293,9 @@ impl Line {
             b"whole_code" => Ok(Table::WholeCode),
             b"sideways_remote" => Ok(Table::SidewaysRemote),
             b"nunchuk" => Ok(Table::Nunchuk),
+            b"nunchuk_in_play" => Ok(Table::NunchukInPlay),
+            b"look_around" => Ok(Table::LookAround),
+            b"bow" => Ok(Table::Bow),
             b"system" => Ok(Table::System),
             b"port" => Ok(Table::Port),
             _ => Err(self.unknown("table", &name)),
@@ -394,6 +409,9 @@ fn assign(
         Table::Port => assign_port(&mut config.port, key, value, line)?,
         Table::SidewaysRemote => assign_rule(&mut config.sideways_remote, key, value, line)?,
         Table::Nunchuk => assign_rule(&mut config.nunchuk, key, value, line)?,
+        Table::NunchukInPlay => assign_rule(&mut config.nunchuk_in_play, key, value, line)?,
+        Table::LookAround => assign_rule(&mut config.look_around, key, value, line)?,
+        Table::Bow => assign_rule(&mut config.bow, key, value, line)?,
         Table::System => {
             if key != b"platform" {
                 return Err(line.unknown("[system] key", key));

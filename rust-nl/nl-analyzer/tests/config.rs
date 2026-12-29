@@ -97,9 +97,12 @@ fn whole_code_names_a_start_and_an_end() {
 }
 
 #[test]
-fn words_tell_how_remotes_are_held() {
+fn words_tell_how_controllers_are_held() {
     let text = "project_name = \"x\"\n[sideways_remote]\npath = \"0x1000\"\nvalues = \"1, 0x4\"\n\
-                [nunchuk]\npath = \"0x2000, 20\"\nvalues = \"6\"\n";
+                [nunchuk]\npath = \"0x2000, 20\"\nvalues = \"6\"\n\
+                [nunchuk_in_play]\npath = \"0x2400\"\nvalues = \"5\"\n\
+                [look_around]\npath = \"0x3000\"\nvalues = \"7\"\n\
+                [bow]\npath = \"0x3000\"\nvalues = \"8\"\n";
     let config = parse(text);
     let rule = |path: &[u32], values: &[u32]| WordRule {
         path: path.to_vec(),
@@ -107,6 +110,9 @@ fn words_tell_how_remotes_are_held() {
     };
     assert_eq!(config.sideways_remote, rule(&[0x1000], &[1, 4]));
     assert_eq!(config.nunchuk, rule(&[0x2000, 20], &[6]));
+    assert_eq!(config.nunchuk_in_play, rule(&[0x2400], &[5]));
+    assert_eq!(config.look_around, rule(&[0x3000], &[7]));
+    assert_eq!(config.bow, rule(&[0x3000], &[8]));
 }
 
 #[test]

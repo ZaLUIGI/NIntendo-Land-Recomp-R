@@ -12,7 +12,7 @@ pub mod remote;
 
 pub use bindings::Bindings;
 pub use gamepad::{Controls, GamepadSample, SAMPLE_SIZE};
-pub use host::{HostInput, InputSettings};
+pub use host::{HostInput, InputSettings, View};
 pub use motion::MotionReading;
 pub use names::{Device, Input};
 pub use players::Players;

@@ -33,6 +33,9 @@ pub struct Profile {
     pub whole_code: &'static [(u32, u32)],
     pub sideways_remote: WordRule<'static>,
     pub nunchuk: WordRule<'static>,
+    pub nunchuk_in_play: WordRule<'static>,
+    pub look_around: WordRule<'static>,
+    pub bow: WordRule<'static>,
 }
 
 impl Profile {
@@ -70,7 +73,13 @@ pub fn load(
         options,
         profile.hooks,
         profile.whole_code,
-        (profile.sideways_remote, profile.nunchuk),
+        [
+            profile.sideways_remote,
+            profile.nunchuk,
+            profile.nunchuk_in_play,
+            profile.look_around,
+            profile.bow,
+        ],
         shards,
     )
 }
@@ -87,17 +96,19 @@ pub fn load_config(config: &GameConfig, options: &Options) -> Result<Title, Fail
         .iter()
         .map(|(&start, &end)| (start, end))
         .collect();
-    let sideways = &config.sideways_remote;
-    let nunchuk = &config.nunchuk;
+    let rules = [
+        &config.sideways_remote,
+        &config.nunchuk,
+        &config.nunchuk_in_play,
+        &config.look_around,
+        &config.bow,
+    ];
     load_parts(
         config.target.clone(),
         options,
         &hooks,
         &whole_code,
-        (
-            (&sideways.path, &sideways.values),
-            (&nunchuk.path, &nunchuk.values),
-        ),
+        rules.map(|rule| (rule.path.as_slice(), rule.values.as_slice())),
         &[],
     )
 }
@@ -107,7 +118,7 @@ fn load_parts(
     options: &Options,
     hooks: &[(u32, &[u8])],
     whole_code: &[(u32, u32)],
-    (sideways_remote, nunchuk): (WordRule, WordRule),
+    [sideways_remote, nunchuk, nunchuk_in_play, look_around, bow]: [WordRule; 5],
     shards: &[RegisterShard],
 ) -> Result<Title, Failure> {
     let refused = |error: nl_analyzer::Error| Failure::Error(error.to_string());
@@ -126,6 +137,9 @@ fn load_parts(
         whole_code,
         sideways_remote,
         nunchuk,
+        nunchuk_in_play,
+        look_around,
+        bow,
     };
     let title = Title::new(image, &config)?;
     // SAFETY: the program passes the functions of its recompiled blocks.

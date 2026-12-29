@@ -7,6 +7,11 @@ use std::f32::consts::{PI, TAU};
 
 /// Radians turned for each point the mouse moves.
 const DRAG_SPEED: f32 = 0.3 * PI / 180.0;
+/// Radians a second that a stick pushed all the way turns the view.
+const STICK_SPEED: f32 = 2.5;
+/// A GamePad leaned back in the hands, through which its player looks straight
+/// ahead.
+const LEVEL_VIEW: f32 = 5.0 * PI / 12.0;
 /// Far enough to look up from a GamePad held upright.
 const MAX_PITCH: f32 = 0.75 * PI;
 /// How much of the way to the mouse a frame turns, so nothing jumps.
@@ -168,6 +173,8 @@ fn reading(pose: Rotation, pull: Vector) -> MotionReading {
 pub struct Motion {
     reads_per_second: f32,
     dragging: bool,
+    /// Whether the player looks around through the GamePad.
+    looking: bool,
     /// The mouse's turn to the left and tilt towards the player: asked for,
     /// and reached so far.
     wanted: (f32, f32),
@@ -201,6 +208,7 @@ impl Default for Motion {
         Self {
             reads_per_second: FRAMES_PER_SECOND,
             dragging: false,
+            looking: false,
             wanted: (0.0, 0.0),
             reached: (0.0, 0.0),
             aimed: (0.0, 0.0),
@@ -267,17 +275,54 @@ impl Motion {
 
     pub fn drag(&mut self, right: f32, down: f32) {
         if self.dragging && self.turn_to_point {
-            let speed = DRAG_SPEED * self.speed_scale;
-            let dy = if self.invert_y { -down } else { down };
-            self.wanted.0 -= right * speed;
-            self.wanted.1 = (self.wanted.1 - dy * speed).clamp(-MAX_PITCH, MAX_PITCH);
+            self.turn(right * DRAG_SPEED, down * DRAG_SPEED);
         }
     }
 
-    /// Letting go puts the GamePad back down.
+    /// Letting go puts the GamePad back down, unless the player looks through
+    /// it.
     pub fn drag_end(&mut self) {
         self.dragging = false;
-        self.wanted = (0.0, 0.0);
+        if !self.looking {
+            self.wanted = (0.0, 0.0);
+        }
+    }
+
+    fn turn(&mut self, right: f32, down: f32) {
+        let down = if self.invert_y { -down } else { down };
+        self.wanted.0 -= right * self.speed_scale;
+        let up = self.wanted.1 - down * self.speed_scale;
+        self.wanted.1 = up.clamp(-MAX_PITCH, MAX_PITCH);
+    }
+
+    /// Holds the GamePad up to look through it, or puts it back down.
+    pub fn look_through(&mut self, looking: bool) {
+        if self.looking != looking {
+            self.looking = looking;
+            self.wanted = self.resting();
+        }
+    }
+
+    /// A controller with sensors is held up by its player.
+    fn resting(&self) -> (f32, f32) {
+        let held_up = self.looking && !self.has_sensors();
+        (0.0, if held_up { LEVEL_VIEW } else { 0.0 })
+    }
+
+    pub fn has_sensors(&self) -> bool {
+        self.levelled
+    }
+
+    /// Looks around with a mouse that does nothing else.
+    pub fn look_by(&mut self, right: f32, down: f32) {
+        self.turn(right * DRAG_SPEED, down * DRAG_SPEED);
+    }
+
+    /// Looks around for one read with a stick, right and up positive. Small
+    /// pushes turn slowly, for a careful aim.
+    pub fn look_with_stick(&mut self, (right, up): (f32, f32)) {
+        let speed = right.hypot(up) * STICK_SPEED / self.reads_per_second;
+        self.turn(right * speed, -up * speed);
     }
 
     /// Turns a remote to where it points, right and down, and swings it by the
@@ -343,12 +388,18 @@ impl Motion {
             let correction = Rotation::about(axis.map(|part| part / sin * angle * share));
             self.pad = correction.then(self.pad);
         }
-        self.levelled = true;
+        if !self.levelled {
+            self.levelled = true;
+            self.wanted = self.resting();
+        }
     }
 
     pub fn pad_removed(&mut self) {
         self.pad = Rotation::default();
-        self.levelled = false;
+        if self.levelled {
+            self.levelled = false;
+            self.wanted = self.resting();
+        }
         self.last_turn = None;
     }
 
@@ -397,6 +448,11 @@ mod tests {
     fn close(a: Vector, b: Vector) {
         let apart = length([0, 1, 2].map(|i| a[i] - b[i]));
         assert!(apart < 0.02, "{a:?} is not {b:?}");
+    }
+
+    /// The pull of gravity on a GamePad tilted this far towards the player.
+    fn pull_at(tilt: f32) -> Vector {
+        [0.0, -tilt.cos(), -tilt.sin()]
     }
 
     fn settle(motion: &mut Motion) -> MotionReading {
@@ -451,6 +507,42 @@ mod tests {
         let released = settle(&mut motion);
         close(released.acceleration, [0.0, -1.0, 0.0]);
         close(released.turned, [0.0; 3]);
+    }
+
+    #[test]
+    fn a_view_starts_level_and_stays_where_it_was_turned() {
+        let mut motion = Motion::default();
+        motion.look_through(true);
+        close(settle(&mut motion).acceleration, pull_at(LEVEL_VIEW));
+        motion.drag_start();
+        motion.drag(0.0, 100.0);
+        motion.drag_end();
+        close(settle(&mut motion).acceleration, pull_at(PI / 4.0));
+        motion.look_through(false);
+        close(settle(&mut motion).acceleration, [0.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_stick_turns_the_view_and_slowly_when_pushed_a_little() {
+        let turned = |push| {
+            let mut motion = Motion::default();
+            motion.look_through(true);
+            settle(&mut motion);
+            motion.look_with_stick((push, 0.0));
+            (0..60).map(|_| motion.read().turning[1].abs()).sum::<f32>()
+        };
+        assert!(turned(1.0) > 3.9 * turned(0.5));
+        assert!(turned(0.5) > 0.0);
+    }
+
+    #[test]
+    fn a_controller_with_sensors_is_not_held_up_twice() {
+        let mut motion = Motion::default();
+        motion.look_through(true);
+        motion.pad_acceleration([0.0, 0.0, -GRAVITY]);
+        close(settle(&mut motion).acceleration, [0.0, 0.0, -1.0]);
+        motion.pad_removed();
+        close(settle(&mut motion).acceleration, pull_at(LEVEL_VIEW));
     }
 
     #[test]

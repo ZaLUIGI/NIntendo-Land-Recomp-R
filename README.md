@@ -158,6 +158,8 @@ missing keep what the tables show.
 | `right_stick_up`, ... | up arrow, ... | right stick up, ... |
 | `left_stick_press`, `right_stick_press` | left ctrl, m | left/right stick press |
 | `touch`, `tilt`, `turn_sideways` | mouse left, mouse right, r | |
+| `shoot`, `free_mouse` | mouse left, left alt | right trigger, |
+| `climb`, `dive` | | right shoulder, left shoulder |
 
 | Wii Remote | `[remote_keys]` | `[remote_buttons]` |
 | --- | --- | --- |
@@ -166,6 +168,12 @@ missing keep what the tables show.
 | `plus`, `minus`, `home` | enter, tab, escape | start, back, guide |
 | `up`, `left`, `down`, `right` | w, a, s, d and the arrows | d-pad and left stick |
 | `point_up`, ... | the mouse on the TV picture | both sticks |
+
+Where a game has the GamePad's player look around through it, the mouse looks
+around without a button held, and `free_mouse` gives it back for menus. On a
+controller without motion sensors the right stick does the same. `shoot` fires;
+with a bow, hold it to draw and let go to shoot. `climb` and `dive` stand in for
+the right stick in games that steer with it.
 
 ```toml
 [gamepad_keys]

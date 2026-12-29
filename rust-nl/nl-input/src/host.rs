@@ -5,7 +5,7 @@ use crate::bindings::{Action, Bindings};
 use crate::buttons::gamepad::*;
 use crate::gamepad::{Controls, GamepadSample};
 use crate::motion::Motion;
-use crate::names::Input;
+use crate::names::{Device, Input};
 use crate::remote::{Hold, RemoteSample, remote_holding, turned_sideways};
 
 /// How far a trigger or a stick is pushed before it counts as a button.
@@ -70,13 +70,29 @@ impl Default for InputSettings {
     }
 }
 
+/// What the game has the GamePad's player do with the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    #[default]
+    Still,
+    /// Looks around through the GamePad, whose ZR button shoots.
+    Around,
+    /// The same with a bow in hand, which the right stick draws.
+    AlongBow,
+}
+
 /// What a player holds of the controls their inputs are assigned to.
 #[derive(Default)]
 struct Pushed {
     buttons: u32,
     left: (f32, f32),
+    /// A controller's push of the right stick and that of keys.
     right: (f32, f32),
+    right_keys: (f32, f32),
     point: (f32, f32),
+    /// How far the trigger is pulled, from 0 to 1.
+    shoot: f32,
+    climb: f32,
 }
 
 pub struct HostInput {
@@ -215,8 +231,13 @@ impl HostInput {
             match action {
                 Action::Button(bit) if strength > PRESSED => pushed.buttons |= bit,
                 Action::Left(x, y) => push(&mut pushed.left, x, y, strength),
-                Action::Right(x, y) => push(&mut pushed.right, x, y, strength),
+                Action::Right(x, y) if input.device() == Device::Controller => {
+                    push(&mut pushed.right, x, y, strength);
+                }
+                Action::Right(x, y) => push(&mut pushed.right_keys, x, y, strength),
                 Action::Point(x, y) => push(&mut pushed.point, x, y, strength),
+                Action::Climb(up) => pushed.climb += f32::from(up) * strength,
+                Action::Shoot => pushed.shoot = pushed.shoot.max(strength),
                 _ => {}
             }
         }
@@ -255,10 +276,19 @@ impl HostInput {
     }
 
     /// The GamePad as the next read finds it.
-    pub fn sample(&mut self) -> GamepadSample {
+    pub fn sample(&mut self, view: View) -> GamepadSample {
         let pushed = self.read_pushed();
-        let (left, right) = (stick(pushed.left), stick(pushed.right));
+        self.motion.look_through(view != View::Still);
+        let left = stick(pushed.left);
+        let right = match view {
+            View::Still => stick(sum(pushed.right, pushed.right_keys)),
+            View::Around => self.fly(&pushed),
+            View::AlongBow => self.aim_bow(&pushed),
+        };
         let mut held = pushed.buttons;
+        if view == View::Around && pushed.shoot > PRESSED {
+            held |= ZR;
+        }
         held |= directions(left, [STICK_LEFT, STICK_RIGHT, STICK_UP, STICK_DOWN]);
         held |= directions(
             right,
@@ -290,6 +320,36 @@ impl HostInput {
             motion: self.motion.read(),
         })
     }
+
+    /// The right stick as a game feels it that steers with it. Without sensors
+    /// in the controller the stick looks around instead.
+    fn fly(&mut self, pushed: &Pushed) -> (f32, f32) {
+        let steering = sum(pushed.right_keys, (0.0, pushed.climb));
+        if self.motion.has_sensors() {
+            return stick(sum(steering, pushed.right));
+        }
+        self.motion.look_with_stick(stick(pushed.right));
+        stick(steering)
+    }
+
+    /// The right stick as a game feels it that draws a bow with it. Without
+    /// sensors in the controller it aims, and the bow has its own control.
+    fn aim_bow(&mut self, pushed: &Pushed) -> (f32, f32) {
+        let right = stick(sum(pushed.right, pushed.right_keys));
+        let aims = !self.motion.has_sensors();
+        if aims {
+            self.motion.look_with_stick(right);
+        }
+        if aims || pushed.shoot > DEAD_ZONE {
+            (0.0, 0.0 - pushed.shoot)
+        } else {
+            right
+        }
+    }
+}
+
+fn sum(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    (a.0 + b.0, a.1 + b.1)
 }
 
 fn push(stick: &mut (f32, f32), x: i8, y: i8, strength: f32) {
@@ -325,7 +385,6 @@ fn panel_point((x, y): (f32, f32)) -> (u16, u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::Device;
 
     const W: Input = Input::Key(26);
     const D: Input = Input::Key(7);
@@ -337,10 +396,10 @@ mod tests {
         let mut input = HostInput::default();
         input.key(SPACE, true);
         input.key(SPACE, true);
-        assert_eq!(input.sample().held(), A);
-        assert_eq!(input.sample().held(), A);
+        assert_eq!(input.sample(View::Still).held(), A);
+        assert_eq!(input.sample(View::Still).held(), A);
         input.key(SPACE, false);
-        assert_eq!(input.sample().held(), 0);
+        assert_eq!(input.sample(View::Still).held(), 0);
     }
 
     #[test]
@@ -350,9 +409,9 @@ mod tests {
         input.key(SPACE, false);
         input.touch_down(0.5, 0.5);
         input.touch_up();
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!((sample.held(), sample.touch()), (A, Some((2048, 2048))));
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!((sample.held(), sample.touch()), (0, None));
     }
 
@@ -361,7 +420,7 @@ mod tests {
         let mut input = HostInput::default();
         input.key(W, true);
         input.key(D, true);
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         let (x, y) = sample.left_stick();
         assert!((x.hypot(y) - 1.0).abs() < 1e-6 && x > 0.0 && y > 0.0);
         assert_eq!(sample.held(), STICK_UP | STICK_RIGHT);
@@ -373,7 +432,7 @@ mod tests {
         for (button, bit) in [(0, B), (1, A), (2, Y), (3, X), (6, PLUS), (11, UP)] {
             let mut input = HostInput::default();
             input.pad_button(button, true);
-            assert_eq!(input.sample().held(), bit, "button {button}");
+            assert_eq!(input.sample(View::Still).held(), bit, "button {button}");
         }
     }
 
@@ -383,50 +442,50 @@ mod tests {
         input.pad_axis(1, i16::MIN);
         input.pad_axis(2, 2000);
         input.pad_axis(5, i16::MAX);
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!(sample.left_stick(), (0.0, 1.0));
         assert_eq!(sample.right_stick(), (0.0, 0.0));
         assert_eq!(sample.held(), STICK_UP | ZR);
         input.pad_removed();
-        assert_eq!(input.sample().held(), 0);
+        assert_eq!(input.sample(View::Still).held(), 0);
     }
 
     #[test]
     fn a_touch_is_pressed_dragged_and_released() {
         let mut input = HostInput::default();
         input.touch_down(1.5, 0.5);
-        assert_eq!(input.sample().touch(), None);
+        assert_eq!(input.sample(View::Still).touch(), None);
         input.touch_move(0.5, 0.5);
-        assert_eq!(input.sample().touch(), None);
+        assert_eq!(input.sample(View::Still).touch(), None);
         input.touch_down(0.0, 0.0);
-        assert_eq!(input.sample().touch(), Some((0, 4095)));
+        assert_eq!(input.sample(View::Still).touch(), Some((0, 4095)));
         input.touch_move(2.0, 1.0);
-        assert_eq!(input.sample().touch(), Some((4095, 0)));
+        assert_eq!(input.sample(View::Still).touch(), Some((4095, 0)));
         input.touch_up();
-        assert_eq!(input.sample().touch(), None);
+        assert_eq!(input.sample(View::Still).touch(), None);
     }
 
     #[test]
     fn a_touch_off_centre_keeps_its_place() {
         let mut input = HostInput::default();
         input.touch_down(0.25, 0.25);
-        assert_eq!(input.sample().touch(), Some((1024, 3072)));
+        assert_eq!(input.sample(View::Still).touch(), Some((1024, 3072)));
     }
 
     #[test]
     fn a_key_held_down_turns_the_gamepad_once() {
         let mut input = HostInput::default();
-        let flat = input.sample();
+        let flat = input.sample(View::Still);
         input.key(TURN, true);
         input.key(TURN, true);
         for _ in 0..60 {
-            input.sample();
+            input.sample(View::Still);
         }
-        assert!(input.sample() != flat);
+        assert!(input.sample(View::Still) != flat);
         input.key(TURN, false);
         input.key(TURN, true);
         for _ in 0..200 {
-            input.sample();
+            input.sample(View::Still);
         }
         assert!(input.motion.read().acceleration[1] < -0.99);
     }
@@ -436,9 +495,9 @@ mod tests {
         let mut input = HostInput::default();
         input.key(SPACE, true);
         input.touch_down(0.5, 0.5);
-        input.sample();
+        input.sample(View::Still);
         input.release_all();
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!((sample.held(), sample.touch()), (0, None));
     }
 
@@ -459,9 +518,59 @@ mod tests {
         input.touch_down(0.5, 0.5);
         input.motion.drag_start();
         input.motion.drag(10.0, 10.0);
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!(sample.held(), B);
         assert_eq!(sample.touch(), None);
+    }
+
+    #[test]
+    fn a_trigger_draws_the_bow_and_the_right_stick_aims() {
+        let mut input = HostInput::default();
+        input.pad_axis(3, i16::MIN);
+        assert_eq!(input.sample(View::AlongBow).right_stick(), (0.0, 0.0));
+        input.pad_axis(5, i16::MAX);
+        assert_eq!(input.sample(View::AlongBow).right_stick(), (0.0, -1.0));
+        input.pad_axis(5, 0);
+        assert_eq!(input.sample(View::AlongBow).right_stick(), (0.0, 0.0));
+    }
+
+    #[test]
+    fn a_stick_looks_around_while_shoulders_and_keys_climb() {
+        const RIGHT_SHOULDER: u8 = 10;
+        const UP_ARROW: Input = Input::Key(82);
+        let mut input = HostInput::default();
+        for _ in 0..60 {
+            input.sample(View::Around);
+        }
+        let level = input.sample(View::Around);
+        input.pad_axis(2, i16::MAX);
+        let turned = input.sample(View::Around);
+        assert_eq!(turned.right_stick(), (0.0, 0.0));
+        assert!(turned != level);
+        input.pad_button(RIGHT_SHOULDER, true);
+        assert_eq!(input.sample(View::Around).right_stick(), (0.0, 1.0));
+        input.pad_button(RIGHT_SHOULDER, false);
+        input.key(UP_ARROW, true);
+        assert_eq!(input.sample(View::Around).right_stick(), (0.0, 1.0));
+    }
+
+    #[test]
+    fn the_mouse_fires_while_looking_around() {
+        let mut input = HostInput::default();
+        input.key(Input::Mouse(1), true);
+        assert_eq!(input.sample(View::Still).held(), 0);
+        assert_eq!(input.sample(View::Around).held(), ZR);
+    }
+
+    #[test]
+    fn a_controller_with_sensors_draws_the_bow_with_either() {
+        let mut input = HostInput::default();
+        input.motion.pad_acceleration([0.0, 0.0, -9.8]);
+        input.pad_axis(3, i16::MAX);
+        assert_eq!(input.sample(View::AlongBow).right_stick(), (0.0, -1.0));
+        input.pad_axis(3, 0);
+        input.pad_axis(5, i16::MAX);
+        assert_eq!(input.sample(View::AlongBow).right_stick(), (0.0, -1.0));
     }
 
     #[test]
@@ -473,13 +582,13 @@ mod tests {
         let mut input = HostInput::new(bindings, Motion::default());
         input.key(Input::Mouse(4), true);
         input.key(Input::Key(23), true);
-        let sample = input.sample();
+        let sample = input.sample(View::Still);
         assert_eq!(sample.held(), ZR | STICK_UP);
         assert_eq!(sample.left_stick(), (0.0, 1.0));
         input.release_all();
         input.key(W, true);
-        assert_eq!(input.sample().held(), 0);
+        assert_eq!(input.sample(View::Still).held(), 0);
         input.pad_axis(1, i16::MIN);
-        assert_eq!(input.sample().held() & A, A);
+        assert_eq!(input.sample(View::Still).held() & A, A);
     }
 }

@@ -48,7 +48,10 @@ fn profile(config: &GameConfig) -> String {
              hooks: {},\n    \
              whole_code: {},\n    \
              sideways_remote: {},\n    \
-             nunchuk: {},\n\
+             nunchuk: {},\n    \
+             nunchuk_in_play: {},\n    \
+             look_around: {},\n    \
+             bow: {},\n\
          }};\n",
         bytes(&target.product_code),
         bytes(&target.title_id),
@@ -60,6 +63,9 @@ fn profile(config: &GameConfig) -> String {
         list(whole_code),
         rule(&config.sideways_remote),
         rule(&config.nunchuk),
+        rule(&config.nunchuk_in_play),
+        rule(&config.look_around),
+        rule(&config.bow),
     )
 }
 

@@ -161,6 +161,9 @@ fn the_project_has_a_program_and_cmake_targets() {
         "    whole_code: &[],\n",
         "    sideways_remote: (&[], &[]),\n",
         "    nunchuk: (&[], &[]),\n",
+        "    nunchuk_in_play: (&[], &[]),\n",
+        "    look_around: (&[], &[]),\n",
+        "    bow: (&[], &[]),\n",
     ] {
         assert_has(&program, expected);
     }

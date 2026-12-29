@@ -3,7 +3,7 @@
 
 use crate::bindings::{Action, Bindings};
 use crate::gamepad::GamepadSample;
-use crate::host::{HostInput, InputSettings};
+use crate::host::{HostInput, InputSettings, View};
 use crate::names::Input;
 use crate::remote::{Hold, RemoteSample};
 
@@ -18,6 +18,12 @@ pub struct Players {
     /// Where the mouse is, as fractions of the GamePad's picture, unless it
     /// is elsewhere.
     mouse: Option<(f32, f32)>,
+    /// What the game asked for last.
+    view: View,
+    /// Whether the mouse only looks around, and whether its player let go of
+    /// it.
+    mouse_looks: bool,
+    mouse_freed: bool,
 }
 
 impl Default for Players {
@@ -30,6 +36,9 @@ impl Default for Players {
             seated: Default::default(),
             keyboard: 0,
             mouse: None,
+            view: View::default(),
+            mouse_looks: false,
+            mouse_freed: false,
         }
     }
 }
@@ -73,7 +82,11 @@ impl Players {
     /// whoever holds it.
     pub fn key(&mut self, input: Input, down: bool) {
         self.inputs[self.keyboard].key(input, down);
-        if !self.inputs[self.keyboard].does(input, Action::Touch) {
+        let does = |action| self.inputs[self.keyboard].does(input, action);
+        if down && does(Action::FreeMouse) && self.view != View::Still {
+            self.mouse_freed = !self.mouse_freed;
+        }
+        if self.mouse_looks || !does(Action::Touch) {
             return;
         }
         match self.mouse {
@@ -81,6 +94,18 @@ impl Players {
             None if down => {}
             _ => self.inputs[0].touch_up(),
         }
+    }
+
+    /// Whether the mouse should look around and do nothing else.
+    pub fn wants_mouse(&self) -> bool {
+        self.keyboard == 0 && self.view != View::Still && !self.mouse_freed
+    }
+
+    pub fn let_mouse_look(&mut self, looks: bool) {
+        if looks && !self.mouse_looks {
+            self.inputs[0].touch_up();
+        }
+        self.mouse_looks = looks;
     }
 
     /// `to` and `on_tv` are its places on the two pictures, as fractions.
@@ -91,6 +116,9 @@ impl Players {
         on_tv: Option<(f32, f32)>,
     ) {
         let player = &mut self.inputs[self.keyboard];
+        if self.mouse_looks {
+            return player.motion.look_by(by.0, by.1);
+        }
         player.motion.drag(by.0, by.1);
         if let Some((x, y)) = on_tv {
             player.point_at(2.0 * x - 1.0, 2.0 * y - 1.0);
@@ -105,8 +133,12 @@ impl Players {
         self.inputs.iter_mut().for_each(HostInput::release_all);
     }
 
-    pub fn read_gamepad(&mut self) -> GamepadSample {
-        self.inputs[0].sample()
+    pub fn read_gamepad(&mut self, view: View) -> GamepadSample {
+        if self.view != view {
+            self.view = view;
+            self.mouse_freed = false;
+        }
+        self.inputs[0].sample(view)
     }
 
     /// Remotes count from zero, for the second player.
@@ -157,7 +189,7 @@ mod tests {
             players.read_remote(0, Hold::Upright).unwrap().held(),
             remote::TWO
         );
-        assert_eq!(players.read_gamepad().held(), 0);
+        assert_eq!(players.read_gamepad(View::Still).held(), 0);
         assert_eq!(players.sit_down(), Some(0));
         assert_eq!(players.sit_down(), Some(2));
     }
@@ -168,7 +200,7 @@ mod tests {
         players.sit_down();
         let second = players.sit_down().unwrap();
         players.player(second).pad_button(EAST, true);
-        assert_eq!(players.read_gamepad().held() & gamepad::A, 0);
+        assert_eq!(players.read_gamepad(View::Still).held() & gamepad::A, 0);
         assert_eq!(
             players.read_remote(0, Hold::Upright).unwrap().held(),
             remote::A
@@ -181,13 +213,40 @@ mod tests {
     fn the_mouse_touches_the_screen_for_whoever_holds_it() {
         let mut players = with_keyboard(1);
         players.key(MOUSE_LEFT, true);
-        assert_eq!(players.read_gamepad().touch(), None);
+        assert_eq!(players.read_gamepad(View::Still).touch(), None);
         players.key(MOUSE_LEFT, false);
         players.mouse_moved((0.0, 0.0), Some((0.5, 0.5)), None);
         players.key(MOUSE_LEFT, true);
-        assert_eq!(players.read_gamepad().touch(), Some((2048, 2048)));
+        assert_eq!(
+            players.read_gamepad(View::Still).touch(),
+            Some((2048, 2048))
+        );
         players.key(MOUSE_LEFT, false);
-        assert_eq!(players.read_gamepad().touch(), None);
+        assert_eq!(players.read_gamepad(View::Still).touch(), None);
+    }
+
+    #[test]
+    fn a_mouse_that_looks_around_touches_nothing_until_freed() {
+        const LEFT_ALT: Input = Input::Key(226);
+        let mut players = with_keyboard(0);
+        assert!(!players.wants_mouse());
+        players.read_gamepad(View::AlongBow);
+        assert!(players.wants_mouse());
+        players.let_mouse_look(true);
+        players.mouse_moved((0.0, 0.0), Some((0.5, 0.5)), None);
+        players.key(MOUSE_LEFT, true);
+        let sample = players.read_gamepad(View::AlongBow);
+        assert_eq!((sample.touch(), sample.right_stick()), (None, (0.0, -1.0)));
+        players.key(MOUSE_LEFT, false);
+        players.key(LEFT_ALT, true);
+        assert!(!players.wants_mouse());
+        players.let_mouse_look(false);
+        players.mouse_moved((0.0, 0.0), Some((0.5, 0.5)), None);
+        players.key(MOUSE_LEFT, true);
+        assert!(players.read_gamepad(View::AlongBow).touch().is_some());
+        players.read_gamepad(View::Still);
+        players.read_gamepad(View::Around);
+        assert!(players.wants_mouse());
     }
 
     #[test]
