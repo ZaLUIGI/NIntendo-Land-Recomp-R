@@ -1,5 +1,6 @@
 //! Puts a draw together and gives it to the renderer.
 
+use crate::drawn::DrawnMemory;
 use crate::fixed::{self, DEPTH_ADJUSTMENT, Fixed};
 use crate::primitives::{self, Indices};
 use crate::stages::{self, Stage};
@@ -8,7 +9,7 @@ use crate::streams::{self, Stream, Streams};
 use crate::textures::View;
 use nl_guest::Memory;
 use nl_render::api::{
-    NlBinding, NlDraw, NlShader, NlSpirv, NlStage, NlStageParameters, NlTextureState,
+    NlBinding, NlDraw, NlImage, NlShader, NlSpirv, NlStage, NlStageParameters, NlTextureState,
     NlVertexStream,
 };
 use nl_render::{FastMap, Renderer};
@@ -30,6 +31,7 @@ pub struct Drawer {
     /// By address, with the frame they were read in; read again once a frame.
     fetch_shaders: FastMap<u32, (u64, Rc<[NlVertexInput]>)>,
     tex_scratch: TextureScratch,
+    drawn: DrawnMemory,
     indices: Indices,
     index_scratch: Vec<u32>,
     streams: Streams,
@@ -69,6 +71,11 @@ impl Drawer {
         let vertices = (self.indices.first, self.indices.vertex_count);
         let outputs = pixel.map_or(&[][..], |shader| &shader.interface.outputs);
         let fixed = unsafe { fixed::read(memory, state, self.indices.topology, outputs) }?;
+        for image in fixed.colors.iter().chain([&fixed.depth]) {
+            if image.bound {
+                self.drawn.note(frame, memory, image);
+            }
+        }
         let slots = &vertex.interface.slots;
         // The renderer needs the words of rectangles to find their last corner.
         let keeper = (!self.indices.rects).then_some(&mut *renderer);
@@ -84,6 +91,7 @@ impl Drawer {
 
         fill_bindings(
             &mut self.tex_scratch,
+            &mut self.drawn,
             &self.vertex_stage,
             &mut self.vertex_bindings,
             renderer,
@@ -93,6 +101,7 @@ impl Drawer {
         if pixel.is_some() {
             fill_bindings(
                 &mut self.tex_scratch,
+                &mut self.drawn,
                 &self.pixel_stage,
                 &mut self.pixel_bindings,
                 renderer,
@@ -151,6 +160,11 @@ impl Drawer {
         Ok(inputs)
     }
 
+    /// Remembers a place the game fills on the GPU without a draw.
+    pub fn note_drawn(&mut self, frame: u64, memory: &dyn Memory, image: &NlImage) {
+        self.drawn.note(frame, memory, image);
+    }
+
     /// The renderer's texture for a view; zero when there is none to be had.
     pub fn texture(
         &mut self,
@@ -159,12 +173,14 @@ impl Drawer {
         view: &View,
         note: Note,
     ) -> u64 {
-        texture_with(&mut self.tex_scratch, renderer, memory, view, note)
+        let (scratch, drawn) = (&mut self.tex_scratch, &mut self.drawn);
+        texture_with(scratch, drawn, renderer, memory, view, note)
     }
 }
 
 fn fill_bindings(
     scratch: &mut TextureScratch,
+    drawn: &mut DrawnMemory,
     stage: &Stage,
     out: &mut Vec<NlBinding>,
     renderer: &mut Renderer,
@@ -176,7 +192,7 @@ fn fill_bindings(
     for unit in &stage.units {
         out.push(NlBinding {
             texture: match &unit.view {
-                Some(view) => texture_with(scratch, renderer, memory, view, note),
+                Some(view) => texture_with(scratch, drawn, renderer, memory, view, note),
                 None => 0,
             },
             kind: unit.kind.into(),
@@ -187,6 +203,7 @@ fn fill_bindings(
 
 fn texture_with(
     scratch: &mut TextureScratch,
+    drawn: &mut DrawnMemory,
     renderer: &mut Renderer,
     memory: &dyn Memory,
     view: &View,
@@ -194,6 +211,10 @@ fn texture_with(
 ) -> u64 {
     if view.surface.image_address == 0 {
         return 0;
+    }
+    let address = view.surface.image_address;
+    if drawn.is_replaced(renderer.frame, memory, address) {
+        renderer.forget_targets(address);
     }
     let mut answer = renderer.find_texture(&view.key);
     let mut direct: Option<(&[u8], &[u8])> = None;

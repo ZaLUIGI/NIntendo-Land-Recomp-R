@@ -104,9 +104,11 @@ impl Display {
         let [buffer, color @ ..] = args;
         let cleared = read_target(memory, buffer).and_then(|target| {
             let color = color.map(f32::from_bits);
-            let cleared = target
-                .images()
-                .try_for_each(|image| self.renderer.clear_color(&image, color));
+            let cleared = target.images().try_for_each(|image| {
+                let frame = self.renderer.frame;
+                self.drawer.note_drawn(frame, memory, &image);
+                self.renderer.clear_color(&image, color)
+            });
             cleared.map_err(|why| format!("clear: {why}"))
         });
         self.count(cleared);
@@ -127,6 +129,8 @@ impl Display {
                     depth: true,
                     ..image
                 };
+                let frame = self.renderer.frame;
+                self.drawer.note_drawn(frame, memory, &image);
                 self.renderer
                     .clear_depth(&image, depth, stencil as u8, which)
             });
@@ -144,6 +148,8 @@ impl Display {
             .and_then(|(from, to)| {
                 let from = image(&from, from_mip, from_slice);
                 let to = image(&to, to_mip, to_slice);
+                let frame = self.renderer.frame;
+                self.drawer.note_drawn(frame, memory, &to);
                 self.renderer.copy_surface(&from, &to)
             });
         self.count(copied.map_err(|why| format!("copy: {why}")));

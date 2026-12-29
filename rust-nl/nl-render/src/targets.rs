@@ -264,7 +264,8 @@ impl Renderer {
             .targets
             .latest(source.address, source.mip, source.slice)
         else {
-            self.drop_targets(destination);
+            let place = (destination.address, destination.mip, destination.slice);
+            self.drop_targets(|key| (key.address, key.mip, key.slice) == place);
             return Ok(());
         };
         let mut wanted = *destination;
@@ -277,12 +278,16 @@ impl Renderer {
         Ok(())
     }
 
-    fn drop_targets(&mut self, image: &NlImage) {
-        let stale: Vec<TargetKey> = self
-            .targets
-            .targets
+    /// Memory holds something newer than what was drawn at this address.
+    pub fn forget_targets(&mut self, address: u32) {
+        self.drop_targets(|key| key.address == address);
+    }
+
+    fn drop_targets(&mut self, is_stale: impl Fn(&TargetKey) -> bool) {
+        let targets = &self.targets.targets;
+        let stale: Vec<TargetKey> = targets
             .keys()
-            .filter(|k| k.address == image.address && k.mip == image.mip && k.slice == image.slice)
+            .filter(|key| is_stale(key))
             .copied()
             .collect();
         for key in stale {

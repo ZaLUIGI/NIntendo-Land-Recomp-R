@@ -6,6 +6,7 @@ mod bridge;
 mod capture;
 mod display;
 mod drawer;
+mod drawn;
 pub mod events;
 mod fixed;
 mod guest;
