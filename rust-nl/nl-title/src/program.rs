@@ -11,6 +11,7 @@ use crate::fault::Failure;
 use crate::hooks::{NativeThunk, find_native_hook};
 use crate::options::{Options, parse_options};
 use crate::report::{Category, ExecutionStop, format_stop, format_trace};
+use crate::system_font;
 use crate::title::{RegisterShard, Title, TitleConfig, WordRule};
 
 /// The instructions between two looks at the windows' events.
@@ -116,10 +117,11 @@ fn load_parts(
         .memory
         .use_flat_space()
         .map_err(|error| Failure::Error(error.message.to_string_lossy().into_owned()))?;
+    let shared_font = options.shared_font.clone().or_else(system_font::find);
     let config = TitleConfig {
         title_root: &options.title_root,
         save_root: options.save_root.as_deref(),
-        shared_font: options.shared_font.as_deref(),
+        shared_font: shared_font.as_deref(),
         hooks,
         whole_code,
         sideways_remote,

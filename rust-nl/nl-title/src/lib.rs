@@ -11,6 +11,7 @@ mod hooks;
 mod options;
 mod program;
 mod report;
+mod system_font;
 mod title;
 
 pub use fault::Failure;
