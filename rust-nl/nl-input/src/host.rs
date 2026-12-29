@@ -6,7 +6,7 @@ use crate::buttons::gamepad::*;
 use crate::gamepad::{Controls, GamepadSample};
 use crate::motion::Motion;
 use crate::names::Input;
-use crate::remote::{RemoteSample, remote_holding, turned_sideways};
+use crate::remote::{Hold, RemoteSample, remote_holding, turned_sideways};
 
 /// How far a trigger or a stick is pushed before it counts as a button.
 const PRESSED: f32 = 0.5;
@@ -231,9 +231,9 @@ impl HostInput {
 
     /// The Wii Remote as the next read finds it. Held sideways it points at
     /// the player's hand, not at the TV.
-    pub fn remote_sample(&mut self, sideways: bool) -> RemoteSample {
+    pub fn remote_sample(&mut self, hold: Hold) -> RemoteSample {
         let pushed = self.read_pushed();
-        if sideways {
+        if hold == Hold::Sideways {
             return remote_holding(turned_sideways(pushed.buttons), 0, None);
         }
         let (x, y) = stick(pushed.point);
@@ -242,7 +242,12 @@ impl HostInput {
             self.pointer.1 - y * POINTER_STEP,
         );
         self.motion.aim(self.pointer, (x, y));
-        remote_holding(pushed.buttons, 0, Some(self.pointer)).moved(&self.motion.read())
+        let sample =
+            remote_holding(pushed.buttons, 0, Some(self.pointer)).moved(&self.motion.read());
+        match hold {
+            Hold::WithNunchuk => sample.with_nunchuk(stick(pushed.left)),
+            _ => sample,
+        }
     }
 
     pub fn point_at(&mut self, x: f32, y: f32) {

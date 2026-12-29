@@ -736,13 +736,22 @@ fn a_remote_gives_its_newest_sample_first_and_200_a_second() {
     assert_eq!(pressed, newest_first.map(|held| held & !6));
 }
 
+unsafe extern "C" fn read_in_format(format: *mut c_void, _: u32, status: *mut u8) -> bool {
+    // SAFETY: the tests pass a cell for the context and room for a status.
+    unsafe {
+        let format = &*format.cast::<Cell<u8>>();
+        status.add(0x5F).write(format.get());
+    }
+    true
+}
+
 #[test]
-fn a_remote_has_its_gyro_built_in() {
-    let held = Cell::new(0);
+fn a_remote_has_a_gyro_and_the_nunchuk_it_reads() {
+    let format = Cell::new(5);
     let mut remotes = pads::remotes(NlControllers {
-        context: (&raw const held).cast_mut().cast(),
+        context: (&raw const format).cast_mut().cast(),
         has_remote: second_remote,
-        read_remote: second_remote_buttons,
+        read_remote: read_in_format,
         ..NO_CONTROLLERS
     });
     let mut game = Game::default();
@@ -759,13 +768,20 @@ fn a_remote_has_its_gyro_built_in() {
     assert_eq!(ask(1), (Ok(0), 1, 1));
     assert_eq!(game.clock.callbacks, [(callback, 1, true)]);
 
-    let mut kind_after = |symbol| {
+    let mut kind_after = |symbol, read_format| {
+        format.set(read_format);
         game.call(&mut remotes, symbol, &[1, 5]).unwrap();
+        game.call(&mut remotes, "KPADReadEx", &[1, BASE, 1, 0])
+            .unwrap();
+        let read = game.bytes(BASE, 0xF0)[0x5C];
         game.call(&mut remotes, "WPADProbe", &[1, BASE]).unwrap();
-        game.word(BASE)
+        assert_eq!(game.word(BASE), read.into());
+        read
     };
-    assert_eq!(kind_after("KPADEnableMpls"), 5);
-    assert_eq!(kind_after("KPADDisableMpls"), 0);
+    assert_eq!(kind_after("KPADEnableMpls", 5), 6);
+    assert_eq!(kind_after("KPADEnableMpls", 2), 5);
+    assert_eq!(kind_after("KPADDisableMpls", 5), 1);
+    assert_eq!(kind_after("KPADDisableMpls", 2), 0);
 }
 
 #[test]

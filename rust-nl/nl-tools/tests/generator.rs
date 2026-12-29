@@ -159,7 +159,8 @@ fn the_project_has_a_program_and_cmake_targets() {
         "nl_title::run(&PROFILE, registry::SHARDS)",
         "pub extern \"C-unwind\" fn nl_recompiled_hook(",
         "    whole_code: &[],\n",
-        "    sideways_remote: (0x00000000, &[]),\n",
+        "    sideways_remote: (&[], &[]),\n",
+        "    nunchuk: (&[], &[]),\n",
     ] {
         assert_has(&program, expected);
     }

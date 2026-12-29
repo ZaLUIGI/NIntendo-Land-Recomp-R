@@ -1,6 +1,6 @@
 //! The Rust and CMake files of a project.
 
-use nl_analyzer::GameConfig;
+use nl_analyzer::{GameConfig, WordRule};
 
 const PROGRAM: &str = include_str!("templates/main.rs.in");
 
@@ -11,6 +11,10 @@ pub fn shard_name(index: usize) -> String {
 /// A profile's text as a byte string literal, byte for byte.
 fn bytes(value: &[u8]) -> String {
     format!("b\"{}\"", value.escape_ascii())
+}
+
+fn rule(rule: &WordRule) -> String {
+    format!("(&{:?}, &{:?})", rule.path, rule.values)
 }
 
 fn list(entries: impl Iterator<Item = String>) -> String {
@@ -43,7 +47,8 @@ fn profile(config: &GameConfig) -> String {
              name: {},\n    \
              hooks: {},\n    \
              whole_code: {},\n    \
-             sideways_remote: (0x{:08X}, &{:?}),\n\
+             sideways_remote: {},\n    \
+             nunchuk: {},\n\
          }};\n",
         bytes(&target.product_code),
         bytes(&target.title_id),
@@ -53,8 +58,8 @@ fn profile(config: &GameConfig) -> String {
         bytes(&target.name),
         list(hooks),
         list(whole_code),
-        config.sideways_remote.address,
-        config.sideways_remote.values,
+        rule(&config.sideways_remote),
+        rule(&config.nunchuk),
     )
 }
 

@@ -11,7 +11,7 @@ use crate::fault::Failure;
 use crate::hooks::{NativeThunk, find_native_hook};
 use crate::options::{Options, parse_options};
 use crate::report::{Category, ExecutionStop, format_stop, format_trace};
-use crate::title::{RegisterShard, Title, TitleConfig};
+use crate::title::{RegisterShard, Title, TitleConfig, WordRule};
 
 /// The instructions between two looks at the windows' events.
 const WINDOW_SLICE: u64 = 1_000_000;
@@ -30,7 +30,8 @@ pub struct Profile {
     pub name: &'static [u8],
     pub hooks: &'static [(u32, &'static [u8])],
     pub whole_code: &'static [(u32, u32)],
-    pub sideways_remote: (u32, &'static [u32]),
+    pub sideways_remote: WordRule<'static>,
+    pub nunchuk: WordRule<'static>,
 }
 
 impl Profile {
@@ -68,7 +69,7 @@ pub fn load(
         options,
         profile.hooks,
         profile.whole_code,
-        profile.sideways_remote,
+        (profile.sideways_remote, profile.nunchuk),
         shards,
     )
 }
@@ -86,13 +87,16 @@ pub fn load_config(config: &GameConfig, options: &Options) -> Result<Title, Fail
         .map(|(&start, &end)| (start, end))
         .collect();
     let sideways = &config.sideways_remote;
-    let sideways_remote = (sideways.address, sideways.values.as_slice());
+    let nunchuk = &config.nunchuk;
     load_parts(
         config.target.clone(),
         options,
         &hooks,
         &whole_code,
-        sideways_remote,
+        (
+            (&sideways.path, &sideways.values),
+            (&nunchuk.path, &nunchuk.values),
+        ),
         &[],
     )
 }
@@ -102,7 +106,7 @@ fn load_parts(
     options: &Options,
     hooks: &[(u32, &[u8])],
     whole_code: &[(u32, u32)],
-    sideways_remote: (u32, &[u32]),
+    (sideways_remote, nunchuk): (WordRule, WordRule),
     shards: &[RegisterShard],
 ) -> Result<Title, Failure> {
     let refused = |error: nl_analyzer::Error| Failure::Error(error.to_string());
@@ -119,6 +123,7 @@ fn load_parts(
         hooks,
         whole_code,
         sideways_remote,
+        nunchuk,
     };
     let title = Title::new(image, &config)?;
     // SAFETY: the program passes the functions of its recompiled blocks.

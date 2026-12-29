@@ -359,6 +359,7 @@ dependencies = [
  "nl-files",
  "nl-guest",
  "nl-gx2",
+ "nl-input",
  "nl-kernel",
  "nl-machine",
  "nl-ppc",

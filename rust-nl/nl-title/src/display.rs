@@ -61,9 +61,9 @@ unsafe extern "C" fn read_remote(core: *mut c_void, remote: u32, sample: *mut u8
     // sample.
     unsafe {
         let sample = std::slice::from_raw_parts_mut(sample, REMOTE_SAMPLE_SIZE);
-        let sideways = (*core.cast::<Core>()).wants_sideways_remote();
+        let hold = (*core.cast::<Core>()).wanted_hold();
         ask_display(core, |display| {
-            display.read_remote(remote as usize, sideways, sample)
+            display.read_remote(remote as usize, hold, sample)
         })
     }
 }

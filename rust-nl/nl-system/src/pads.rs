@@ -14,7 +14,12 @@ const REMOTE_STATUS_SIZE: usize = 0xF0;
 const READS_PER_SECOND: u32 = 60;
 const REMOTE_SAMPLES_PER_SECOND: u32 = 200;
 const REMOTE_TYPE_OFFSET: usize = 0x5C;
+const REMOTE_FORMAT_OFFSET: usize = 0x5F;
+const FORMAT_WITH_NUNCHUK: u8 = 5;
+const REMOTE_ALONE: u8 = 0;
+const REMOTE_WITH_NUNCHUK: u8 = 1;
 const REMOTE_WITH_MOTION: u8 = 5;
+const REMOTE_WITH_MOTION_AND_NUNCHUK: u8 = 6;
 const REMOTE_BATTERY_FULL: u32 = 4;
 const SPEAKER_VOLUME: u32 = 64;
 const UNIFIED_STATUS_SIZE: u32 = 0x44;
@@ -47,6 +52,7 @@ struct Remote {
     held: u32,
     /// Whether the title asked for the readings of the gyro.
     has_motion: bool,
+    has_nunchuk: bool,
     /// The part of a sample not handed out yet, in shares of a frame's reads.
     sample_part: u32,
 }
@@ -59,10 +65,11 @@ impl Remote {
     }
 
     fn device_type(&self) -> u8 {
-        if self.has_motion {
-            REMOTE_WITH_MOTION
-        } else {
-            0
+        match (self.has_motion, self.has_nunchuk) {
+            (false, false) => REMOTE_ALONE,
+            (false, true) => REMOTE_WITH_NUNCHUK,
+            (true, false) => REMOTE_WITH_MOTION,
+            (true, true) => REMOTE_WITH_MOTION_AND_NUNCHUK,
         }
     }
 }
@@ -103,6 +110,7 @@ impl Remotes {
                 return Vec::new();
             }
             remote.held = tell_changes(status, before);
+            remote.has_nunchuk = status[REMOTE_FORMAT_OFFSET] == FORMAT_WITH_NUNCHUK;
             status[REMOTE_TYPE_OFFSET] = remote.device_type();
         }
         samples
@@ -131,6 +139,7 @@ pub fn remotes(source: NlControllers) -> Module<Remotes> {
         dpd_revise: false,
         held: 0,
         has_motion: false,
+        has_nunchuk: false,
         sample_part: 0,
     };
     let remotes = Remotes {

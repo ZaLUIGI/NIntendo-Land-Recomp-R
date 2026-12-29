@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::{MutexGuard, PoisonError};
 
 use nl_gx2::{Shared, Subscriber};
-use nl_input::Players;
+use nl_input::{Hold, Players};
 use nl_render::api::{NlRenderConfig, NlSpirv};
 use nl_shader::{ShaderStage, compile_renderer_shader};
 
@@ -103,8 +103,8 @@ impl Bridge {
     }
 
     /// False if nobody holds this remote.
-    pub fn read_remote(&self, remote: usize, sideways: bool, sample: &mut [u8]) -> bool {
-        let held = self.players().read_remote(remote, sideways);
+    pub fn read_remote(&self, remote: usize, hold: Hold, sample: &mut [u8]) -> bool {
+        let held = self.players().read_remote(remote, hold);
         held.inspect(|held| sample.copy_from_slice(&held.0))
             .is_some()
     }

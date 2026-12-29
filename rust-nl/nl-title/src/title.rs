@@ -11,6 +11,7 @@ use nl_analyzer::{ExecutionImage, ImportTarget};
 use nl_coreinit::{NlCoreinit, NlFontStatus, init_boot_thread};
 use nl_draw::Bridge;
 use nl_gx2::Shared;
+use nl_input::Hold;
 use nl_kernel::{
     NL_MAIN_THREAD_AFFINITY, NlScheduler, NlSchedulerParts, NlThread, Stop as SchedulerStop,
 };
@@ -73,6 +74,15 @@ pub fn new_context() -> Context {
     context
 }
 
+/// The path to a word of the game and the values that count: an address, then
+/// an offset for each pointer on the way.
+pub type WordRule<'a> = (&'a [u32], &'a [u32]);
+type OwnedRule = (Vec<u32>, Vec<u32>);
+
+fn owned((path, values): WordRule) -> OwnedRule {
+    (path.to_vec(), values.to_vec())
+}
+
 /// What a title is put together with besides its program.
 pub struct TitleConfig<'a> {
     pub title_root: &'a Path,
@@ -82,8 +92,10 @@ pub struct TitleConfig<'a> {
     pub hooks: &'a [(u32, &'a [u8])],
     /// Ranges in which no thread's turn ends.
     pub whole_code: &'a [(u32, u32)],
-    /// A word's address, and its values while remotes are held on their side.
-    pub sideways_remote: (u32, &'a [u32]),
+    /// While remotes are held on their side.
+    pub sideways_remote: WordRule<'a>,
+    /// While a Nunchuk is plugged into them.
+    pub nunchuk: WordRule<'a>,
 }
 
 /// The executor of nl-machine, freed with the title.
@@ -124,7 +136,8 @@ pub struct Core {
     pub sound: NlSound,
     coreinit: NlCoreinit,
     memory: GuestRam,
-    sideways_remote: (u32, Vec<u32>),
+    sideways_remote: OwnedRule,
+    nunchuk: OwnedRule,
     /// What ended the last call that could not say why.
     thrown: RefCell<Option<Failure>>,
     /// Why the last sound frame failed.
@@ -137,11 +150,26 @@ impl Core {
         unsafe { nl_machine::state(&self.memory.0) }
     }
 
-    /// Whether the game now wants the Wii Remotes held on their side.
-    pub fn wants_sideways_remote(&self) -> bool {
-        let (address, values) = &self.sideways_remote;
-        let now = self.memory().read32(*address, 0);
-        !values.is_empty() && now.is_ok_and(|now| values.contains(&now))
+    /// How the game now wants the Wii Remotes held.
+    pub fn wanted_hold(&self) -> Hold {
+        if self.applies(&self.sideways_remote) {
+            Hold::Sideways
+        } else if self.applies(&self.nunchuk) {
+            Hold::WithNunchuk
+        } else {
+            Hold::Upright
+        }
+    }
+
+    fn applies(&self, (path, values): &OwnedRule) -> bool {
+        let mut words = path.iter().copied();
+        let read = |address| self.memory().read32(address, 0).ok();
+        let Some(first) = words.next().and_then(read) else {
+            return false;
+        };
+        words
+            .try_fold(first, |pointer, offset| read(pointer.wrapping_add(offset)))
+            .is_some_and(|word| values.contains(&word))
     }
 
     /// None while the title is put together.
@@ -271,7 +299,8 @@ impl Title {
             sound: NlSound::default(),
             coreinit: NlCoreinit::default(),
             memory,
-            sideways_remote: (config.sideways_remote.0, config.sideways_remote.1.to_vec()),
+            sideways_remote: owned(config.sideways_remote),
+            nunchuk: owned(config.nunchuk),
             thrown: RefCell::new(None),
             sound_failure: RefCell::new(None),
         });
@@ -688,9 +717,23 @@ mod tests {
             shared_font: None,
             hooks: &[],
             whole_code: &[],
-            sideways_remote: (0, &[]),
+            sideways_remote: (&[STACK], &[1]),
+            nunchuk: (&[STACK + 4, 8], &[6]),
         };
         Title::new(image, &config).ok().unwrap()
+    }
+
+    #[test]
+    fn words_of_the_game_tell_how_remotes_are_held() {
+        let title = program(&[ADD_ONE]);
+        let core = title.core();
+        let write = |address, word| assert!(core.memory().write32(address, word, 0).is_ok());
+        assert_eq!(core.wanted_hold(), Hold::Upright);
+        write(STACK + 4, STACK + 0x100);
+        write(STACK + 0x108, 6);
+        assert_eq!(core.wanted_hold(), Hold::WithNunchuk);
+        write(STACK, 1);
+        assert_eq!(core.wanted_hold(), Hold::Sideways);
     }
 
     #[test]

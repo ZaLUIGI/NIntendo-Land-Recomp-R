@@ -22,6 +22,9 @@ const DEVICE_TYPE: usize = 0x5C;
 const ERROR: usize = 0x5D;
 const POINTER_VALID: usize = 0x5E;
 const DATA_FORMAT: usize = 0x5F;
+const NUNCHUK_STICK: usize = 0x60;
+const NUNCHUK_ACCELERATION: usize = 0x68;
+const NUNCHUK_ACCELERATION_LENGTH: usize = 0x74;
 const TURNING: usize = 0xB0;
 const TURNED: usize = 0xBC;
 const DIRECTION: usize = 0xC8;
@@ -33,6 +36,8 @@ const POINTER_NOT_VISIBLE: u8 = 0;
 const POINTER_SEES_BOTH_LIGHTS: u8 = 2;
 /// Buttons, acceleration and pointer.
 const FORMAT_CORE_ACC_DPD: u8 = 2;
+/// The same with a Nunchuk's.
+const FORMAT_NUNCHUK_ACC_DPD: u8 = 5;
 
 /// A remote that lies still, face up, feels one g downwards.
 const AT_REST: [f32; 3] = [0.0, -1.0, 0.0];
@@ -53,6 +58,16 @@ const MAPPING: [(u32, u32); 11] = [
     (gamepad::HOME, remote::HOME),
 ];
 
+/// How the game wants the player to hold a remote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hold {
+    #[default]
+    Upright,
+    Sideways,
+    /// Upright, with a Nunchuk in the other hand.
+    WithNunchuk,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoteSample(pub [u8; REMOTE_SAMPLE_SIZE]);
 
@@ -70,6 +85,16 @@ impl RemoteSample {
     /// The buttons that came up since the read before.
     pub fn released(&self) -> u32 {
         self.word(RELEASED)
+    }
+
+    /// The same reading with a Nunchuk held still, its stick pushed right and
+    /// up.
+    pub fn with_nunchuk(mut self, (right, up): (f32, f32)) -> Self {
+        put_floats(&mut self, NUNCHUK_STICK, &[right, up]);
+        put_floats(&mut self, NUNCHUK_ACCELERATION, &AT_REST);
+        put_floats(&mut self, NUNCHUK_ACCELERATION_LENGTH, &[1.0]);
+        self.0[DATA_FORMAT] = FORMAT_NUNCHUK_ACC_DPD;
+        self
     }
 
     /// The same reading from a remote that is moved about.

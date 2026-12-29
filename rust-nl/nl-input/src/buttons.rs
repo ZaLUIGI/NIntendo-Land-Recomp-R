@@ -40,5 +40,7 @@ pub mod remote {
     pub const B: u32 = 0x0400;
     pub const A: u32 = 0x0800;
     pub const MINUS: u32 = 0x1000;
+    pub const NUNCHUK_Z: u32 = 0x2000;
+    pub const NUNCHUK_C: u32 = 0x4000;
     pub const HOME: u32 = 0x8000;
 }

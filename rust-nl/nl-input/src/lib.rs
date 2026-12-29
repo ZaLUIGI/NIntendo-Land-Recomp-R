@@ -17,4 +17,4 @@ pub use motion::MotionReading;
 pub use names::{Device, Input};
 pub use players::Players;
 pub use recording::{ParseError, Playback, Recorder};
-pub use remote::{REMOTE_SAMPLE_SIZE, RemoteSample, remote_from_gamepad};
+pub use remote::{Hold, REMOTE_SAMPLE_SIZE, RemoteSample, remote_from_gamepad};

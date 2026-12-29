@@ -1,7 +1,7 @@
 mod common;
 
 use common::TempDir;
-use nl_analyzer::{Controllers, GameConfig, load_game_config, parse_game_config};
+use nl_analyzer::{Controllers, GameConfig, WordRule, load_game_config, parse_game_config};
 
 const PROFILE: &str = r#"
 # A full profile.
@@ -97,10 +97,16 @@ fn whole_code_names_a_start_and_an_end() {
 }
 
 #[test]
-fn a_word_tells_when_remotes_are_sideways() {
-    let text = "project_name = \"x\"\n[sideways_remote]\naddress = 0x1000\nvalues = \"1, 0x4\"\n";
-    let sideways = parse(text).sideways_remote;
-    assert_eq!((sideways.address, sideways.values), (0x1000, vec![1, 4]));
+fn words_tell_how_remotes_are_held() {
+    let text = "project_name = \"x\"\n[sideways_remote]\npath = \"0x1000\"\nvalues = \"1, 0x4\"\n\
+                [nunchuk]\npath = \"0x2000, 20\"\nvalues = \"6\"\n";
+    let config = parse(text);
+    let rule = |path: &[u32], values: &[u32]| WordRule {
+        path: path.to_vec(),
+        values: values.to_vec(),
+    };
+    assert_eq!(config.sideways_remote, rule(&[0x1000], &[1, 4]));
+    assert_eq!(config.nunchuk, rule(&[0x2000, 20], &[6]));
 }
 
 #[test]

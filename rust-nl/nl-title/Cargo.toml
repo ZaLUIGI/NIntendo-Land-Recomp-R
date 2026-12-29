@@ -20,6 +20,7 @@ nl-ffi = { path = "../nl-ffi", optional = true }
 nl-files = { path = "../nl-files" }
 nl-guest = { path = "../nl-guest" }
 nl-gx2 = { path = "../nl-gx2" }
+nl-input = { path = "../nl-input" }
 nl-kernel = { path = "../nl-kernel" }
 nl-machine = { path = "../nl-machine" }
 nl-ppc = { path = "../nl-ppc" }

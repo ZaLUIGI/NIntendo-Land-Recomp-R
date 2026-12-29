@@ -17,7 +17,7 @@ pub use analysis::{
     UnresolvedCategory, analyze,
 };
 pub use config::{
-    Controllers, GameConfig, PortSettings, Target, load_game_config, parse_game_config,
+    Controllers, GameConfig, PortSettings, Target, WordRule, load_game_config, parse_game_config,
 };
 pub use error::{Error, Result};
 pub use execution_image::{ExecutionImage, ImportTarget, make_execution_image};

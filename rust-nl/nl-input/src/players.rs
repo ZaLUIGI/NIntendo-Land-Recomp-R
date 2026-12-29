@@ -5,7 +5,7 @@ use crate::bindings::{Action, Bindings};
 use crate::gamepad::GamepadSample;
 use crate::host::{HostInput, InputSettings};
 use crate::names::Input;
-use crate::remote::RemoteSample;
+use crate::remote::{Hold, RemoteSample};
 
 pub const MOST_PLAYERS: usize = 5;
 
@@ -115,10 +115,9 @@ impl Players {
         player < MOST_PLAYERS && (self.seated[player] || self.keyboard == player)
     }
 
-    /// `sideways` is how the game wants it held.
-    pub fn read_remote(&mut self, remote: usize, sideways: bool) -> Option<RemoteSample> {
+    pub fn read_remote(&mut self, remote: usize, hold: Hold) -> Option<RemoteSample> {
         self.has_remote(remote)
-            .then(|| self.inputs[remote + 1].remote_sample(sideways))
+            .then(|| self.inputs[remote + 1].remote_sample(hold))
     }
 }
 
@@ -154,7 +153,10 @@ mod tests {
         let mut players = with_keyboard(1);
         assert!(players.has_remote(0));
         players.key(SPACE, true);
-        assert_eq!(players.read_remote(0, false).unwrap().held(), remote::TWO);
+        assert_eq!(
+            players.read_remote(0, Hold::Upright).unwrap().held(),
+            remote::TWO
+        );
         assert_eq!(players.read_gamepad().held(), 0);
         assert_eq!(players.sit_down(), Some(0));
         assert_eq!(players.sit_down(), Some(2));
@@ -167,9 +169,12 @@ mod tests {
         let second = players.sit_down().unwrap();
         players.player(second).pad_button(EAST, true);
         assert_eq!(players.read_gamepad().held() & gamepad::A, 0);
-        assert_eq!(players.read_remote(0, false).unwrap().held(), remote::A);
+        assert_eq!(
+            players.read_remote(0, Hold::Upright).unwrap().held(),
+            remote::A
+        );
         players.leave(second);
-        assert!(players.read_remote(0, false).is_none());
+        assert!(players.read_remote(0, Hold::Upright).is_none());
     }
 
     #[test]
@@ -191,16 +196,19 @@ mod tests {
         players.sit_down();
         let second = players.sit_down().unwrap();
         players.player(second).pad_axis(1, i16::MIN);
-        let sideways = players.read_remote(0, true).unwrap();
+        let sideways = players.read_remote(0, Hold::Sideways).unwrap();
         assert_eq!((sideways.held(), sideways.0[0x5E]), (remote::RIGHT, 0));
-        assert_eq!(players.read_remote(0, false).unwrap().held(), remote::UP);
+        assert_eq!(
+            players.read_remote(0, Hold::Upright).unwrap().held(),
+            remote::UP
+        );
     }
 
     #[test]
     fn the_mouse_and_the_sticks_point_a_remote() {
         let mut players = with_keyboard(1);
         let point = |players: &mut Players| {
-            let sample = players.read_remote(0, false).unwrap().0;
+            let sample = players.read_remote(0, Hold::Upright).unwrap().0;
             assert_eq!(sample[0x5E], 2);
             [0x20, 0x24].map(|at| f32::from_be_bytes(sample[at..at + 4].try_into().unwrap()))
         };
@@ -211,6 +219,24 @@ mod tests {
             point(&mut players);
         }
         assert_eq!(point(&mut players), [0.5, -1.0]);
+    }
+
+    #[test]
+    fn the_left_stick_walks_with_the_nunchuk_and_does_not_point() {
+        let mut players = with_keyboard(1);
+        players.player(1).pad_axis(0, i16::MAX);
+        players.player(1).pad_axis(1, i16::MIN);
+        let sample = players.read_remote(0, Hold::WithNunchuk).unwrap().0;
+        let floats = |at: usize| f32::from_be_bytes(sample[at..at + 4].try_into().unwrap());
+        let (right, up) = (floats(0x60), floats(0x64));
+        assert!(right > 0.7 && up > 0.7, "{right} {up}");
+        assert!(right.hypot(up) < 1.01, "{right} {up}");
+        assert_eq!([floats(0x20), floats(0x24)], [0.0, 0.0]);
+        assert_eq!([0x68, 0x6C, 0x70, 0x74].map(floats), [0.0, -1.0, 0.0, 1.0]);
+        assert_eq!(sample[0x5F], 5);
+        let without = players.read_remote(0, Hold::Upright).unwrap().0;
+        assert_eq!(without[0x5F], 2);
+        assert_eq!(without[0x60..0x78], [0; 0x18]);
     }
 
     #[test]

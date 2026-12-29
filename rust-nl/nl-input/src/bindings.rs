@@ -8,7 +8,7 @@ use crate::names::{Device, Input};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Button(u32),
-    /// A push of the left stick, right and up positive.
+    /// A push of the left stick or the Nunchuk's, right and up positive.
     Left(i8, i8),
     Right(i8, i8),
     /// Moves the remote's pointer, right and up positive.
@@ -154,29 +154,25 @@ const REMOTE: &[Control] = &[
         "d-pad right, left stick right",
     ),
     (
-        "point_up",
-        Action::Point(0, 1),
-        "",
-        "left stick up, right stick up",
+        "nunchuk_c",
+        Action::Button(remote::NUNCHUK_C),
+        "c",
+        "left shoulder",
     ),
     (
-        "point_down",
-        Action::Point(0, -1),
-        "",
-        "left stick down, right stick down",
+        "nunchuk_z",
+        Action::Button(remote::NUNCHUK_Z),
+        "left shift",
+        "left trigger",
     ),
-    (
-        "point_left",
-        Action::Point(-1, 0),
-        "",
-        "left stick left, right stick left",
-    ),
-    (
-        "point_right",
-        Action::Point(1, 0),
-        "",
-        "left stick right, right stick right",
-    ),
+    ("nunchuk_up", Action::Left(0, 1), "w", "left stick up"),
+    ("nunchuk_down", Action::Left(0, -1), "s", "left stick down"),
+    ("nunchuk_left", Action::Left(-1, 0), "a", "left stick left"),
+    ("nunchuk_right", Action::Left(1, 0), "d", "left stick right"),
+    ("point_up", Action::Point(0, 1), "", "right stick up"),
+    ("point_down", Action::Point(0, -1), "", "right stick down"),
+    ("point_left", Action::Point(-1, 0), "", "right stick left"),
+    ("point_right", Action::Point(1, 0), "", "right stick right"),
     ("touch", Action::Touch, "mouse left", ""),
     ("tilt", Action::Tilt, "mouse right", ""),
 ];
@@ -277,9 +273,10 @@ mod tests {
     }
 
     #[test]
-    fn only_pointing_shares_its_inputs_at_first() {
+    fn only_the_nunchuk_stick_shares_its_inputs_at_first() {
         for bindings in [Bindings::gamepad(), Bindings::remote()] {
-            let apart = |pair: &(Action, Input)| !matches!(pair.0, Action::Point(..));
+            let is_remote = bindings == Bindings::remote();
+            let apart = |pair: &(Action, Input)| !(is_remote && matches!(pair.0, Action::Left(..)));
             let pairs = bindings.pairs().filter(apart);
             let mut inputs: Vec<_> = pairs.map(|pair| pair.1).collect();
             while let Some(input) = inputs.pop() {
