@@ -43,6 +43,9 @@ struct Lent {
     woken: bool,
 }
 
+/// Enough for a sound thread to do its work for one callback.
+const TURNS_AFTER_WAKING: u8 = 8;
+
 /// The thread that runs next, and the callback it starts with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Turn {
@@ -163,6 +166,13 @@ impl Machine {
     fn make_ready(&mut self, index: usize) {
         let thread = &mut self.threads[index];
         thread.wait = Wait::default();
+        if thread.state == NlThreadState::Waiting {
+            let by_sound = self
+                .active
+                .as_ref()
+                .is_some_and(|(_, callback)| !callback.alarm);
+            thread.turns_ahead = if by_sound { TURNS_AFTER_WAKING } else { 0 };
+        }
         thread.ready_order = self.ready_order;
         self.ready_order += 1;
         self.set_state(index, NlThreadState::Ready);
@@ -409,7 +419,15 @@ impl Machine {
         }
         self.queued
             .iter()
-            .position(|callback| callback.alarm || (thread_is_ready && !self.sound_protected))
+            .position(|callback| callback.alarm || (thread_is_ready && self.sound_may_go_on()))
+    }
+
+    /// On the console, time passes between two sound callbacks, in which the
+    /// threads that wait for the first one do their part.
+    fn sound_may_go_on(&self) -> bool {
+        let has_work =
+            |thread: &Thread| thread.turns_ahead > 0 && thread.state == NlThreadState::Ready;
+        !self.sound_protected && !self.threads.iter().any(has_work)
     }
 
     /// `callback` is the place in the queue of the one to start with.
@@ -419,6 +437,8 @@ impl Machine {
             self.active = Some((index, callback));
         }
         self.current = Some(index);
+        let turns = &mut self.threads[index].turns_ahead;
+        *turns = turns.saturating_sub(1);
         self.set_state(index, NlThreadState::Running);
         Turn {
             thread: self.threads[index].address,

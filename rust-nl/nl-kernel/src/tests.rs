@@ -398,3 +398,23 @@ fn a_thread_that_runs_a_callback_goes_ahead_of_its_core() {
     machine.end_turn(true);
     assert_eq!(machine.start_turn(&mut now), turn(3));
 }
+
+#[test]
+fn a_sound_callback_waits_for_the_thread_that_the_last_one_woke() {
+    let (mut machine, mut now) = (machine(2), 0);
+    machine.start_turn(&mut now);
+    machine.block(1, OBJECT);
+    machine.end_turn(true);
+    for argument in [7, 8] {
+        machine.queue_callback(HANDLER, argument, false);
+    }
+    assert_eq!(machine.start_turn(&mut now), turn_with(2, 7, 0, false));
+    machine.wake_waiters(OBJECT);
+    machine.end_callback();
+    machine.end_turn(true);
+
+    assert_eq!(machine.start_turn(&mut now), turn(1));
+    machine.block(1, OBJECT);
+    machine.end_turn(true);
+    assert_eq!(machine.start_turn(&mut now), turn_with(2, 8, 0, false));
+}

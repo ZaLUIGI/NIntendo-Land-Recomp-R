@@ -26,6 +26,9 @@ pub struct Thread {
     pub state: NlThreadState,
     /// Grows each time a thread becomes ready, so equals take turns.
     pub ready_order: u64,
+    /// Turns that the next sound callback leaves to this thread, which the
+    /// last one woke.
+    pub turns_ahead: u8,
     pub wait: Wait,
     pub timed_out: bool,
 }
@@ -46,6 +49,7 @@ impl Thread {
             pinned_core: NO_CORE,
             state: NlThreadState::Suspended,
             ready_order: 0,
+            turns_ahead: 0,
             wait: Wait::default(),
             timed_out: false,
         }
