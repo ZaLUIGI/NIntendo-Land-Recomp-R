@@ -51,11 +51,21 @@ pub struct StageData {
     pub(crate) textures: SmallList<(TextureId, usize), 16>,
 }
 
+/// What tells a draw from the others of its frame.
+#[derive(Clone, Copy, Default)]
+pub struct DrawKeys {
+    /// The same for the draws of two frames that show the same thing.
+    pub whole: u64,
+    /// Without the meshes and how often they are drawn, if there are textures.
+    pub by_textures: Option<u64>,
+    /// Without the textures, if the meshes are known.
+    pub by_meshes: Option<u64>,
+}
+
 /// One draw with everything it needs already on its way to the GPU.
 #[derive(Clone)]
 pub struct DrawStep {
-    /// The same for the draws of two frames that show the same thing.
-    pub key: u64,
+    pub keys: DrawKeys,
     pub attachments: Attachments,
     pub pipeline: Handle,
     pub viewport: sdl::Viewport,
@@ -148,7 +158,7 @@ impl Recording {
         if let Some(depth) = step.attachments.depth {
             self.written.entry(depth).or_insert(true);
         }
-        let same = self.draws.entry(step.key).or_default();
+        let same = self.draws.entry(step.keys.whole).or_default();
         same.push(self.steps.len());
         for (slot, words) in registers.into_iter().enumerate() {
             self.keep_registers(slot, words);
@@ -207,24 +217,66 @@ impl Recording {
     pub fn partners(&self, older: &Self) -> Vec<Option<usize>> {
         let mut partners = vec![None; self.steps.len()];
         for (key, steps) in &self.draws {
-            let Some(others) = older.draws.get(key) else {
-                continue;
-            };
-            let pairs = if (steps.len(), others.len()) == (1, 1) {
-                vec![Some(0)]
-            } else {
-                let new = steps.iter().map(|&step| self.placement(step));
-                let old = others.iter().map(|&step| older.placement(step));
-                let placements = Placements::new(&new.chain(old).collect::<Vec<_>>());
-                pair(steps.len(), others.len(), |new, old| {
-                    placements.distance(new, steps.len() + old)
-                })
-            };
-            for (&step, other) in steps.iter().zip(pairs) {
-                partners[step] = other.map(|other| others[other]);
+            if let Some(others) = older.draws.get(key) {
+                self.pair_draws(older, steps, others, &mut partners);
+            }
+        }
+        // A thing may get other textures, or a mesh that is new to the renderer.
+        for look in [
+            |keys: DrawKeys| keys.by_textures,
+            |keys: DrawKeys| keys.by_meshes,
+        ] {
+            let left = self.draws_by(look, |step, key| {
+                partners[step].is_none() && !older.draws.contains_key(&key)
+            });
+            let gone = older.draws_by(look, |_, key| !self.draws.contains_key(&key));
+            for (key, steps) in &left {
+                if let Some(others) = gone.get(key) {
+                    self.pair_draws(older, steps, others, &mut partners);
+                }
             }
         }
         partners
+    }
+
+    fn draws_by(
+        &self,
+        look: fn(DrawKeys) -> Option<u64>,
+        wanted: impl Fn(usize, u64) -> bool,
+    ) -> FastMap<u64, Vec<usize>> {
+        let mut found = FastMap::<_, Vec<_>>::default();
+        for (key, steps) in &self.draws {
+            for &step in steps.iter().filter(|&&step| wanted(step, *key)) {
+                let keys = self.draw_at(step).map(|(draw, _)| draw.keys);
+                if let Some(key) = keys.and_then(look) {
+                    found.entry(key).or_default().push(step);
+                }
+            }
+        }
+        found
+    }
+
+    /// Finds the partners of `steps` among the draws `others` of `older`.
+    fn pair_draws(
+        &self,
+        older: &Self,
+        steps: &[usize],
+        others: &[usize],
+        partners: &mut [Option<usize>],
+    ) {
+        let pairs = if (steps.len(), others.len()) == (1, 1) {
+            vec![Some(0)]
+        } else {
+            let new = steps.iter().map(|&step| self.placement(step));
+            let old = others.iter().map(|&step| older.placement(step));
+            let placements = Placements::new(&new.chain(old).collect::<Vec<_>>());
+            pair(steps.len(), others.len(), |new, old| {
+                placements.distance(new, steps.len() + old)
+            })
+        };
+        for (&step, other) in steps.iter().zip(pairs) {
+            partners[step] = other.map(|other| others[other]);
+        }
     }
 
     /// The data that places a draw in the scene.
@@ -263,9 +315,9 @@ mod tests {
     use super::*;
     use std::ptr::null_mut;
 
-    fn draw(key: u64) -> DrawStep {
+    fn draw(keys: DrawKeys) -> DrawStep {
         DrawStep {
-            key,
+            keys,
             attachments: Attachments {
                 colors: [(1, true); MAX_COLOR_TARGETS],
                 color_count: 1,
@@ -298,12 +350,46 @@ mod tests {
         }
     }
 
+    fn whole(whole: u64) -> DrawKeys {
+        DrawKeys {
+            whole,
+            ..DrawKeys::default()
+        }
+    }
+
     fn recording(keys: &[u64]) -> Recording {
+        recording_of(&keys.iter().copied().map(whole).collect::<Vec<_>>())
+    }
+
+    fn recording_of(keys: &[DrawKeys]) -> Recording {
         let mut recording = Recording::default();
-        for &key in keys {
-            recording.draw(draw(key), [&[], &[]]);
+        for &keys in keys {
+            recording.draw(draw(keys), [&[], &[]]);
         }
         recording
+    }
+
+    #[test]
+    fn a_thing_with_another_texture_or_mesh_finds_itself() {
+        let keys = |whole, by_textures, by_meshes| DrawKeys {
+            whole,
+            by_textures: Some(by_textures),
+            by_meshes: Some(by_meshes),
+        };
+        let older = recording_of(&[keys(1, 10, 100), keys(2, 20, 200), keys(3, 30, 300)]);
+        let newer = recording_of(&[keys(4, 20, 201), keys(5, 11, 100), keys(6, 31, 301)]);
+        assert_eq!(newer.partners(&older), [Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn a_draw_with_a_partner_is_not_given_to_another() {
+        let keys = |whole| DrawKeys {
+            by_textures: Some(10),
+            ..self::whole(whole)
+        };
+        let older = recording_of(&[keys(1)]);
+        let newer = recording_of(&[keys(1), keys(2)]);
+        assert_eq!(newer.partners(&older), [Some(0), None]);
     }
 
     #[test]
@@ -333,8 +419,8 @@ mod tests {
     fn registers_are_kept_once_while_they_stay_the_same() {
         let words = vec![5; REGISTER_WORDS];
         let mut recording = Recording::default();
-        recording.draw(draw(7), [&words, &words]);
-        recording.draw(draw(7), [&words, &words]);
+        recording.draw(draw(whole(7)), [&words, &words]);
+        recording.draw(draw(whole(7)), [&words, &words]);
         assert_eq!(recording.registers.len(), REGISTER_WORDS);
     }
 }

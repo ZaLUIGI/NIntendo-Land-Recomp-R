@@ -2,7 +2,7 @@
 
 use crate::api::{NlDraw, NlImage, NlStage, NlVertexStream};
 use crate::arena::{ARENA_BYTES, word_bytes};
-use crate::between::draw_key;
+use crate::between::draw_keys;
 use crate::pipelines::{MAX_COLOR_TARGETS, PipelineKey, SmallList};
 use crate::recording::{Attachments, DrawStep, REGISTER_WORDS, StageData, VertexData};
 use crate::rects;
@@ -309,7 +309,7 @@ impl Renderer {
         let [x, y, w, h, near, far] = draw.viewport;
         let [r, g, b, a] = draw.blend_constant;
         let step = DrawStep {
-            key: draw_key(draw, streams, [&vertex_textures, &pixel_textures]),
+            keys: draw_keys(draw, streams, [&vertex_textures, &pixel_textures]),
             pipeline,
             viewport: sdl::Viewport {
                 x,

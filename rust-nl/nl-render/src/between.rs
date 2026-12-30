@@ -10,7 +10,7 @@ use crate::convert::FIRST;
 use crate::fast_hash::FastMap;
 use crate::gpu::{Gpu, TextureShape, View};
 use crate::pipelines::SmallList;
-use crate::recording::{DrawStep, Recording, Step, VertexData};
+use crate::recording::{DrawKeys, DrawStep, Recording, Step, VertexData};
 use crate::renderer::{Renderer, TextureId};
 use crate::sdl;
 
@@ -468,27 +468,36 @@ impl Between {
     }
 }
 
-/// What tells a draw from the others of its frame.
-pub fn draw_key(
+pub fn draw_keys(
     draw: &NlDraw,
     streams: &[NlVertexStream],
     textures: [&[(TextureId, usize)]; 2],
-) -> u64 {
+) -> DrawKeys {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    (draw.vertex.shader.id, draw.pixel.shader.id).hash(&mut hasher);
-    (draw.index_count, draw.instance_count).hash(&mut hasher);
-    textures.hash(&mut hasher);
-    // Shadows have no textures, only their meshes tell them apart.
-    for stream in streams.iter().filter(|stream| stream.kept) {
-        stream.place.hash(&mut hasher);
-    }
+    let mut look = std::hash::DefaultHasher::new();
+    (draw.vertex.shader.id, draw.pixel.shader.id).hash(&mut look);
+    draw.index_count.hash(&mut look);
     let address = |image: &NlImage| image.bound.then_some(image.address);
     for image in &draw.colors {
-        address(image).hash(&mut hasher);
+        address(image).hash(&mut look);
     }
-    address(&draw.depth).hash(&mut hasher);
-    hasher.finish()
+    address(&draw.depth).hash(&mut look);
+    let mut by_textures = look.clone();
+    textures.hash(&mut by_textures);
+    // Shadows have no textures, only their meshes tell them apart.
+    let mut whole = by_textures.clone();
+    let kept = || streams.iter().filter(|stream| stream.kept);
+    for stream in kept() {
+        stream.place.hash(&mut look);
+        stream.place.hash(&mut whole);
+    }
+    draw.instance_count.hash(&mut whole);
+    let has_textures = textures.iter().any(|stage| !stage.is_empty());
+    DrawKeys {
+        whole: whole.finish(),
+        by_textures: has_textures.then(|| by_textures.finish()),
+        by_meshes: kept().next().map(|_| look.finish()),
+    }
 }
 
 #[cfg(test)]
