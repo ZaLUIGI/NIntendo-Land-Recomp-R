@@ -2,6 +2,7 @@
 //! frame.
 
 use crate::api::NlStageParameters;
+use crate::blend::distance;
 use crate::fast_hash::FastMap;
 use crate::pipelines::{MAX_COLOR_TARGETS, SmallList};
 use crate::renderer::TextureId;
@@ -125,9 +126,8 @@ pub struct Recording {
     pub written: FastMap<TextureId, bool>,
     /// Textures the game is done with, which the steps may still need.
     pub released: Vec<TextureId>,
-    /// The step of the nth draw with a key.
-    draws: FastMap<(u64, u32), usize>,
-    counts: FastMap<u64, u32>,
+    /// The steps of the draws with a key, in order.
+    draws: FastMap<u64, Vec<usize>>,
 }
 
 impl Recording {
@@ -139,7 +139,6 @@ impl Recording {
         self.written.clear();
         self.released.clear();
         self.draws.clear();
-        self.counts.clear();
     }
 
     pub fn draw(&mut self, step: DrawStep, registers: [&[u32]; 2]) {
@@ -149,9 +148,8 @@ impl Recording {
         if let Some(depth) = step.attachments.depth {
             self.written.entry(depth).or_insert(true);
         }
-        let count = self.counts.entry(step.key).or_default();
-        self.draws.insert((step.key, *count), self.steps.len());
-        *count += 1;
+        let same = self.draws.entry(step.key).or_default();
+        same.push(self.steps.len());
         for (slot, words) in registers.into_iter().enumerate() {
             self.keep_registers(slot, words);
         }
@@ -208,22 +206,55 @@ impl Recording {
     /// each step. With one more or fewer of the same kind there is no telling
     /// which is which.
     pub fn partners(&self, older: &Self) -> Vec<Option<usize>> {
-        let mut counts: FastMap<u64, u32> = FastMap::default();
-        self.steps
-            .iter()
-            .map(|step| {
-                let Step::Draw(draw, _) = step else {
-                    return None;
+        let mut partners = vec![None; self.steps.len()];
+        for (key, steps) in &self.draws {
+            let Some(others) = older.draws.get(key) else {
+                continue;
+            };
+            if others.len() == steps.len() {
+                self.pair_nearest(steps, older, others.clone(), &mut partners);
+            }
+        }
+        partners
+    }
+
+    /// Things that look the same may come in another order in each frame, so
+    /// the partner is the one that is the nearest.
+    fn pair_nearest(
+        &self,
+        steps: &[usize],
+        older: &Self,
+        mut others: Vec<usize>,
+        partners: &mut [Option<usize>],
+    ) {
+        for (at, &step) in steps.iter().enumerate() {
+            let mut least = f32::INFINITY;
+            // The one at the same place in the order wins a tie.
+            for other in at..others.len() {
+                let apart = match others.len() {
+                    1 => 0.0,
+                    _ => distance(older.placement(others[other]), self.placement(step)),
                 };
-                if self.counts.get(&draw.key) != older.counts.get(&draw.key) {
-                    return None;
+                if apart < least {
+                    least = apart;
+                    others.swap(at, other);
                 }
-                let count = counts.entry(draw.key).or_default();
-                let place = (draw.key, *count);
-                *count += 1;
-                older.draws.get(&place).copied()
-            })
-            .collect()
+                if least == 0.0 {
+                    break;
+                }
+            }
+            partners[step] = Some(others[at]);
+        }
+    }
+
+    /// The data that places a draw in the scene.
+    fn placement(&self, index: usize) -> &[u8] {
+        let vertex_stage = self
+            .draw_at(index)
+            .and_then(|(draw, _)| draw.stages[0].as_ref());
+        vertex_stage
+            .and_then(|stage| stage.blocks)
+            .map_or(&[], |place| self.part(place))
     }
 
     pub fn draw_at(&self, index: usize) -> Option<(&DrawStep, [usize; 2])> {
@@ -300,6 +331,34 @@ mod tests {
         let older = recording(&[7, 8, 7]);
         let newer = recording(&[8, 7, 7, 9]);
         assert_eq!(newer.partners(&older), [Some(1), Some(0), Some(2), None]);
+    }
+
+    /// A frame with the same thing at several places.
+    fn placed(places: &[f32]) -> Recording {
+        let mut recording = Recording::default();
+        for place in places {
+            let start = recording.bytes.len() as u32;
+            recording.bytes.extend(place.to_le_bytes());
+            let mut step = draw(7);
+            step.stages[0] = Some(StageData {
+                parameters: NlStageParameters {
+                    block_base: [0; 16],
+                    values: [0.0; 4],
+                },
+                buffer: null_mut(),
+                blocks: Some((start, 4)),
+                textures: SmallList::new(),
+            });
+            recording.draw(step, [&[], &[]]);
+        }
+        recording
+    }
+
+    #[test]
+    fn things_that_look_the_same_pair_with_the_nearest() {
+        let older = placed(&[100.0, -50.0, 3.0]);
+        let newer = placed(&[4.0, 101.0, -51.0]);
+        assert_eq!(newer.partners(&older), [Some(2), Some(0), Some(1)]);
     }
 
     #[test]

@@ -305,10 +305,11 @@ impl Renderer {
             buffer: self.batch.buffer(),
             offset: self.batch.push(word_bytes(geometry.indices())),
         };
+        let streams = unsafe { slice(draw.streams, draw.stream_count as usize) };
         let [x, y, w, h, near, far] = draw.viewport;
         let [r, g, b, a] = draw.blend_constant;
         let step = DrawStep {
-            key: draw_key(draw, [&vertex_textures, &pixel_textures]),
+            key: draw_key(draw, streams, [&vertex_textures, &pixel_textures]),
             pipeline,
             viewport: sdl::Viewport {
                 x,

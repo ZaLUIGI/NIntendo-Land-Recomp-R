@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::api::{NlDraw, NlImage};
+use crate::api::{NlDraw, NlImage, NlVertexStream};
 use crate::arena::{Batch, FRAMES_IN_FLIGHT, word_bytes};
 use crate::blend::{blend, picks_another};
 use crate::convert::FIRST;
@@ -469,12 +469,20 @@ impl Between {
 }
 
 /// What tells a draw from the others of its frame.
-pub fn draw_key(draw: &NlDraw, textures: [&[(TextureId, usize)]; 2]) -> u64 {
+pub fn draw_key(
+    draw: &NlDraw,
+    streams: &[NlVertexStream],
+    textures: [&[(TextureId, usize)]; 2],
+) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     (draw.vertex.shader.id, draw.pixel.shader.id).hash(&mut hasher);
     (draw.index_count, draw.instance_count).hash(&mut hasher);
     textures.hash(&mut hasher);
+    // Shadows have no textures, only their meshes tell them apart.
+    for stream in streams.iter().filter(|stream| stream.kept) {
+        stream.place.hash(&mut hasher);
+    }
     let address = |image: &NlImage| image.bound.then_some(image.address);
     for image in &draw.colors {
         address(image).hash(&mut hasher);

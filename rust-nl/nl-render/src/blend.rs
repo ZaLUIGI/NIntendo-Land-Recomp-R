@@ -36,6 +36,17 @@ pub fn blend(from: &[u8], to: &[u8], part: f32, out: &mut Vec<u8>) {
     }
 }
 
+/// How far the numbers of two lists are from each other.
+pub fn distance(from: &[u8], to: &[u8]) -> f32 {
+    let (from, to) = (from.as_chunks::<4>().0, to.as_chunks::<4>().0);
+    let apart = |(a, b): (&[u8; 4], &[u8; 4])| {
+        let (a, b) = (u32::from_le_bytes(*a), u32::from_le_bytes(*b));
+        let numbers = mask(is_number(a) & is_number(b));
+        (f32::from_bits(a & numbers) - f32::from_bits(b & numbers)).abs()
+    };
+    from.iter().zip(to).map(apart).sum()
+}
+
 /// Whether these are texture coordinates that went to another part of the
 /// texture, as those of a digit do when it counts on.
 pub fn picks_another(from: &[u8], to: &[u8]) -> bool {
@@ -79,6 +90,14 @@ mod tests {
     fn what_is_no_float_is_the_new_one() {
         assert_eq!(half(3, 9), 9);
         assert_eq!(half(1.0f32.to_bits(), 0xFFFF_FFFF), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn distance_adds_up_numbers_only() {
+        let bytes = |words: [u32; 3]| words.map(u32::to_le_bytes).concat();
+        let from = bytes([1.0f32.to_bits(), 2.0f32.to_bits(), 3]);
+        let to = bytes([4.0f32.to_bits(), 1.0f32.to_bits(), 9]);
+        assert_eq!(distance(&from, &to), 4.0);
     }
 
     #[test]
