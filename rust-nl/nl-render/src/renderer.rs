@@ -1,7 +1,7 @@
 //! The renderer's state and the textures it owns.
 
 use crate::api::{NlRenderConfig, NlShader, NlSpirv};
-use crate::arena::{ARENA_BYTES, Batch, word_bytes};
+use crate::arena::{ARENA_BYTES, Batch};
 use crate::audio::Audio;
 use crate::between::Between;
 use crate::gpu::{Gpu, TextureShape, View};
@@ -10,7 +10,7 @@ use crate::pipelines::Pipelines;
 use crate::screen::Screens;
 use crate::sdl::{self, Handle};
 use crate::targets::Targets;
-use crate::textures::{Cache, hash_bytes};
+use crate::textures::Cache;
 use crate::title::window_title;
 use crate::vertices::KeptVertices;
 use nl_settings::Settings;
@@ -175,19 +175,17 @@ impl Renderer {
         Ok(renderer)
     }
 
-    /// Makes the pipelines of former runs while the game starts. `pack` are the
-    /// words of all shaders, and `find` gives a vertex shader or a pixel shader.
+    /// Makes the pipelines of former runs while the game starts. `find` gives
+    /// a vertex shader or a pixel shader.
     ///
     /// # Safety
     /// The words of the shaders found must be readable.
     pub unsafe fn make_pipelines_ahead(
         &mut self,
         path: &Path,
-        pack: &[u32],
         find: impl Fn(&[u8; 16], bool) -> Option<NlShader>,
     ) {
-        let shaders = hash_bytes(0, word_bytes(pack));
-        unsafe { self.pipelines.make_ahead(self.gpu, path, shaders, find) };
+        unsafe { self.pipelines.make_ahead(self.gpu, path, find) };
     }
 
     /// A PC without a gamepad or a sound device still plays.

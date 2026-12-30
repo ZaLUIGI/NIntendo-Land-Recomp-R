@@ -1,6 +1,7 @@
 //! Shaders, pipelines and samplers, each made once.
 
 use crate::api::{NlDepthBias, NlPipelineState, NlSampler, NlShader};
+use crate::arena::word_bytes;
 use crate::fast_hash::FastMap;
 use crate::gpu::Gpu;
 use crate::made_ahead::{MadeAhead, Wanted};
@@ -8,6 +9,7 @@ use crate::recipes::Recipes;
 use crate::renderer::words;
 use crate::sdl::{self, Handle};
 use crate::state::{blend_state, compare_op, primitive, sampler_info, stencil_face};
+use crate::textures::hash_bytes;
 
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
@@ -121,7 +123,8 @@ pub struct PipelineKey {
 type SamplerKey = ([u8; 8], [u32; 4], bool);
 
 pub struct Pipelines {
-    shaders: FastMap<([u8; 16], i32), Handle>,
+    /// Each with the hash of its code.
+    shaders: FastMap<([u8; 16], i32), (Handle, u64)>,
     pipelines: FastMap<PipelineKey, Handle>,
     samplers: FastMap<SamplerKey, Handle>,
     pub swizzle_vertex: Handle,
@@ -158,8 +161,8 @@ impl Pipelines {
     }
 
     /// Makes the pipelines noted in the file at `path` ahead, and notes new
-    /// ones there. A title also plays without the file. `find` gives a
-    /// vertex shader or a pixel shader, and `shaders` tells sets of them apart.
+    /// ones there. One whose shaders have changed is left out. A title also
+    /// plays without the file. `find` gives a vertex shader or a pixel shader.
     ///
     /// # Safety
     /// The words of the shaders found must be readable.
@@ -167,27 +170,29 @@ impl Pipelines {
         &mut self,
         gpu: Gpu,
         path: &Path,
-        shaders: u64,
         find: impl Fn(&[u8; 16], bool) -> Option<NlShader>,
     ) {
-        let Ok((recipes, keys)) = Recipes::open(path, shaders) else {
+        let Ok((recipes, noted)) = Recipes::open(path) else {
             return;
         };
         self.recipes = Some(recipes);
-        let empty = self.empty_fragment;
-        let mut shader = |id: [u8; 16], stage| {
-            let found = find(&id, stage == sdl::STAGE_VERTEX)?;
+        let mut make = |id: &[u8; 16], stage| {
+            let found = find(id, stage == sdl::STAGE_VERTEX)?;
             unsafe { self.shader(gpu, &found, stage) }.ok()
         };
-        let wanted = |key: PipelineKey| {
-            let vertex = shader(key.vertex, sdl::STAGE_VERTEX)?;
-            let pixel = match key.pixel {
-                Some(id) => shader(id, sdl::STAGE_FRAGMENT)?,
-                None => empty,
-            };
-            Some(Wanted { key, vertex, pixel })
+        let wanted = |(key, code): (PipelineKey, u64)| {
+            make(&key.vertex, sdl::STAGE_VERTEX)?;
+            if let Some(pixel) = &key.pixel {
+                make(pixel, sdl::STAGE_FRAGMENT)?;
+            }
+            Some((key, code))
         };
-        let wanted = keys.into_iter().filter_map(wanted).collect();
+        let made: Vec<_> = noted.into_iter().filter_map(wanted).collect();
+        let wanted = |(key, code)| {
+            let (vertex, pixel, now) = self.shaders_of(&key);
+            (code == now).then_some(Wanted { key, vertex, pixel })
+        };
+        let wanted = made.into_iter().filter_map(wanted).collect();
         self.ahead = Some(MadeAhead::start(gpu, wanted));
     }
 
@@ -199,18 +204,31 @@ impl Pipelines {
         shader: &NlShader,
         stage: i32,
     ) -> Result<Handle, String> {
-        if let Some(&handle) = self.shaders.get(&(shader.id, stage)) {
+        if let Some(&(handle, _)) = self.shaders.get(&(shader.id, stage)) {
             return Ok(handle);
         }
+        let code = unsafe { words(&shader.code) };
         let handle = gpu.shader(
-            unsafe { words(&shader.code) },
+            code,
             stage,
             shader.sampler_count,
             shader.storage_count,
             STAGE_UNIFORM_BUFFERS,
         )?;
-        self.shaders.insert((shader.id, stage), handle);
+        let hash = hash_bytes(0, word_bytes(code));
+        self.shaders.insert((shader.id, stage), (handle, hash));
         Ok(handle)
+    }
+
+    /// The vertex and the pixel shader, both made already, and the hash of
+    /// their code.
+    fn shaders_of(&self, key: &PipelineKey) -> (Handle, Handle, u64) {
+        let (vertex, code) = self.shaders[&(key.vertex, sdl::STAGE_VERTEX)];
+        let Some(id) = key.pixel else {
+            return (vertex, self.empty_fragment, code);
+        };
+        let (pixel, pixel_code) = self.shaders[&(id, sdl::STAGE_FRAGMENT)];
+        (vertex, pixel, hash_bytes(code, &pixel_code.to_le_bytes()))
     }
 
     pub fn pipeline(&mut self, gpu: Gpu, key: &PipelineKey) -> Result<Handle, String> {
@@ -223,14 +241,11 @@ impl Pipelines {
                 return Ok(handle);
             }
         }
-        let vertex = self.shaders[&(key.vertex, sdl::STAGE_VERTEX)];
-        let pixel = key.pixel.map_or(self.empty_fragment, |id| {
-            self.shaders[&(id, sdl::STAGE_FRAGMENT)]
-        });
+        let (vertex, pixel, code) = self.shaders_of(key);
         let handle = build(gpu, key, vertex, pixel)?;
         self.pipelines.insert(key.clone(), handle);
         if let Some(recipes) = &mut self.recipes {
-            recipes.add(key);
+            recipes.add(key, code);
         }
         Ok(handle)
     }
@@ -279,7 +294,8 @@ impl Pipelines {
                 self.block_fragment,
                 self.empty_fragment,
             ];
-            for &shader in self.shaders.values().chain(&fixed) {
+            let made = self.shaders.values().map(|(handle, _)| handle);
+            for &shader in made.chain(&fixed) {
                 sdl::SDL_ReleaseGPUShader(gpu.device, shader);
             }
             for &sampler in self.samplers.values() {

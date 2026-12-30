@@ -10,70 +10,70 @@ use crate::api::{NlBlend, NlDepthBias, NlPipelineState, NlStencilFace};
 use crate::fast_hash::{FastHasher, FastMap};
 use crate::pipelines::{MAX_COLOR_TARGETS, PipelineKey, SmallList};
 
-const MAGIC: [u8; 8] = *b"NLPIPE01";
-const HEADER_BYTES: usize = 16;
+const MAGIC: [u8; 8] = *b"NLPIPE02";
 const MOST_ATTRIBUTES: usize = 32;
 const SHADERS_BYTES: usize = 33;
 const STATE_BYTES: usize = 94;
 const ATTRIBUTES_BYTES: usize = 1 + 5 * MOST_ATTRIBUTES;
 const TARGETS_BYTES: usize = 1 + 5 * MAX_COLOR_TARGETS + 5;
 const KEY_BYTES: usize = SHADERS_BYTES + STATE_BYTES + ATTRIBUTES_BYTES + TARGETS_BYTES;
-/// A key and its checksum.
-const RECORD_BYTES: usize = KEY_BYTES + 8;
+/// A key and the hash of its shaders, which a checksum follows.
+const SUMMED_BYTES: usize = KEY_BYTES + 8;
+const RECORD_BYTES: usize = SUMMED_BYTES + 8;
+
+/// A pipeline, and the hash of the code that its shaders had.
+type Recipe = (PipelineKey, u64);
 
 /// Takes one new pipeline after the other.
 pub struct Recipes {
     file: File,
-    noted: FastMap<PipelineKey, ()>,
+    noted: FastMap<PipelineKey, u64>,
 }
 
 impl Recipes {
-    /// Also gives the pipelines of the file, oldest first. A file made for
-    /// other shaders, which `shaders` tells apart, starts over.
-    pub fn open(path: &Path, shaders: u64) -> std::io::Result<(Self, Vec<PipelineKey>)> {
+    /// Also gives the pipelines of the file, oldest first. A file of another
+    /// format starts over.
+    pub fn open(path: &Path) -> std::io::Result<(Self, Vec<Recipe>)> {
         let mut options = File::options();
         let mut file = options.read(true).write(true).create(true).open(path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
-        let mut header = [0; HEADER_BYTES];
-        header[..8].copy_from_slice(&MAGIC);
-        header[8..].copy_from_slice(&shaders.to_le_bytes());
-        let records = bytes.strip_prefix(&header).unwrap_or(&[]);
+        let records = bytes.strip_prefix(&MAGIC).unwrap_or(&[]);
         let (records, _) = records.as_chunks::<RECORD_BYTES>();
-        if !bytes.starts_with(&header) {
+        if !bytes.starts_with(&MAGIC) {
             file.set_len(0)?;
             file.rewind()?;
-            file.write_all(&header)?;
+            file.write_all(&MAGIC)?;
         }
-        let end = HEADER_BYTES + records.len() * RECORD_BYTES;
+        let end = MAGIC.len() + records.len() * RECORD_BYTES;
         // A record cut short by a crash would shift all that follow.
         file.set_len(end as u64)?;
         file.seek(SeekFrom::Start(end as u64))?;
         let mut noted = FastMap::default();
-        let is_new = |key: &PipelineKey| noted.insert(key.clone(), ()).is_none();
-        let keys = records.iter().filter_map(read).filter(is_new).collect();
-        Ok((Self { file, noted }, keys))
+        let is_new = |(key, code): &Recipe| noted.insert(key.clone(), *code) != Some(*code);
+        let recipes = records.iter().filter_map(read).filter(is_new).collect();
+        Ok((Self { file, noted }, recipes))
     }
 
     /// A pipeline that cannot be kept is only made later again.
-    pub fn add(&mut self, key: &PipelineKey) {
-        if self.noted.insert(key.clone(), ()).is_some() {
+    pub fn add(&mut self, key: &PipelineKey, code: u64) {
+        if self.noted.insert(key.clone(), code) == Some(code) {
             return;
         }
-        if let Some(record) = write(key) {
+        if let Some(record) = write(key, code) {
             let _ = self.file.write_all(&record);
         }
     }
 }
 
-fn checksum(key: &[u8]) -> [u8; 8] {
+fn checksum(summed: &[u8]) -> [u8; 8] {
     let mut hasher = FastHasher::default();
-    hasher.write(key);
+    hasher.write(summed);
     hasher.finish().to_le_bytes()
 }
 
 /// None for more attributes than a record has room for.
-fn write(key: &PipelineKey) -> Option<Vec<u8>> {
+fn write(key: &PipelineKey, code: u64) -> Option<Vec<u8>> {
     if key.attributes.len() > MOST_ATTRIBUTES {
         return None;
     }
@@ -95,6 +95,7 @@ fn write(key: &PipelineKey) -> Option<Vec<u8>> {
     }
     out.push(u8::from(key.depth.is_some()));
     out.extend(key.depth.unwrap_or_default().to_le_bytes());
+    out.extend(code.to_le_bytes());
     let sum = checksum(&out);
     out.extend(sum);
     Some(out)
@@ -152,12 +153,12 @@ impl Fields<'_> {
 }
 
 /// None for a damaged record.
-fn read(record: &[u8; RECORD_BYTES]) -> Option<PipelineKey> {
-    let (key, sum) = record.split_at(KEY_BYTES);
-    if sum != checksum(key) {
+fn read(record: &[u8; RECORD_BYTES]) -> Option<Recipe> {
+    let (summed, sum) = record.split_at(SUMMED_BYTES);
+    if sum != checksum(summed) {
         return None;
     }
-    let mut fields = Fields(key);
+    let mut fields = Fields(summed);
     let vertex = fields.take()?;
     let has_pixel = fields.flag()?;
     let pixel = fields.take()?;
@@ -177,7 +178,8 @@ fn read(record: &[u8; RECORD_BYTES]) -> Option<PipelineKey> {
     }
     let has_depth = fields.flag()?;
     let depth = i32::from_le_bytes(fields.take()?);
-    Some(PipelineKey {
+    let code = u64::from_le_bytes(fields.take()?);
+    let key = PipelineKey {
         vertex,
         pixel: has_pixel.then_some(pixel),
         state,
@@ -185,7 +187,8 @@ fn read(record: &[u8; RECORD_BYTES]) -> Option<PipelineKey> {
         colors,
         color_count,
         depth: has_depth.then_some(depth),
-    })
+    };
+    Some((key, code))
 }
 
 fn read_state(fields: &mut Fields) -> Option<NlPipelineState> {
@@ -332,50 +335,53 @@ mod tests {
         }
     }
 
-    fn opened(file: &TempFile, shaders: u64) -> (Recipes, Vec<PipelineKey>) {
-        Recipes::open(&file.0, shaders).unwrap()
+    fn opened(file: &TempFile) -> (Recipes, Vec<Recipe>) {
+        Recipes::open(&file.0).unwrap()
     }
 
     #[test]
     fn pipelines_come_back_in_order() {
         let file = TempFile::new("order");
-        let (mut recipes, none) = opened(&file, 1);
+        let (mut recipes, none) = opened(&file);
         assert!(none.is_empty());
-        recipes.add(&key(0));
-        recipes.add(&key(9));
-        recipes.add(&key(0));
+        recipes.add(&key(0), 7);
+        recipes.add(&key(9), 8);
+        recipes.add(&key(0), 7);
         drop(recipes);
-        let (mut recipes, both) = opened(&file, 1);
-        assert!(both == [key(0), key(9)]);
-        recipes.add(&key(20));
+        let (mut recipes, both) = opened(&file);
+        assert!(both == [(key(0), 7), (key(9), 8)]);
+        recipes.add(&key(20), 9);
         drop(recipes);
-        assert!(opened(&file, 1).1 == [key(0), key(9), key(20)]);
+        assert!(opened(&file).1 == [(key(0), 7), (key(9), 8), (key(20), 9)]);
     }
 
     #[test]
-    fn other_shaders_start_over() {
+    fn a_pipeline_is_noted_again_when_its_shaders_change() {
         let file = TempFile::new("shaders");
-        opened(&file, 1).0.add(&key(4));
-        assert!(opened(&file, 2).1.is_empty());
-        assert!(opened(&file, 1).1.is_empty());
+        opened(&file).0.add(&key(4), 1);
+        let (mut recipes, _) = opened(&file);
+        recipes.add(&key(4), 2);
+        recipes.add(&key(4), 2);
+        drop(recipes);
+        assert!(opened(&file).1 == [(key(4), 1), (key(4), 2)]);
     }
 
     #[test]
     fn a_damaged_record_is_left_out_and_a_short_one_cut_off() {
         let file = TempFile::new("damaged");
-        let (mut recipes, _) = opened(&file, 1);
-        recipes.add(&key(1));
-        recipes.add(&key(2));
-        recipes.add(&key(3));
+        let (mut recipes, _) = opened(&file);
+        recipes.add(&key(1), 1);
+        recipes.add(&key(2), 1);
+        recipes.add(&key(3), 1);
         drop(recipes);
         let mut bytes = std::fs::read(&file.0).unwrap();
-        bytes[HEADER_BYTES + 5] ^= 1;
+        bytes[MAGIC.len() + 5] ^= 1;
         bytes.pop();
         std::fs::write(&file.0, &bytes).unwrap();
-        let (mut recipes, left) = opened(&file, 1);
-        assert!(left == [key(2)]);
-        recipes.add(&key(5));
+        let (mut recipes, left) = opened(&file);
+        assert!(left == [(key(2), 1)]);
+        recipes.add(&key(5), 1);
         drop(recipes);
-        assert!(opened(&file, 1).1 == [key(2), key(5)]);
+        assert!(opened(&file).1 == [(key(2), 1), (key(5), 1)]);
     }
 }

@@ -45,7 +45,7 @@ fn make_pipelines_ahead(renderer: &mut Renderer, pack: &ShaderPack, shader_pack:
         Some(renderer_shader(*id, found.spirv, found.interface))
     };
     // SAFETY: the shaders found lie in the pack.
-    unsafe { renderer.make_pipelines_ahead(&path, pack.words(), find) };
+    unsafe { renderer.make_pipelines_ahead(&path, find) };
 }
 
 impl Display {

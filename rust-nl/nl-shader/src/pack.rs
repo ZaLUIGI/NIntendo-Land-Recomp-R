@@ -96,11 +96,6 @@ impl ShaderPack {
         Ok(Self { words, records })
     }
 
-    /// The whole file.
-    pub fn words(&self) -> &[u32] {
-        &self.words
-    }
-
     pub fn len(&self) -> usize {
         self.records.len()
     }
