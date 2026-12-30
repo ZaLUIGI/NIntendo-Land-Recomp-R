@@ -86,12 +86,16 @@ pub fn set_uniform_registers(
     if count == 0 {
         return Ok(());
     }
-    let byte_len = count as usize * 4;
-    let mut raw = [0u8; UNIFORM_REG_COUNT * 4];
-    let slice = &mut raw[..byte_len];
-    memory.read(data, slice)?;
-    for (index, chunk) in slice.as_chunks::<4>().0.iter().enumerate() {
-        registers[offset as usize + index] = u32::from_be_bytes(*chunk);
+    memory.check(data, count * 4, NlAccess::Read)?;
+    let mut raw = [[0; 4]; 16];
+    let mut source = data;
+    for part in registers[offset as usize..][..count as usize].chunks_mut(raw.len()) {
+        let raw = &mut raw[..part.len()];
+        memory.read(source, raw.as_flattened_mut())?;
+        for (register, bytes) in part.iter_mut().zip(raw) {
+            *register = u32::from_be_bytes(*bytes);
+        }
+        source += part.len() as u32 * 4;
     }
     Ok(())
 }

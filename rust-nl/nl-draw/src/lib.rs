@@ -17,6 +17,7 @@ mod pace;
 mod primitives;
 mod shaders;
 mod sound;
+mod stage_copy;
 mod stages;
 mod state;
 mod streams;

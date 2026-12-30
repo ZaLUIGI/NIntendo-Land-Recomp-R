@@ -10,7 +10,8 @@ use nl_gx2::Gx2;
 
 use crate::capture::{Capture, Captured};
 use crate::display::Display;
-use crate::events::{DrawCopy, draw_state};
+use crate::events::{Settings, draw_state};
+use crate::stage_copy::{Changes, StageCopies};
 
 /// The game's memory as the display's thread reads it.
 pub type SharedMemory = Box<dyn Memory + Send>;
@@ -22,7 +23,8 @@ const MOST_WAITING: usize = 2048;
 
 struct Draw {
     shaders: (u32, u32),
-    copy: DrawCopy,
+    settings: Settings,
+    changes: Changes,
     targets: Capture,
 }
 
@@ -97,20 +99,22 @@ impl Worker {
 
     /// `memory` holds the descriptions of the targets, which the game may
     /// change right after the call.
-    pub fn draw(&self, gx2: &Gx2, memory: &dyn Memory, shaders: (u32, u32)) {
+    pub fn draw(&self, gx2: &mut Gx2, memory: &dyn Memory, shaders: (u32, u32)) {
         let mut draw = match self.spent.try_recv() {
             Ok(mut draw) => {
-                draw.copy.set(gx2);
+                draw.settings = Settings::of(&gx2.state);
                 draw
             }
             Err(_) => Box::new(Draw {
                 shaders,
-                copy: DrawCopy::of(gx2),
+                settings: Settings::of(&gx2.state),
+                changes: Changes::default(),
                 targets: Capture::default(),
             }),
         };
         draw.shaders = shaders;
-        draw.targets.take(memory, draw.copy.targets());
+        draw.changes.take(gx2);
+        draw.targets.take(memory, draw.settings.targets());
         self.send(Command::Draw(draw));
     }
 }
@@ -151,14 +155,16 @@ fn run(
     waiting: &Receiver<Command>,
     done: &Sender<Box<Draw>>,
 ) {
+    let mut stages = StageCopies::default();
     while let Some(command) = next_command(&mut display, waiting) {
         display.keep_answering();
         match command {
             Command::Draw(draw) => {
-                let state = draw_state(&draw.copy);
+                draw.changes.apply(&mut stages);
+                let state = draw_state(&draw.settings, &stages);
                 let memory = Captured::new(&draw.targets, &*memory);
-                // SAFETY: the pointers lead into the draw, which stays as it
-                // is until it is sent back.
+                // SAFETY: the pointers lead into the draw and the stages, which
+                // stay as they are until it is sent back.
                 unsafe { display.draw(&memory, &state, draw.shaders) };
                 let _ = done.send(draw);
             }

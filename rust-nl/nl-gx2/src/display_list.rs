@@ -17,6 +17,7 @@ const REPLAY_HALF: u32 = REPLAY_SCRATCH_SIZE / 2;
 const REPLAY_MOVING_ROOM: u32 = REPLAY_HALF / 4;
 /// Room at the start of a half for a command's stack arguments.
 const REPLAY_START_CURSOR: u32 = 0x1000;
+const DATA_ALIGNMENT: usize = 16;
 const COMMAND_TOKEN_SIZE: u32 = 4;
 const STACK_ARGUMENT_OFFSET: u32 = 8;
 // No GPU packet starts with this word.
@@ -65,9 +66,40 @@ struct RecordedCommand {
     fpr: [u64; 8],
     stack: [u32; 5],
     stack_words: u8,
-    data: Vec<u8>,
-    /// The argument register that points at `data` when replayed.
+    /// Where the command's data is in its list, and whether it has any.
+    data_offset: u32,
+    has_data: bool,
+    /// The argument register that points at the data when replayed.
     data_register: usize,
+}
+
+/// Commands and the data they point at, laid out as in the replay arena.
+#[derive(Default, PartialEq, Eq)]
+struct Contents {
+    commands: Vec<RecordedCommand>,
+    data: Vec<u8>,
+}
+
+impl Clone for Contents {
+    fn clone(&self) -> Self {
+        Self {
+            commands: self.commands.clone(),
+            data: self.data.clone(),
+        }
+    }
+
+    /// Keeps the room it has.
+    fn clone_from(&mut self, from: &Self) {
+        self.commands.clone_from(&from.commands);
+        self.data.clone_from(&from.data);
+    }
+}
+
+impl Contents {
+    fn clear(&mut self) {
+        self.commands.clear();
+        self.data.clear();
+    }
 }
 
 struct RecordedList {
@@ -75,26 +107,27 @@ struct RecordedList {
     size: u32,
     replay_address: u32,
     replay_capacity: u32,
-    commands: Rc<[RecordedCommand]>,
+    contents: Rc<Contents>,
     called_in_place: bool,
     copied: bool,
     /// True once payload bytes have been written to `replay_address`.
     data_written: bool,
 }
 
-fn contents_hash(commands: &[RecordedCommand]) -> u64 {
+fn contents_hash(contents: &Contents) -> u64 {
     let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
     let mut mix = |value: u64| {
         hash = (hash ^ value).wrapping_mul(0x0000_0100_0000_01B3);
     };
-    for command in commands {
+    for command in &contents.commands {
         mix(u64::from(command.command));
         for &value in &command.gpr {
             mix(u64::from(value));
         }
-        for &byte in &command.data {
-            mix(u64::from(byte));
-        }
+    }
+    let (words, _) = contents.data.as_chunks::<8>();
+    for &word in words {
+        mix(u64::from_le_bytes(word));
     }
     hash
 }
@@ -115,9 +148,8 @@ pub struct Part {
     address: u32,
     list_size: u32,
     replay_address: u32,
-    replay_capacity: u32,
     skip_data_write: bool,
-    commands: Rc<[RecordedCommand]>,
+    contents: Rc<Contents>,
 }
 
 pub struct DisplayLists {
@@ -128,8 +160,8 @@ pub struct DisplayLists {
     /// The start of the half that is being filled, and the end of what is.
     replay_half: u32,
     replay_cursor: u32,
-    recording: [Vec<RecordedCommand>; 3],
-    recording_stack: [Vec<Vec<RecordedCommand>>; 3],
+    recording: [Contents; 3],
+    recording_stack: [Vec<Contents>; 3],
 }
 
 impl Default for DisplayLists {
@@ -147,8 +179,8 @@ impl DisplayLists {
             next_id: FIRST_LIST_ID,
             replay_half: REPLAY_SCRATCH_BASE,
             replay_cursor: REPLAY_SCRATCH_BASE + REPLAY_START_CURSOR,
-            recording: std::array::from_fn(|_| Vec::new()),
-            recording_stack: std::array::from_fn(|_| Vec::new()),
+            recording: Default::default(),
+            recording_stack: Default::default(),
         }
     }
 
@@ -211,47 +243,51 @@ impl DisplayLists {
             PayloadKind::Struct => (0, 0),
         };
 
-        let mut data = Vec::new();
+        let Contents { commands, data } = &mut self.recording[core];
+        let start = data.len();
         if data_size != 0 {
-            data.resize(data_size as usize, 0);
-            memory.read(gpr[data_register], &mut data)?;
+            memory.check(gpr[data_register], data_size, NlAccess::Read)?;
+            let end = start + data_size as usize;
+            data.resize(end.next_multiple_of(DATA_ALIGNMENT), 0);
+            memory.read(gpr[data_register], &mut data[start..end])?;
         }
 
-        self.recording[core].push(RecordedCommand {
+        commands.push(RecordedCommand {
             command,
             gpr,
             fpr,
             stack,
             stack_words: shape.stack_words,
-            data,
+            data_offset: start as u32,
+            has_data: data_size != 0,
             data_register,
         });
         Ok(())
     }
 
     pub fn end(&mut self, core: usize, address: u32, size: u32, pop: bool) -> u32 {
-        let commands = std::mem::take(&mut self.recording[core]);
-        let id = self.store(address, size, commands.into());
-        if pop {
-            if let Some(outer) = self.recording_stack[core].pop() {
-                self.recording[core] = outer;
-            }
+        // The list takes a copy of its own size; the buffer stays for the next.
+        let mut contents = std::mem::take(&mut self.recording[core]);
+        let id = self.store(address, size, &contents);
+        self.recording[core] = if pop {
+            self.recording_stack[core].pop().unwrap_or_default()
         } else {
-            self.recording[core].clear();
-        }
+            contents.clear();
+            contents
+        };
         id
     }
 
-    fn find_copied(&self, hash: u64, commands: &Rc<[RecordedCommand]>) -> Option<u32> {
+    fn find_copied(&self, hash: u64, contents: &Contents) -> Option<u32> {
         let ids = self.copied_by_contents.get(&hash)?;
         ids.iter().copied().find(|id| {
             self.lists
                 .get(id)
-                .is_some_and(|list| list.commands == *commands)
+                .is_some_and(|list| *list.contents == *contents)
         })
     }
 
-    fn store(&mut self, address: u32, size: u32, commands: Rc<[RecordedCommand]>) -> u32 {
+    fn store(&mut self, address: u32, size: u32, contents: &Contents) -> u32 {
         if let Some(&id) = self.built_at.get(&address) {
             let previous = self
                 .lists
@@ -259,7 +295,10 @@ impl DisplayLists {
                 .expect("built_at references a live list");
             if previous.called_in_place && !previous.copied {
                 previous.size = size;
-                previous.commands = commands;
+                match Rc::get_mut(&mut previous.contents) {
+                    Some(kept) => kept.clone_from(contents),
+                    None => previous.contents = Rc::new(contents.clone()),
+                }
                 previous.called_in_place = false;
                 previous.data_written = false;
                 return id;
@@ -267,11 +306,11 @@ impl DisplayLists {
             // Built but not called here: the game built it to copy it.
             if !previous.copied {
                 previous.copied = true;
-                let hash = contents_hash(&previous.commands);
+                let hash = contents_hash(&previous.contents);
                 self.copied_by_contents.entry(hash).or_default().push(id);
             }
-            let hash = contents_hash(&commands);
-            if let Some(same) = self.find_copied(hash, &commands) {
+            let hash = contents_hash(contents);
+            if let Some(same) = self.find_copied(hash, contents) {
                 self.built_at.insert(address, same);
                 return same;
             }
@@ -286,7 +325,7 @@ impl DisplayLists {
                 size,
                 replay_address: 0,
                 replay_capacity: 0,
-                commands,
+                contents: Rc::new(contents.clone()),
                 called_in_place: false,
                 copied: false,
                 data_written: false,
@@ -302,7 +341,7 @@ impl DisplayLists {
             list.called_in_place = true;
         } else if !list.copied {
             list.copied = true;
-            let hash = contents_hash(&list.commands);
+            let hash = contents_hash(&list.contents);
             self.copied_by_contents.entry(hash).or_default().push(id);
         }
         Some(id)
@@ -310,13 +349,7 @@ impl DisplayLists {
 
     fn reserve_replay_data(&mut self, id: u32, memory: &mut dyn Memory) -> Result<(), Fault> {
         let list = self.lists.get(&id).expect("list id is valid");
-        let mut required = 0u64;
-        for command in list.commands.iter() {
-            if !command.data.is_empty() {
-                required = (required + 15) & !15;
-                required += command.data.len() as u64;
-            }
-        }
+        let required = list.contents.data.len() as u64;
         let end = self.replay_half + REPLAY_HALF;
         let moves = end - self.replay_cursor < REPLAY_MOVING_ROOM
             && !(self.replay_half..end).contains(&list.replay_address);
@@ -382,9 +415,8 @@ impl DisplayLists {
             address: list.address,
             list_size: list.size,
             replay_address: list.replay_address,
-            replay_capacity: list.replay_capacity,
             skip_data_write: list.data_written && size >= list.size,
-            commands: Rc::clone(&list.commands),
+            contents: Rc::clone(&list.contents),
         }))
     }
 
@@ -404,16 +436,19 @@ impl Part {
         !self.skip_data_write && self.len == self.list_size
     }
 
-    /// Writes each command's data back and hands it to `run`, which returns
-    /// false to stop.
+    /// Writes the data back and hands each command to `run`, which returns false
+    /// to stop.
     pub fn replay(
         &self,
         memory: &mut dyn Memory,
         run: &mut dyn FnMut(Replayed) -> bool,
     ) -> Result<(), Fault> {
         let mut size = self.len;
-        let mut replay_data_offset = 0u32;
-        for recorded in self.commands.iter() {
+        let Contents { commands, data } = &*self.contents;
+        if !self.skip_data_write && !data.is_empty() {
+            memory.write(self.replay_address, data)?;
+        }
+        for recorded in commands {
             if size < self.list_size {
                 if COMMAND_TOKEN_SIZE > size {
                     return Err(refuse(
@@ -437,24 +472,8 @@ impl Part {
                 stack_pointer = REPLAY_SCRATCH_BASE.wrapping_sub(STACK_ARGUMENT_OFFSET);
             }
             let mut gpr = recorded.gpr;
-            if !recorded.data.is_empty() {
-                replay_data_offset = (replay_data_offset + 15) & !15;
-                let data_address = self.replay_address.wrapping_add(replay_data_offset);
-                if recorded.data.len() as u64
-                    > u64::from(self.replay_capacity.saturating_sub(replay_data_offset))
-                {
-                    return Err(refuse(
-                        memory,
-                        "GX2 display list payload is too large",
-                        data_address,
-                        NlAccess::Write,
-                    ));
-                }
-                if !self.skip_data_write {
-                    memory.write(data_address, &recorded.data)?;
-                }
-                replay_data_offset += recorded.data.len() as u32;
-                gpr[recorded.data_register] = data_address;
+            if recorded.has_data {
+                gpr[recorded.data_register] = self.replay_address + recorded.data_offset;
             }
             let command = Replayed {
                 command: recorded.command,
@@ -478,43 +497,98 @@ mod tests {
     use super::*;
     use nl_guest::testing::{BASE, Ram};
 
-    fn sample_command(command: u32, payload: &[u8]) -> RecordedCommand {
-        RecordedCommand {
+    fn sample(command: u32, payload: &[u8]) -> Contents {
+        let recorded = RecordedCommand {
             command,
             gpr: [1, 2, 3, 4, 5, 6, 7, 8],
             fpr: [0; 8],
             stack: [0; 5],
             stack_words: 0,
-            data: payload.to_vec(),
+            data_offset: 0,
+            has_data: true,
             data_register: 0,
+        };
+        let mut data = payload.to_vec();
+        data.resize(data.len().next_multiple_of(DATA_ALIGNMENT), 0);
+        Contents {
+            commands: vec![recorded],
+            data,
         }
     }
 
     #[test]
     fn reuses_id_for_identical_copied_lists_and_overwrites_in_place() {
         let mut store = DisplayLists::new();
-        let a = store.store(BASE, 4, Rc::new([sample_command(7, &[1, 2, 3])]));
+        let a = store.store(BASE, 4, &sample(7, &[1, 2, 3]));
         assert!(store.mark_called(a, BASE).is_some());
-        let a2 = store.store(BASE, 4, Rc::new([sample_command(8, &[4])]));
+        let a2 = store.store(BASE, 4, &sample(8, &[4]));
         assert_eq!(a, a2, "called-in-place list reuses its slot");
 
         // Never called in place: marked copied, identical rebuild reuses id.
-        let b = store.store(BASE, 4, Rc::new([sample_command(9, &[5, 6])]));
+        let b = store.store(BASE, 4, &sample(9, &[5, 6]));
         assert_ne!(a, b);
-        let c = store.store(BASE, 4, Rc::new([sample_command(8, &[4])]));
+        let c = store.store(BASE, 4, &sample(8, &[4]));
         assert_eq!(a, c, "identical copied contents reuse existing id");
+    }
+
+    #[test]
+    fn each_command_finds_its_own_data_when_replayed() {
+        let mut ram = Ram(vec![0; 0x200]);
+        ram.write(BASE, &[1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        let mut store = DisplayLists::new();
+        let shape = CommandShape::of("GX2SetVertexUniformReg");
+        store.begin(0, false);
+        for (count, source) in [(1, BASE), (2, BASE)] {
+            let gpr = [0, count, source, 0, 0, 0, 0, 0];
+            store.record(&mut ram, 0, 1, shape, gpr, [0; 8], 0).unwrap();
+        }
+        let id = store.end(0, BASE + 0x40, 8, false);
+        let part = Part {
+            len: 8,
+            id,
+            address: BASE + 0x40,
+            list_size: 8,
+            replay_address: BASE + 0x100,
+            skip_data_write: false,
+            contents: Rc::clone(&store.lists[&id].contents),
+        };
+        let mut sources = Vec::new();
+        part.replay(&mut ram, &mut |command| {
+            sources.push(command.gpr[2]);
+            true
+        })
+        .unwrap();
+        assert_eq!(sources, [BASE + 0x100, BASE + 0x110]);
+        let mut second = [0; 8];
+        ram.read(BASE + 0x110, &mut second).unwrap();
+        assert_eq!(second, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn a_small_list_recorded_after_a_large_one_takes_little_room() {
+        let mut ram = Ram(vec![0; 0x4000]);
+        let mut store = DisplayLists::new();
+        let shape = CommandShape::of("GX2SetVertexUniformReg");
+        for (place, count) in [(0x3000, 1024), (0x3100, 1), (0x3000, 1), (0x3200, 1)] {
+            store.begin(0, false);
+            let gpr = [0, count, BASE, 0, 0, 0, 0, 0];
+            store.record(&mut ram, 0, 1, shape, gpr, [0; 8], 0).unwrap();
+            let id = store.end(0, BASE + place, 4, false);
+            if count == 1 {
+                assert!(store.lists[&id].contents.data.capacity() < 64);
+            }
+        }
     }
 
     #[test]
     fn new_lists_never_run_out_of_room_or_overwrite_one_in_use() {
         let mut ram = Ram(Vec::new());
         let mut store = DisplayLists::new();
-        let in_use = store.store(BASE, 4, Rc::new([sample_command(1, &[1; 64])]));
-        let large: Rc<[_]> = Rc::new([sample_command(2, &vec![2; 0x40_0000])]);
+        let in_use = store.store(BASE, 4, &sample(1, &[1; 64]));
         for index in 1..200 {
             store.reserve_replay_data(in_use, &mut ram).unwrap();
             let kept = store.lists[&in_use].replay_address;
-            let id = store.store(BASE + 4 * index, 4, Rc::clone(&large));
+            let id = store.store(BASE + 4 * index, 4, &sample(2, &[2; 0x40_0000]));
             store.reserve_replay_data(id, &mut ram).unwrap();
             let new = &store.lists[&id];
             let taken = new.replay_address..new.replay_address + new.replay_capacity;
@@ -543,10 +617,10 @@ mod tests {
         let inner = store.end(0, BASE + 0x40, 4, true);
         let outer = store.end(0, BASE + 0x80, 4, false);
         assert_ne!(inner, outer);
-        assert_eq!(store.lists[&inner].commands.len(), 1);
-        assert_eq!(store.lists[&outer].commands.len(), 1);
+        assert_eq!(store.lists[&inner].contents.commands.len(), 1);
+        assert_eq!(store.lists[&outer].contents.commands.len(), 1);
         assert_eq!(
-            store.lists[&outer].commands[0].data,
+            store.lists[&outer].contents.data[..4],
             [0xAA, 0xBB, 0xCC, 0xDD]
         );
     }

@@ -169,30 +169,16 @@ pub const CALLS: &[Call<Shared>] = &[
 ];
 
 fn set_vertex_uniforms(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
-    let mut state = state_mut(shared);
-    state::set_uniform_registers(
-        guest.memory,
-        guest.gpr[3],
-        guest.gpr[4],
-        guest.gpr[5],
-        &mut state.vertex_uniform_registers,
-    )?;
-    state.vertex_uniforms_valid = true;
-    trace::set_uniforms(guest, &state);
+    let range = (guest.gpr[3], guest.gpr[4], guest.gpr[5]);
+    let mut gx2 = shared.borrow_mut();
+    gx2.set_uniforms(guest.memory, false, range)?;
+    trace::set_uniforms(guest, &gx2.state);
     Ok(())
 }
 
 fn set_pixel_uniforms(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
-    let mut state = state_mut(shared);
-    state::set_uniform_registers(
-        guest.memory,
-        guest.gpr[3],
-        guest.gpr[4],
-        guest.gpr[5],
-        &mut state.pixel_uniform_registers,
-    )?;
-    state.pixel_uniforms_valid = true;
-    Ok(())
+    let range = (guest.gpr[3], guest.gpr[4], guest.gpr[5]);
+    shared.borrow_mut().set_uniforms(guest.memory, true, range)
 }
 
 fn uniform_block(guest: &mut Guest) -> Result<NlGx2UniformBlock, Fault> {
@@ -216,33 +202,15 @@ fn set_texture(shared: &mut Shared, guest: &mut Guest, pixel: bool) -> Result<()
             .memory
             .check(descriptor, TEXTURE_BYTES, NlAccess::Read)?;
     }
-    let gx2 = &mut *shared.borrow_mut();
-    let unit = unit as usize;
-    gx2.bindings
-        .set_texture(guest.memory, pixel, unit, descriptor)?;
-    let addresses = if pixel {
-        &mut gx2.state.pixel_texture_addresses
-    } else {
-        &mut gx2.state.vertex_texture_addresses
-    };
-    addresses[unit] = descriptor;
-    Ok(())
+    let mut gx2 = shared.borrow_mut();
+    gx2.set_texture(guest.memory, pixel, unit as usize, descriptor)
 }
 
 fn set_sampler(shared: &mut Shared, guest: &mut Guest, pixel: bool) -> Result<(), Fault> {
     let (descriptor, id) = (guest.gpr[3], guest.gpr[4]);
     state::validate_sampler_binding(guest.memory, pixel, id, descriptor)?;
-    let gx2 = &mut *shared.borrow_mut();
-    let id = id as usize;
-    gx2.bindings
-        .set_sampler(guest.memory, pixel, id, descriptor)?;
-    let addresses = if pixel {
-        &mut gx2.state.pixel_sampler_addresses
-    } else {
-        &mut gx2.state.vertex_sampler_addresses
-    };
-    addresses[id] = descriptor;
-    Ok(())
+    let mut gx2 = shared.borrow_mut();
+    gx2.set_sampler(guest.memory, pixel, id as usize, descriptor)
 }
 
 fn set_attrib_buffer(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {

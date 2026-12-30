@@ -164,7 +164,7 @@ impl Listener for Host {
             } => {
                 self.drain_invalidates(gx2);
                 let shaders = (vertex_shader, pixel_shader);
-                self.worker.draw(&gx2.borrow(), memory, shaders);
+                self.worker.draw(&mut gx2.borrow_mut(), memory, shaders);
             }
             Action::ClearColor(args) => {
                 self.with_targets(memory, [args[0]], move |display, memory| {

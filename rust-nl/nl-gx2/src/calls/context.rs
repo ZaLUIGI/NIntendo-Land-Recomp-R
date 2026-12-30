@@ -6,6 +6,7 @@ use crate::buffers::{get_context_state_display_list, setup_context_state_ex};
 use crate::gpu_state::NlGx2State;
 use crate::runtime::{Gx2, Shared, state_mut};
 use crate::state::validate_context_state;
+use crate::written::Written;
 
 pub const CALLS: &[Call<Shared>] = &[
     Call {
@@ -49,6 +50,7 @@ fn set_context(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
         if let Some(saved) = gx2.contexts.get(&next) {
             gx2.state.copy_context(saved);
             gx2.bindings.load_context(next);
+            gx2.written = Written::default();
         }
         gx2.state.context_state_address = next;
     }
@@ -65,6 +67,7 @@ fn setup_context(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     }
     gx2.state.copy_context(&NlGx2State::default());
     gx2.bindings.reset_current();
+    gx2.written = Written::default();
     gx2.state.apply_defaults();
     gx2.state.context_state_address = address;
     save(gx2, address);

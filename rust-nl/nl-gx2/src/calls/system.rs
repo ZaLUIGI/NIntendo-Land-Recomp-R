@@ -6,6 +6,7 @@ use crate::gpu_state::{NlGx2Invalidate, NlGx2State};
 use crate::init::parse_init;
 use crate::runtime::{Event, Shared, notify, state_mut};
 use crate::state;
+use crate::written::Written;
 
 const BUS_CLOCK_SPEED: u64 = 248_625_000;
 const VSYNC_TICKS: u64 = BUS_CLOCK_SPEED / 60;
@@ -92,6 +93,7 @@ fn init(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     let mut gx2 = shared.borrow_mut();
     gx2.bindings.clear();
     gx2.contexts.clear();
+    gx2.written = Written::default();
     gx2.state = NlGx2State::initialized(params);
     Ok(())
 }

@@ -2,8 +2,9 @@
 
 use std::array::from_fn;
 
-use nl_gx2::{BindingState, Event, Gx2, NlGx2Scalar, NlGx2State};
+use nl_gx2::{Event, NlGx2AttribBuffer, NlGx2Draw, NlGx2Scalar, NlGx2State, NlGx2UniformBlock};
 
+use crate::stage_copy::StageCopies;
 use crate::state::{NlAttributeBuffer, NlDrawState, NlStageState, NlUniformBlock};
 
 const TV_SCAN_TARGET: u32 = 1;
@@ -58,37 +59,75 @@ pub fn action(state: &NlGx2State, event: Event) -> Option<Action> {
     })
 }
 
-/// The graphics state as it was at a draw.
-pub struct DrawCopy {
-    state: NlGx2State,
-    bindings: BindingState,
+/// The settings a draw reads, as they were at the draw. The registers and
+/// bindings are kept apart, in `StageCopies`.
+pub struct Settings {
+    last_draw: NlGx2Draw,
+    fetch_shader_address: u32,
+    depth_buffer_address: u32,
+    primitive_restart_index: NlGx2Scalar<1>,
+    depth_stencil: NlGx2Scalar<13>,
+    stencil_mask: NlGx2Scalar<6>,
+    polygon_control: NlGx2Scalar<9>,
+    polygon_offset: NlGx2Scalar<5>,
+    color_control: NlGx2Scalar<4>,
+    blend_controls: [NlGx2Scalar<8>; 8],
+    color_buffers: [NlGx2Scalar<2>; 8],
+    target_channel_masks: NlGx2Scalar<8>,
+    blend_constant: NlGx2Scalar<4>,
+    alpha_test: NlGx2Scalar<3>,
+    viewport: NlGx2Scalar<6>,
+    scissor: NlGx2Scalar<4>,
+    attribute_buffers: [NlGx2AttribBuffer; 16],
+    vertex_uniform_blocks: [NlGx2UniformBlock; 16],
+    pixel_uniform_blocks: [NlGx2UniformBlock; 16],
+    vertex_texture_addresses: [u32; 32],
+    pixel_texture_addresses: [u32; 32],
+    vertex_sampler_addresses: [u32; 18],
+    pixel_sampler_addresses: [u32; 18],
 }
 
-impl DrawCopy {
-    pub fn of(gx2: &Gx2) -> Self {
+impl Settings {
+    pub fn of(state: &NlGx2State) -> Self {
         Self {
-            state: gx2.state,
-            bindings: gx2.bindings.current().clone(),
+            last_draw: state.last_draw,
+            fetch_shader_address: state.fetch_shader_address,
+            depth_buffer_address: state.depth_buffer_address,
+            primitive_restart_index: state.primitive_restart_index,
+            depth_stencil: state.depth_stencil,
+            stencil_mask: state.stencil_mask,
+            polygon_control: state.polygon_control,
+            polygon_offset: state.polygon_offset,
+            color_control: state.color_control,
+            blend_controls: state.blend_controls,
+            color_buffers: state.color_buffers,
+            target_channel_masks: state.target_channel_masks,
+            blend_constant: state.blend_constant,
+            alpha_test: state.alpha_test,
+            viewport: state.viewport,
+            scissor: state.scissor,
+            attribute_buffers: state.attribute_buffers,
+            vertex_uniform_blocks: state.vertex_uniform_blocks,
+            pixel_uniform_blocks: state.pixel_uniform_blocks,
+            vertex_texture_addresses: state.vertex_texture_addresses,
+            pixel_texture_addresses: state.pixel_texture_addresses,
+            vertex_sampler_addresses: state.vertex_sampler_addresses,
+            pixel_sampler_addresses: state.pixel_sampler_addresses,
         }
-    }
-
-    pub fn set(&mut self, gx2: &Gx2) {
-        self.state.clone_from(&gx2.state);
-        self.bindings.clone_from(gx2.bindings.current());
     }
 
     /// The addresses of the colour and depth buffers that are set.
     pub fn targets(&self) -> impl Iterator<Item = u32> + '_ {
-        let colors = self.state.color_buffers.iter();
+        let colors = self.color_buffers.iter();
         let colors = colors.filter(|call| call.valid).map(|call| call.args[0]);
-        let depth = self.state.depth_buffer_address;
+        let depth = self.depth_buffer_address;
         colors.chain((depth != 0).then_some(depth))
     }
 }
 
-/// What a draw reads. The pointers lead into `copy`.
-pub fn draw_state(copy: &DrawCopy) -> NlDrawState {
-    let DrawCopy { state, bindings } = copy;
+/// What a draw reads. The pointers lead into both arguments.
+pub fn draw_state(state: &Settings, stages: &StageCopies) -> NlDrawState {
+    let StageCopies { vertex, pixel } = stages;
     let last = &state.last_draw;
     NlDrawState {
         primitive: last.mode,
@@ -122,11 +161,11 @@ pub fn draw_state(copy: &DrawCopy) -> NlDrawState {
             }
         }),
         vertex: NlStageState {
-            registers: state.vertex_uniform_registers.as_ptr(),
+            registers: vertex.registers.as_ptr(),
             textures: state.vertex_texture_addresses.as_ptr(),
             samplers: state.vertex_sampler_addresses.as_ptr(),
-            texture_bytes: bindings.texture_bytes(false).as_ptr(),
-            sampler_bytes: bindings.sampler_bytes(false).as_ptr(),
+            texture_bytes: vertex.textures.as_ptr(),
+            sampler_bytes: vertex.samplers.as_ptr(),
             blocks: from_fn(|slot| {
                 let block = &state.vertex_uniform_blocks[slot];
                 NlUniformBlock {
@@ -137,11 +176,11 @@ pub fn draw_state(copy: &DrawCopy) -> NlDrawState {
             }),
         },
         pixel: NlStageState {
-            registers: state.pixel_uniform_registers.as_ptr(),
+            registers: pixel.registers.as_ptr(),
             textures: state.pixel_texture_addresses.as_ptr(),
             samplers: state.pixel_sampler_addresses.as_ptr(),
-            texture_bytes: bindings.texture_bytes(true).as_ptr(),
-            sampler_bytes: bindings.sampler_bytes(true).as_ptr(),
+            texture_bytes: pixel.textures.as_ptr(),
+            sampler_bytes: pixel.samplers.as_ptr(),
             blocks: from_fn(|slot| {
                 let block = &state.pixel_uniform_blocks[slot];
                 NlUniformBlock {
@@ -166,8 +205,10 @@ fn arguments<const N: usize>(call: &NlGx2Scalar<N>) -> *const u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stage_copy::Changes;
     use nl_guest::Memory;
     use nl_guest::testing::{BASE, Ram};
+    use nl_gx2::Gx2;
 
     fn scanning(target: u32) -> NlGx2State {
         let mut state = NlGx2State::default();
@@ -209,10 +250,11 @@ mod tests {
 
     #[test]
     fn a_call_the_game_never_made_has_no_arguments() {
-        let mut gx2 = Gx2::default();
-        gx2.state.viewport.set([1, 2, 3, 4, 5, 6]);
-        let copy = DrawCopy::of(&gx2);
-        let draw = draw_state(&copy);
+        let mut state = NlGx2State::default();
+        state.viewport.set([1, 2, 3, 4, 5, 6]);
+        let settings = Settings::of(&state);
+        let stages = StageCopies::default();
+        let draw = draw_state(&settings, &stages);
         assert!(!draw.viewport.is_null());
         assert!(draw.scissor.is_null());
         assert!(!draw.polygon_offset.is_null());
@@ -224,14 +266,17 @@ mod tests {
         ram.write(BASE, &[1; 0x100]).unwrap();
         ram.write(BASE + 0x100, &[2; 0x100]).unwrap();
         let mut gx2 = Gx2::default();
-        let bindings = &mut gx2.bindings;
-        bindings.set_texture(&ram, false, 0, BASE).unwrap();
-        bindings.set_texture(&ram, true, 0, BASE + 0x100).unwrap();
-        bindings.set_sampler(&ram, false, 0, BASE + 0x100).unwrap();
-        bindings.set_sampler(&ram, true, 0, BASE).unwrap();
+        gx2.set_texture(&ram, false, 0, BASE).unwrap();
+        gx2.set_texture(&ram, true, 0, BASE + 0x100).unwrap();
+        gx2.set_sampler(&ram, false, 0, BASE + 0x100).unwrap();
+        gx2.set_sampler(&ram, true, 0, BASE).unwrap();
         gx2.state.fetch_shader_address = 7;
-        let copy = DrawCopy::of(&gx2);
-        let draw = draw_state(&copy);
+        let mut stages = StageCopies::default();
+        let mut changes = Changes::default();
+        changes.take(&mut gx2);
+        changes.apply(&mut stages);
+        let settings = Settings::of(&gx2.state);
+        let draw = draw_state(&settings, &stages);
         assert_eq!(draw.fetch_shader, 7);
         // SAFETY: the pointers lead into the state above.
         let first = |bytes: *const u8| unsafe { *bytes };

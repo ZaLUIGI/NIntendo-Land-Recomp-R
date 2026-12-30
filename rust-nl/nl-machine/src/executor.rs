@@ -162,6 +162,9 @@ pub struct NlDispatch {
 /// work as well, but come back the long way.
 const DEEPEST_CALL: u32 = 128;
 
+const STRETCH_SHIFT: u32 = 10;
+const STRETCHES: usize = 1 << (32 - STRETCH_SHIFT);
+
 /// Where no block begins.
 const NO_ENTRY: u32 = u32::MAX;
 
@@ -176,6 +179,8 @@ pub struct Natives {
     patched_len: u8,
     patched_inline: [u32; 8],
     patched: BTreeSet<u32>,
+    /// A bit for each stretch of addresses that holds a patch.
+    patched_stretches: Box<[u64]>,
 }
 
 impl Default for Natives {
@@ -188,6 +193,7 @@ impl Default for Natives {
             patched_len: 0,
             patched_inline: [0; 8],
             patched: BTreeSet::new(),
+            patched_stretches: vec![0; STRETCHES / 64].into(),
         }
     }
 }
@@ -233,6 +239,8 @@ impl Natives {
         if address > self.patched_max {
             self.patched_max = address;
         }
+        let stretch = address >> STRETCH_SHIFT;
+        self.patched_stretches[stretch as usize / 64] |= 1 << (stretch % 64);
         if usize::from(self.patched_len) < self.patched_inline.len() {
             self.patched_inline[usize::from(self.patched_len)] = address;
             self.patched_len += 1;
@@ -246,9 +254,18 @@ impl Natives {
         Ok(())
     }
 
+    fn may_have_patch(&self, first: u32, last: u32) -> bool {
+        (first >> STRETCH_SHIFT..=last >> STRETCH_SHIFT).any(|stretch| {
+            self.patched_stretches[stretch as usize / 64] & (1 << (stretch % 64)) != 0
+        })
+    }
+
     /// Whether a patch sits from `start` up to `end`.
     pub fn has_patch(&self, start: u32, end: u32) -> bool {
         let within = start..end;
+        if within.is_empty() || !self.may_have_patch(start, end - 1) {
+            return false;
+        }
         match self.patched_inline.get(..usize::from(self.patched_len)) {
             Some(patched) => patched.iter().any(|address| within.contains(address)),
             None => self.patched.range(within).next().is_some(),

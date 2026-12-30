@@ -10,7 +10,9 @@ use crate::bindings::StageBindings;
 use crate::display_list::{CommandShape, DisplayLists, Replayed};
 use crate::gpu_state::NlGx2State;
 use crate::memory::refuse;
+use crate::state;
 use crate::trace;
+use crate::written::Written;
 
 const COMMAND_TOKEN_SIZE: u32 = 4;
 const STACK_ARGUMENT_OFFSET: u32 = 8;
@@ -49,6 +51,7 @@ pub enum Subscriber {
 pub struct Gx2 {
     pub state: NlGx2State,
     pub bindings: StageBindings,
+    pub written: Written,
     pub lists: DisplayLists,
     /// Command `n` has the shape at `n - 1`.
     shapes: Vec<CommandShape>,
@@ -93,6 +96,70 @@ impl Gx2 {
             Some(Subscriber::Listener(listener)) => Some(listener.clone()),
             _ => None,
         }
+    }
+
+    /// `range` is the first register, how many, and where their values are.
+    pub fn set_uniforms(
+        &mut self,
+        memory: &mut dyn Memory,
+        pixel: bool,
+        range: (u32, u32, u32),
+    ) -> Result<(), Fault> {
+        let (first, count, data) = range;
+        let state = &mut self.state;
+        let (registers, valid) = if pixel {
+            (
+                &mut state.pixel_uniform_registers,
+                &mut state.pixel_uniforms_valid,
+            )
+        } else {
+            (
+                &mut state.vertex_uniform_registers,
+                &mut state.vertex_uniforms_valid,
+            )
+        };
+        state::set_uniform_registers(memory, first, count, data, registers)?;
+        *valid = true;
+        self.written.stage(pixel).add_registers(first, count);
+        Ok(())
+    }
+
+    /// `unit` must be one the console has.
+    pub fn set_texture(
+        &mut self,
+        memory: &dyn Memory,
+        pixel: bool,
+        unit: usize,
+        descriptor: u32,
+    ) -> Result<(), Fault> {
+        self.bindings.set_texture(memory, pixel, unit, descriptor)?;
+        let addresses = if pixel {
+            &mut self.state.pixel_texture_addresses
+        } else {
+            &mut self.state.vertex_texture_addresses
+        };
+        addresses[unit] = descriptor;
+        self.written.stage(pixel).textures |= 1 << unit;
+        Ok(())
+    }
+
+    /// `unit` must be one the console has.
+    pub fn set_sampler(
+        &mut self,
+        memory: &dyn Memory,
+        pixel: bool,
+        unit: usize,
+        descriptor: u32,
+    ) -> Result<(), Fault> {
+        self.bindings.set_sampler(memory, pixel, unit, descriptor)?;
+        let addresses = if pixel {
+            &mut self.state.pixel_sampler_addresses
+        } else {
+            &mut self.state.vertex_sampler_addresses
+        };
+        addresses[unit] = descriptor;
+        self.written.stage(pixel).samplers |= 1 << unit;
+        Ok(())
     }
 
     pub fn register_command(&mut self, symbol: &str) -> u32 {
