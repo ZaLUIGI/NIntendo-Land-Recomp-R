@@ -23,9 +23,16 @@ const IDENTITY: [u8; 4] = [0, 1, 2, 3];
 const LEAST_PARTNERS: usize = 2;
 /// How much of the way to the game's own timing each frame goes.
 const TIMING_WEIGHT: f64 = 0.1;
-/// How long the game has the display to itself after a picture between frames,
-/// in times of what that picture took.
-const REST: u32 = 2;
+/// What a picture between frames may take without holding up the game.
+const UNNOTICED: Duration = Duration::from_millis(5);
+/// How long the game has the display to itself after a picture that took
+/// longer, in times of what was too much.
+const REST: u32 = 4;
+/// Pictures that take longer push out the game's own frames.
+const TOO_SLOW: Duration = Duration::from_millis(8);
+/// So many in a row are no accident.
+const SLOW_IN_A_ROW: u32 = 5;
+const UNTIL_NEXT_TRY: Duration = Duration::from_secs(1);
 
 pub struct Between {
     /// The frame that is being drawn.
@@ -47,6 +54,9 @@ pub struct Between {
     length: Duration,
     next_picture: Instant,
     interval: Duration,
+    slow_pictures: u32,
+    /// No pictures between frames until then.
+    paused_until: Option<Instant>,
     /// The newer frame itself has been shown.
     finished: bool,
 }
@@ -68,6 +78,8 @@ impl Between {
             length: Duration::ZERO,
             next_picture: Instant::now(),
             interval: Duration::ZERO,
+            slow_pictures: 0,
+            paused_until: None,
             finished: true,
         })
     }
@@ -90,6 +102,16 @@ impl Between {
             _ => now,
         });
         self.length = length;
+    }
+
+    /// Pauses the pictures between frames when the PC is too slow for them.
+    fn note_cost(&mut self, took: Duration, now: Instant) {
+        self.slow_pictures = match took > TOO_SLOW {
+            true => self.slow_pictures + 1,
+            false => 0,
+        };
+        let too_many = self.slow_pictures >= SLOW_IN_A_ROW;
+        self.paused_until = too_many.then(|| now + UNTIL_NEXT_TRY);
     }
 
     /// How much of the way to the newer frame is over.
@@ -131,7 +153,8 @@ impl Renderer {
             return false;
         };
         between.interval = Duration::from_secs_f32(1.0 / rate);
-        between.interval.mul_f32(TOLERANCE) < length
+        let paused = between.paused_until.is_some_and(|end| Instant::now() < end);
+        !paused && between.interval.mul_f32(TOLERANCE) < length
     }
 
     /// Takes the frame that has just been submitted as the newer one, which
@@ -234,6 +257,7 @@ impl Renderer {
         } else if between.playable && !overtaken {
             self.replay(&between, part);
             took = started.elapsed();
+            between.note_cost(took, Instant::now());
             let pictures = self.screens.pictures();
             self.screens
                 .set_pictures(pictures.map(|id| between.stand_in(id)));
@@ -245,7 +269,7 @@ impl Renderer {
         self.pushed.iter_mut().for_each(Vec::clear);
         std::mem::swap(&mut self.batch, &mut between.batch);
         let due = between.next_picture + between.interval;
-        between.next_picture = due.max(Instant::now() + took * REST);
+        between.next_picture = due.max(Instant::now() + rest_after(took));
         self.between = Some(between);
     }
 
@@ -353,6 +377,10 @@ impl Renderer {
     }
 }
 
+fn rest_after(took: Duration) -> Duration {
+    took.saturating_sub(UNNOTICED) * REST
+}
+
 /// Which of a draw's data differ from the older frame's.
 #[derive(Default)]
 struct Moves {
@@ -453,4 +481,17 @@ pub fn draw_key(draw: &NlDraw, textures: [&[(TextureId, usize)]; 2]) -> u64 {
     }
     address(&draw.depth).hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_slow_pictures_leave_the_display_to_the_game() {
+        let rest = |took| rest_after(Duration::from_millis(took)).as_millis();
+        assert_eq!(rest(2), 0);
+        assert_eq!(rest(5), 0);
+        assert_eq!(rest(10), 20);
+    }
 }
