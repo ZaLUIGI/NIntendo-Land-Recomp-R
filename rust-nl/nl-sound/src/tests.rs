@@ -4,7 +4,7 @@ use nl_guest::testing::{Clock, Game, Ram};
 use nl_guest::{Console, Fault, Guest, Library, Memory, NlAccess};
 
 use crate::calls::SoundCalls;
-use crate::sound::{SAMPLES, Sound, VOICE_OBJECT_SIZE, VOICE_OBJECTS};
+use crate::sound::{SAMPLES, Sound, VOICE_OBJECT_SIZE, VOICE_OBJECTS, VOICE_SAMPLES};
 use crate::voice::{Reader, Voice};
 
 const SOUND_DATA: u32 = nl_guest::testing::BASE;
@@ -84,7 +84,7 @@ fn play(mut voice: Voice, data: &[u8]) -> Vec<i64> {
     ram.write(SOUND_DATA, data).unwrap();
     (voice.acquired, voice.playing) = (true, true);
     (voice.data, voice.mix) = (SOUND_DATA, [0x8000, 0]);
-    let mut mixed = [[0; 2]; SAMPLES];
+    let mut mixed = [[0; 2]; VOICE_SAMPLES];
     voice.play(&mut Reader::new(&ram), &mut mixed).unwrap();
     mixed.map(|sides| sides[0]).to_vec()
 }
@@ -148,7 +148,7 @@ fn a_frame_is_mixed_even_without_a_final_mix_callback() {
     }
     sound.start_frame(&mut console).unwrap();
     let frame = sound.take_frame().unwrap();
-    assert_eq!(frame[..4], [i16::MAX, 32766, 0, 0]);
+    assert_eq!(frame[..4], [0, 0, i16::MAX, 21844]);
     assert!(sound.take_frame().is_none());
     assert!(!sound.voices[0].playing);
     assert!(console.clock.callbacks.is_empty());
@@ -319,7 +319,12 @@ struct Playing {
 
 /// Sets a voice up through the calls and mixes one frame of it, both sides
 /// taking it at full volume.
-fn play_frame(game: &mut Voices, playing: Playing, ratio: u32, data: &[u8]) -> [i16; SAMPLES * 2] {
+fn play_frame(
+    game: &mut Voices,
+    playing: Playing,
+    ratio: u32,
+    data: &[u8],
+) -> [i16; VOICE_SAMPLES * 2] {
     let mut calls = SoundCalls(Rc::default());
     game.machine.write(SAMPLE_DATA, data).unwrap();
     game.half(OFFSETS, playing.format);
@@ -361,11 +366,11 @@ fn play_frame(game: &mut Voices, playing: Playing, ratio: u32, data: &[u8]) -> [
     }
     call(&mut calls, game, "AXSetVoiceState", &[voice, 1]);
     let mut sound = calls.0.borrow_mut();
-    sound.start_frame(&mut game.machine).unwrap();
-    sound.take_frame().unwrap()
+    let mixed = sound.mix(&mut game.machine).unwrap();
+    std::array::from_fn(|index| mixed[index / 2][index % 2] as i16)
 }
 
-fn left(frame: [i16; SAMPLES * 2]) -> [i16; 9] {
+fn left(frame: [i16; VOICE_SAMPLES * 2]) -> [i16; 9] {
     std::array::from_fn(|index| frame[index * 2])
 }
 
@@ -455,7 +460,7 @@ fn a_final_mix_callback_is_given_the_shape_of_the_frame() {
         .collect();
     assert_eq!(data, 0x0101_D000);
     assert_eq!(shape[..4], 0x0101_D010_u32.to_be_bytes());
-    assert_eq!(halves, [6, 96, 1, 6]);
+    assert_eq!(halves, [6, 144, 1, 6]);
     let mut first_channel = [0; 4];
     console.read(0x0101_D010, &mut first_channel).unwrap();
     assert_eq!(u32::from_be_bytes(first_channel), 0x0101_D100);
@@ -491,4 +496,56 @@ fn adpcm_nibbles_are_scaled_by_the_header() {
         ..Voice::default()
     };
     assert_eq!(play(voice, &[0x01, 0x12])[..2], [2, 4]);
+}
+
+#[test]
+fn voices_reach_the_rate_of_the_device_without_a_seam() {
+    let (mut sound, mut console) = (Sound::default(), Machine::default());
+    let samples: Vec<u8> = (1..=2 * VOICE_SAMPLES as i16)
+        .flat_map(|sample| (sample * 3).to_be_bytes())
+        .collect();
+    console.write(SOUND_DATA, &samples).unwrap();
+    sound.voices[0] = Voice {
+        acquired: true,
+        playing: true,
+        format: PCM16,
+        data: SOUND_DATA,
+        end_offset: 2 * VOICE_SAMPLES as u32,
+        mix: [0x8000, 0],
+        ..Voice::default()
+    };
+    let mut left = Vec::new();
+    for _ in 0..2 {
+        sound.start_frame(&mut console).unwrap();
+        let frame = sound.take_frame().unwrap();
+        left.extend(frame.iter().step_by(2).copied());
+    }
+    let line: Vec<i16> = (0..2 * SAMPLES as i16).map(|index| index * 2).collect();
+    assert_eq!(left, line);
+}
+
+#[test]
+fn the_title_can_have_adpcm_decoded() {
+    let (mut calls, mut game) = (SoundCalls(Rc::default()), Voices::default());
+    let (data, header, output) = (SOUND_DATA, SOUND_DATA + 0x100, SOUND_DATA + 0x200);
+    // Predictor 1 repeats the sample before it. The nibbles are 1, 2, -1, 0.
+    game.machine.write(data, &[0x12, 0x12, 0xF0]).unwrap();
+    game.word(header + 0x18, 2);
+    game.half(header + 0x1C + 4, 0x800);
+    game.half(header + 0x3E, 0x12);
+    game.half(header + 0x40, 100);
+    call(
+        &mut calls,
+        &mut game,
+        "AXDecodeAdpcmData",
+        &[data, header, 4, output],
+    );
+    let mut decoded = [0; 10];
+    game.machine.read(output, &mut decoded).unwrap();
+    let samples = decoded
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|bytes| i16::from_be_bytes(*bytes));
+    assert_eq!(samples.collect::<Vec<_>>(), [104, 112, 108, 108, 0]);
 }

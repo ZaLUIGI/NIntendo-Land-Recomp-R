@@ -16,7 +16,9 @@ use calls::SoundCalls;
 use sound::Sound;
 
 /// Samples in one frame, left and right in turn.
-pub const NL_SOUND_FRAME_SAMPLES: usize = 192;
+pub const NL_SOUND_FRAME_SAMPLES: usize = 288;
+/// How many of them a second each side has.
+pub const SOUND_RATE: u32 = 48_000;
 
 /// The mixer, shared by the title's calls and the host.
 #[derive(Default)]

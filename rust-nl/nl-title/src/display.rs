@@ -7,14 +7,13 @@ use std::path::Path;
 use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, SoundSource};
 use nl_guest::{Fault, Library, Memory, NlAccess};
 use nl_machine::MemoryState;
-use nl_sound::NL_SOUND_FRAME_SAMPLES;
+use nl_sound::{NL_SOUND_FRAME_SAMPLES, SOUND_RATE};
 use nl_system::{NlControllers, NlMiiSource, system_libraries};
 
 use crate::calls::access_of;
 use crate::fault::Failure;
 use crate::title::{Core, Title};
 
-const SOUND_RATE: u32 = 32_000;
 const GAMEPAD_SAMPLE_SIZE: usize = 0xAC;
 const REMOTE_SAMPLE_SIZE: usize = 0xF0;
 const BYTES_PER_PIXEL: usize = 4;

@@ -14,6 +14,9 @@ pub(crate) const VOICE_OBJECT_SIZE: u32 = 0x58;
 pub(crate) const VOICE_IS_PLAYING: u32 = 0x04;
 pub(crate) const VOICE_CURRENT_OFFSET: u32 = 0x40;
 
+/// What a voice plays in one frame, at 32 kHz.
+pub(crate) const VOICE_SAMPLES: usize = 96;
+/// What a device plays in one frame, at 48 kHz.
 pub(crate) const SAMPLES: usize = NL_SOUND_FRAME_SAMPLES / 2;
 const SAMPLE_SIZE: usize = 4;
 const CHANNEL_SIZE: usize = SAMPLES * SAMPLE_SIZE;
@@ -68,10 +71,33 @@ impl Device {
     }
 }
 
+/// Brings the voices to the rate of the devices, with straight lines between
+/// the samples.
+#[derive(Default)]
+struct Upsampler {
+    /// The end of the frame before.
+    last: [i64; 2],
+}
+
+impl Upsampler {
+    fn convert(&mut self, voices: &[[i64; 2]; VOICE_SAMPLES]) -> [[i64; 2]; SAMPLES] {
+        let last = self.last;
+        self.last = voices[VOICE_SAMPLES - 1];
+        let sample = |index: usize| index.checked_sub(1).map_or(last, |index| voices[index]);
+        std::array::from_fn(|index| {
+            let place = index * VOICE_SAMPLES;
+            let part = (place % SAMPLES) as i64;
+            let (from, to) = (sample(place / SAMPLES), sample(place / SAMPLES + 1));
+            std::array::from_fn(|side| from[side] + (to[side] - from[side]) * part / SAMPLES as i64)
+        })
+    }
+}
+
 pub struct Sound {
     /// The sound frames that are due, in ninths.
     frame_phase: u32,
     pub voices: [Voice; VOICES],
+    upsampler: Upsampler,
     pub frame_callback: u32,
     final_mix_callbacks: [u32; DEVICES.len()],
     /// How many times the title has asked not to be interrupted.
@@ -83,6 +109,7 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             voices: [Voice::default(); VOICES],
+            upsampler: Upsampler::default(),
             frame_callback: 0,
             final_mix_callbacks: [0; DEVICES.len()],
             protection: 0,
@@ -142,6 +169,7 @@ impl Sound {
             return Ok(());
         }
         let mixed = self.mix(memory)?;
+        let mixed = self.upsampler.convert(&mixed);
         let mut channels = vec![0; DEVICES[TV].channel_slots() * CHANNEL_SIZE];
         for (side, channel) in channels.as_chunks_mut::<CHANNEL_SIZE>().0[..2]
             .iter_mut()
@@ -160,8 +188,11 @@ impl Sound {
         memory.write(data + CHANNEL_DATA, &channels)
     }
 
-    fn mix(&mut self, memory: &mut dyn Memory) -> Result<[[i64; 2]; SAMPLES], Fault> {
-        let mut mixed = [[0; 2]; SAMPLES];
+    pub(crate) fn mix(
+        &mut self,
+        memory: &mut dyn Memory,
+    ) -> Result<[[i64; 2]; VOICE_SAMPLES], Fault> {
+        let mut mixed = [[0; 2]; VOICE_SAMPLES];
         for (index, voice) in self.voices.iter_mut().enumerate() {
             if !voice.acquired || !voice.playing {
                 continue;

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use nl_guest::{Call, Fault, Guest, Library, Name, NlAccess};
 
 use crate::sound::{Sound, VOICE_IS_PLAYING, VOICE_OBJECT_SIZE, VOICE_OBJECTS};
-use crate::voice::Voice;
+use crate::voice::{Reader, Voice};
 
 const VOICE_VOLUME: u32 = 0x08;
 const VOICE_MIXER: u32 = 0x0C;
@@ -19,6 +19,11 @@ const VOICE_END_OFFSET: u32 = 0x3C;
 const VOICE_DATA: u32 = 0x44;
 const VOICE_CALLBACK: u32 = 0x48;
 const OFFSETS_SIZE: usize = 0x14;
+
+/// Places in the header of a sound in the console's ADPCM.
+const ADPCM_CURRENT_OFFSET: u32 = 0x18;
+const ADPCM_COEFFICIENTS: u32 = 0x1C;
+const ADPCM_STATE: u32 = 0x3E;
 
 const FAILED: u32 = -1_i32 as u32;
 const INVALID_CALLBACK: u32 = -8_i32 as u32;
@@ -167,7 +172,7 @@ static CALLS: &[Call<Sound>] = &[
     Call::answers_zero("AXRmtGetSamplesLeft"),
     Call::ignored("AXPrepareEfxData"),
     Call::ignored("AXComputeLpfCoefs"),
-    Call::ignored("AXDecodeAdpcmData"),
+    call("AXDecodeAdpcmData", decode_adpcm),
     Call::ignored("AXRmtAdvancePtr"),
     Call::ignored("AXSetVoiceBiquad"),
     Call::ignored("AXSetVoiceBiquadCoefs"),
@@ -305,6 +310,30 @@ fn set_adpcm(sound: &mut Sound, guest: &mut Guest) -> Result<(), Fault> {
     }
     voice.header = state[17];
     voice.previous = [state[18] as i16, state[19] as i16];
+    Ok(())
+}
+
+/// Decodes samples from the place that the title's header of the sound names.
+fn decode_adpcm(_: &mut Sound, guest: &mut Guest) -> Result<(), Fault> {
+    let [data, header, count, output] = [3, 4, 5, 6].map(|register| guest.gpr[register]);
+    let coefficients = half_words::<16>(guest, header + ADPCM_COEFFICIENTS)?;
+    let [first_header, last, one_before] = half_words::<3>(guest, header + ADPCM_STATE)?;
+    let mut voice = Voice {
+        playing: true,
+        data,
+        current_offset: guest.read_word(header + ADPCM_CURRENT_OFFSET)?,
+        end_offset: u32::MAX,
+        header: first_header,
+        coefficients: coefficients.map(|value| value as i16),
+        previous: [last as i16, one_before as i16],
+        ..Voice::default()
+    };
+    for index in 0..count {
+        let sample = voice.next_sample(&mut Reader::new(guest.memory))?;
+        guest
+            .memory
+            .write(output.wrapping_add(index * 2), &sample.to_be_bytes())?;
+    }
     Ok(())
 }
 

@@ -11,7 +11,12 @@
 /**
  * Samples in one frame, left and right in turn.
  */
-#define NL_SOUND_FRAME_SAMPLES 192
+#define NL_SOUND_FRAME_SAMPLES 288
+
+/**
+ * How many of them a second each side has.
+ */
+#define SOUND_RATE 48000
 
 /**
  * The mixer, shared by the title's calls and the host.

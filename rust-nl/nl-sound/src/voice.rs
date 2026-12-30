@@ -120,6 +120,15 @@ impl Voice {
         Ok(())
     }
 
+    /// Decodes the sample at the current offset and steps past it, without
+    /// touching the data behind it.
+    pub fn next_sample(&mut self, reader: &mut Reader) -> Result<i16, Fault> {
+        let sample = self.sample(reader)?;
+        self.previous = [sample, self.previous[0]];
+        self.current_offset = self.current_offset.wrapping_add(1);
+        Ok(sample)
+    }
+
     fn resampled(&mut self, reader: &mut Reader) -> Result<i16, Fault> {
         let current = self.sample(reader)?;
         if self.fraction == 0 {
