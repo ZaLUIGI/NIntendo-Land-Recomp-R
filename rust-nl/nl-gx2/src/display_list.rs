@@ -102,6 +102,11 @@ impl Contents {
     }
 }
 
+/// Where the list with this id is kept.
+fn list_index(id: u32) -> usize {
+    id.wrapping_sub(FIRST_LIST_ID) as usize
+}
+
 struct RecordedList {
     address: u32,
     size: u32,
@@ -153,10 +158,10 @@ pub struct Part {
 }
 
 pub struct DisplayLists {
-    lists: HashMap<u32, RecordedList>,
+    /// The list with the first id is the first one. None is ever taken out.
+    lists: Vec<RecordedList>,
     built_at: HashMap<u32, u32>,
     copied_by_contents: HashMap<u64, Vec<u32>>,
-    next_id: u32,
     /// The start of the half that is being filled, and the end of what is.
     replay_half: u32,
     replay_cursor: u32,
@@ -173,10 +178,9 @@ impl Default for DisplayLists {
 impl DisplayLists {
     pub fn new() -> Self {
         Self {
-            lists: HashMap::new(),
+            lists: Vec::new(),
             built_at: HashMap::new(),
             copied_by_contents: HashMap::new(),
-            next_id: FIRST_LIST_ID,
             replay_half: REPLAY_SCRATCH_BASE,
             replay_cursor: REPLAY_SCRATCH_BASE + REPLAY_START_CURSOR,
             recording: Default::default(),
@@ -282,17 +286,14 @@ impl DisplayLists {
         let ids = self.copied_by_contents.get(&hash)?;
         ids.iter().copied().find(|id| {
             self.lists
-                .get(id)
+                .get(list_index(*id))
                 .is_some_and(|list| *list.contents == *contents)
         })
     }
 
     fn store(&mut self, address: u32, size: u32, contents: &Contents) -> u32 {
         if let Some(&id) = self.built_at.get(&address) {
-            let previous = self
-                .lists
-                .get_mut(&id)
-                .expect("built_at references a live list");
+            let previous = &mut self.lists[list_index(id)];
             if previous.called_in_place && !previous.copied {
                 previous.size = size;
                 match Rc::get_mut(&mut previous.contents) {
@@ -316,27 +317,23 @@ impl DisplayLists {
             }
         }
 
-        let id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.lists.insert(
-            id,
-            RecordedList {
-                address,
-                size,
-                replay_address: 0,
-                replay_capacity: 0,
-                contents: Rc::new(contents.clone()),
-                called_in_place: false,
-                copied: false,
-                data_written: false,
-            },
-        );
+        let id = FIRST_LIST_ID + self.lists.len() as u32;
+        self.lists.push(RecordedList {
+            address,
+            size,
+            replay_address: 0,
+            replay_capacity: 0,
+            contents: Rc::new(contents.clone()),
+            called_in_place: false,
+            copied: false,
+            data_written: false,
+        });
         self.built_at.insert(address, id);
         id
     }
 
     fn mark_called(&mut self, id: u32, address: u32) -> Option<u32> {
-        let list = self.lists.get_mut(&id)?;
+        let list = self.lists.get_mut(list_index(id))?;
         if address == list.address {
             list.called_in_place = true;
         } else if !list.copied {
@@ -348,7 +345,7 @@ impl DisplayLists {
     }
 
     fn reserve_replay_data(&mut self, id: u32, memory: &mut dyn Memory) -> Result<(), Fault> {
-        let list = self.lists.get(&id).expect("list id is valid");
+        let list = &self.lists[list_index(id)];
         let required = list.contents.data.len() as u64;
         let end = self.replay_half + REPLAY_HALF;
         let moves = end - self.replay_cursor < REPLAY_MOVING_ROOM
@@ -370,7 +367,7 @@ impl DisplayLists {
             start = self.replay_cursor;
         }
         self.replay_cursor = start + required as u32;
-        let list = self.lists.get_mut(&id).expect("list id is valid");
+        let list = &mut self.lists[list_index(id)];
         list.replay_address = start;
         list.replay_capacity = required as u32;
         list.data_written = false;
@@ -385,7 +382,7 @@ impl DisplayLists {
         };
         self.replay_cursor = self.replay_half + REPLAY_START_CURSOR;
         let half = self.replay_half..self.replay_half + REPLAY_HALF;
-        for list in self.lists.values_mut() {
+        for list in &mut self.lists {
             if half.contains(&list.replay_address) {
                 list.replay_capacity = 0;
             }
@@ -404,11 +401,11 @@ impl DisplayLists {
         let Some(id) = self.mark_called(id, address) else {
             return Ok(None);
         };
-        if self.lists[&id].size == 0 {
+        if self.lists[list_index(id)].size == 0 {
             return Ok(None);
         }
         self.reserve_replay_data(id, memory)?;
-        let list = &self.lists[&id];
+        let list = &self.lists[list_index(id)];
         Ok(Some(Part {
             len: size.min(list.size),
             id,
@@ -421,7 +418,7 @@ impl DisplayLists {
     }
 
     pub fn mark_data_written(&mut self, id: u32) {
-        if let Some(list) = self.lists.get_mut(&id) {
+        if let Some(list) = self.lists.get_mut(list_index(id)) {
             list.data_written = true;
         }
     }
@@ -550,7 +547,7 @@ mod tests {
             list_size: 8,
             replay_address: BASE + 0x100,
             skip_data_write: false,
-            contents: Rc::clone(&store.lists[&id].contents),
+            contents: Rc::clone(&store.lists[list_index(id)].contents),
         };
         let mut sources = Vec::new();
         part.replay(&mut ram, &mut |command| {
@@ -575,7 +572,7 @@ mod tests {
             store.record(&mut ram, 0, 1, shape, gpr, [0; 8], 0).unwrap();
             let id = store.end(0, BASE + place, 4, false);
             if count == 1 {
-                assert!(store.lists[&id].contents.data.capacity() < 64);
+                assert!(store.lists[list_index(id)].contents.data.capacity() < 64);
             }
         }
     }
@@ -587,10 +584,10 @@ mod tests {
         let in_use = store.store(BASE, 4, &sample(1, &[1; 64]));
         for index in 1..200 {
             store.reserve_replay_data(in_use, &mut ram).unwrap();
-            let kept = store.lists[&in_use].replay_address;
+            let kept = store.lists[list_index(in_use)].replay_address;
             let id = store.store(BASE + 4 * index, 4, &sample(2, &[2; 0x40_0000]));
             store.reserve_replay_data(id, &mut ram).unwrap();
-            let new = &store.lists[&id];
+            let new = &store.lists[list_index(id)];
             let taken = new.replay_address..new.replay_address + new.replay_capacity;
             assert!(!taken.contains(&kept), "{kept:#x} in {taken:#x?}");
         }
@@ -617,10 +614,10 @@ mod tests {
         let inner = store.end(0, BASE + 0x40, 4, true);
         let outer = store.end(0, BASE + 0x80, 4, false);
         assert_ne!(inner, outer);
-        assert_eq!(store.lists[&inner].contents.commands.len(), 1);
-        assert_eq!(store.lists[&outer].contents.commands.len(), 1);
+        assert_eq!(store.lists[list_index(inner)].contents.commands.len(), 1);
+        assert_eq!(store.lists[list_index(outer)].contents.commands.len(), 1);
         assert_eq!(
-            store.lists[&outer].contents.data[..4],
+            store.lists[list_index(outer)].contents.data[..4],
             [0xAA, 0xBB, 0xCC, 0xDD]
         );
     }
