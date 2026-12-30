@@ -24,6 +24,7 @@ use nl_machine::{
 use nl_ppc::Access;
 use nl_sound::NlSound;
 
+use crate::address_map::AddressMap;
 use crate::executor::HOST;
 use crate::fault::{self, Failure, GuestFault};
 use crate::handlers::Handlers;
@@ -137,8 +138,8 @@ pub struct Core {
     scheduler: OnceCell<NlScheduler>,
     pub handlers: Handlers,
     /// The handler of each import that has one, by the import's address.
-    pub handled: BTreeMap<u32, usize>,
-    pub imports: BTreeMap<u32, ImportTarget>,
+    pub handled: AddressMap<usize>,
+    pub imports: AddressMap<ImportTarget>,
     pub branch_overrides: BTreeMap<u32, u32>,
     pub gx2: Shared,
     pub sound: NlSound,
@@ -251,11 +252,12 @@ fn map_imported_files(
 }
 
 /// The lowest address the title imported `symbol` of coreinit at, or zero.
-fn import_address(imports: &BTreeMap<u32, ImportTarget>, symbol: &[u8]) -> u32 {
+fn import_address(imports: &AddressMap<ImportTarget>, symbol: &[u8]) -> u32 {
     let found = imports
         .iter()
-        .find(|(_, import)| import.module == b"coreinit" && import.symbol == symbol);
-    found.map_or(0, |(&address, _)| address)
+        .filter(|(_, import)| import.module == b"coreinit" && import.symbol == symbol)
+        .map(|(&address, _)| address);
+    found.min().unwrap_or(0)
 }
 
 unsafe extern "C" fn find_exit_thread(core: *mut c_void, address: *mut u32) -> bool {
@@ -314,8 +316,8 @@ impl Title {
             display: RefCell::new(None),
             scheduler: OnceCell::new(),
             handlers: Handlers::default(),
-            handled: BTreeMap::new(),
-            imports: image.imports,
+            handled: AddressMap::default(),
+            imports: image.imports.into_iter().collect(),
             branch_overrides: image.branch_overrides,
             gx2: Shared::default(),
             sound: NlSound::default(),

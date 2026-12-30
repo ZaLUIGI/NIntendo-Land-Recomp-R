@@ -294,9 +294,25 @@ pub struct ExecutorState {
     pub trace: Trace,
     pub dispatch: NlDispatch,
     pub fallbacks: u64,
+    /// The guest thread of this slice, for the trace.
+    thread: u32,
+    /// How a handler that recompiled code called wants the slice to end.
+    ended: Option<NlSliceEnd>,
 }
 
 impl ExecutorState {
+    pub fn new(host: &'static NlExecutorHost, natives: Natives, dispatch: NlDispatch) -> Self {
+        Self {
+            host,
+            natives,
+            trace: Trace::default(),
+            dispatch,
+            fallbacks: 0,
+            thread: 0,
+            ended: None,
+        }
+    }
+
     #[inline]
     pub fn is_patched(&self, address: u32) -> bool {
         let natives = &self.natives;
@@ -446,16 +462,87 @@ pub unsafe fn call(
             if (*context).cpu.pc == after {
                 break true;
             }
-            let Some(thunk) = next_block(state, context) else {
+            if let Some(thunk) = next_block(state, context) {
+                thunk(context.cast(), memory);
+            } else if !calls_import(executor, context) {
                 break false;
-            };
-            thunk(context.cast(), memory);
+            }
         };
         (*state).dispatch.depth -= 1;
         if returned {
             (*state).dispatch.last_entry = NO_ENTRY;
         }
         returned
+    }
+}
+
+/// Has the import at the program counter answered for recompiled code. Returns
+/// whether that can go on; if not, `run_slice` has to decide.
+///
+/// # Safety
+/// As for `call`.
+unsafe fn calls_import(executor: *mut NlExecutor, context: *mut Context) -> bool {
+    // SAFETY: the caller vouches for the pointers.
+    unsafe {
+        let state = (*executor).state;
+        let cpu = &(*context).cpu;
+        if !(*context).running || cpu.instruction_count >= cpu.native_instruction_endpoint {
+            return false;
+        }
+        let Some(import) = import_at(executor, cpu.pc).filter(|import| import.handled) else {
+            return false;
+        };
+        // The handler may run blocks of its own.
+        let depth = (*state).dispatch.depth;
+        let thread = (*state).thread;
+        let end = answer(executor, context, import, thread);
+        (*state).dispatch.depth = depth;
+        (*state).dispatch.last_entry = NO_ENTRY;
+        if end.is_some() {
+            (*state).ended = end;
+            // No block has time to run on the way back to `run_slice`.
+            (*context).cpu.native_instruction_endpoint = 0;
+        }
+        end.is_none()
+    }
+}
+
+/// Calls the handler of `import` and goes back to the caller. Returns how the
+/// slice ends if the handler ends it.
+///
+/// # Safety
+/// As for `step`.
+unsafe fn answer(
+    executor: *mut NlExecutor,
+    context: *mut Context,
+    import: NlImport,
+    thread: u32,
+) -> Option<NlSliceEnd> {
+    // SAFETY: the caller vouches for the pointers.
+    unsafe {
+        let state = (*executor).state;
+        (*context).current_instruction.present = false;
+        let slot = (*state).trace.enter(NlHleCall {
+            address: (*context).cpu.pc,
+            thread_id: thread,
+            module: import.module,
+            symbol: import.symbol,
+            returned: false,
+        });
+        match ((*state).host.call_hle)(executor, context.cast()) {
+            NlHleResult::Threw => return Some(NlSliceEnd::Threw),
+            result if !(*context).running || result == NlHleResult::Exit => {
+                (*context).running = false;
+                return Some(NlSliceEnd::Exit);
+            }
+            NlHleResult::Reschedule => return Some(NlSliceEnd::Reschedule),
+            NlHleResult::Return | NlHleResult::Exit => {}
+        }
+        if let Some(slot) = slot {
+            (*state).trace.returned(slot);
+        }
+        (*context).cpu.pc = (*context).cpu.lr;
+        None
     }
 }
 
@@ -559,6 +646,7 @@ pub unsafe fn run_slice(
     unsafe {
         let state = (*executor).state;
         let host = (*state).host;
+        (*state).thread = thread;
         let _mode = FloatMode::of((*context).cpu.fpscr);
         loop {
             if !(*context).running {
@@ -572,6 +660,9 @@ pub unsafe fn run_slice(
                 let (cpu, guest) = (context.cast(), memory.cast());
                 if !(host.call_blocks)(executor, thunk, cpu, guest, &mut entry) {
                     return NlSliceEnd::Threw;
+                }
+                if let Some(end) = (*state).ended.take() {
+                    return end;
                 }
                 if only_looked(state, context, entry)
                     && let Err(end) = guarded_step(executor, context, memory, fault)
@@ -593,27 +684,9 @@ pub unsafe fn run_slice(
             if !import.handled {
                 return NlSliceEnd::MissingImport;
             }
-            (*context).current_instruction.present = false;
-            let slot = (*state).trace.enter(NlHleCall {
-                address: entry,
-                thread_id: thread,
-                module: import.module,
-                symbol: import.symbol,
-                returned: false,
-            });
-            match (host.call_hle)(executor, context.cast()) {
-                NlHleResult::Threw => return NlSliceEnd::Threw,
-                result if !(*context).running || result == NlHleResult::Exit => {
-                    (*context).running = false;
-                    return NlSliceEnd::Exit;
-                }
-                NlHleResult::Reschedule => return NlSliceEnd::Reschedule,
-                NlHleResult::Return | NlHleResult::Exit => {}
+            if let Some(end) = answer(executor, context, import, thread) {
+                return end;
             }
-            if let Some(slot) = slot {
-                (*state).trace.returned(slot);
-            }
-            (*context).cpu.pc = (*context).cpu.lr;
         }
     }
 }

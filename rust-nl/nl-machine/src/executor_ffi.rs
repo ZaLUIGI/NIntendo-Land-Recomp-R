@@ -10,7 +10,7 @@ use std::ptr;
 use crate::context::Context;
 use crate::executor::{
     ExecutorState, Natives, NlDispatch, NlExecutor, NlExecutorHost, NlHleCall, NlSliceEnd, NlThunk,
-    Trace, register_native, run_slice, step,
+    register_native, run_slice, step,
 };
 use crate::fault::NlFault;
 use crate::flat;
@@ -27,13 +27,7 @@ pub unsafe extern "C" fn nl_executor_new(executor: *mut NlExecutor, host: &'stat
         last_entry: 0,
         depth: 0,
     };
-    let state = Box::new(ExecutorState {
-        host,
-        natives,
-        trace: Trace::default(),
-        dispatch,
-        fallbacks: 0,
-    });
+    let state = Box::new(ExecutorState::new(host, natives, dispatch));
     // SAFETY: the caller vouches for the pointer.
     unsafe { (*executor).state = Box::into_raw(state) };
 }

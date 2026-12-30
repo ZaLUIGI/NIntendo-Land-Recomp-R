@@ -2,6 +2,7 @@
 //! the console libraries, the scheduler and the display, and runs the native
 //! blocks that are linked beside it.
 
+mod address_map;
 mod calls;
 mod display;
 mod executor;

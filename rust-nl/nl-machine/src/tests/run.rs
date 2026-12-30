@@ -331,6 +331,75 @@ fn a_call_comes_back_to_its_caller() {
     assert_eq!(cpu.instruction_count, 4);
 }
 
+/// As `calls_twice`, with an import.
+unsafe extern "C-unwind" fn calls_import(cpu: *mut c_void, memory: *mut c_void) {
+    PATCH_HITS.set(PATCH_HITS.get() + 1);
+    let context = cpu.cast::<Context>();
+    // SAFETY: as for `calls_twice`.
+    unsafe {
+        (*context).trace(0x4800_0001);
+        (*context).cpu.lr = CODE + 4;
+        (*context).cpu.pc = IMPORT;
+        if executor::call(EXECUTOR.get() as *mut _, context, memory, CODE + 4) {
+            (*context).cpu.gpr[4] = 0xBEEF;
+        }
+    }
+}
+
+fn machine_calling(handler: super::harness::Handler) -> Machine {
+    let mut machine = Machine::new(&[0, BRANCH_TO_SELF]);
+    EXECUTOR.set(machine.executor() as usize);
+    PATCH_HITS.set(0);
+    machine.register_native(CODE, 1, calls_import);
+    machine.import(IMPORT, Some(handler));
+    machine
+}
+
+#[test]
+fn an_import_comes_back_to_the_block_that_called_it() {
+    let mut machine = machine_calling(answer);
+    assert_eq!(machine.run(2).end, NlSliceEnd::Quantum);
+    let cpu = &machine.context.cpu;
+    assert_eq!((cpu.gpr[3], cpu.gpr[4]), (0x1234_5678, 0xBEEF));
+    assert_eq!((cpu.pc, cpu.instruction_count), (CODE + 4, 2));
+    assert_eq!(PATCH_HITS.get(), 1);
+}
+
+#[test]
+fn an_import_waits_for_the_next_slice_when_the_time_is_up() {
+    let mut machine = machine_calling(answer);
+    assert_eq!(machine.run(1).end, NlSliceEnd::Quantum);
+    let cpu = &machine.context.cpu;
+    assert_eq!((cpu.pc, cpu.gpr[3], cpu.gpr[4]), (IMPORT, 0, 0));
+}
+
+#[test]
+fn a_handler_ends_the_slice_from_inside_a_block() {
+    let ends: [(super::harness::Handler, _); 3] = [
+        (|_| NlHleResult::Reschedule, NlSliceEnd::Reschedule),
+        (|_| NlHleResult::Threw, NlSliceEnd::Threw),
+        (leave, NlSliceEnd::Exit),
+    ];
+    for (handler, end) in ends {
+        let mut machine = machine_calling(handler);
+        assert_eq!(machine.run(10).end, end);
+        let cpu = &machine.context.cpu;
+        assert_eq!((cpu.pc, cpu.gpr[4], cpu.instruction_count), (IMPORT, 0, 1));
+    }
+}
+
+/// A waiting handler may already have sent the thread back to its caller.
+#[test]
+fn a_block_does_not_go_on_for_a_thread_that_waits() {
+    let mut machine = machine_calling(|context| {
+        context.cpu.pc = context.cpu.lr;
+        NlHleResult::Reschedule
+    });
+    assert_eq!(machine.run(10).end, NlSliceEnd::Reschedule);
+    let cpu = &machine.context.cpu;
+    assert_eq!((cpu.pc, cpu.gpr[4]), (CODE + 4, 0));
+}
+
 #[test]
 fn a_patched_function_runs_at_every_call() {
     let mut machine = Machine::new(&[]);
