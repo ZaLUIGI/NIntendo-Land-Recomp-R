@@ -1,33 +1,39 @@
 //! Values partway between those of two frames.
 
 /// Neither a small integer nor a pattern of bits that is no number.
-fn is_number(value: f32) -> bool {
-    value.is_normal() || value == 0.0
+fn is_number(bits: u32) -> bool {
+    let size = bits & 0x7FFF_FFFF;
+    (size == 0) | ((size >= f32::MIN_POSITIVE.to_bits()) & (size < f32::INFINITY.to_bits()))
 }
 
 /// A coordinate that scrolls starts over at one.
 fn starts_over(from: f32, to: f32) -> bool {
-    let range = 0.0..=1.0;
-    range.contains(&from) && range.contains(&to) && (to - from).abs() > 0.5
+    let inside = |value: f32| (0.0..=1.0).contains(&value);
+    inside(from) & inside(to) & ((to - from).abs() > 0.5)
 }
 
+fn mask(chosen: bool) -> u32 {
+    0u32.wrapping_sub(chosen.into())
+}
+
+/// Has no branches, so that the compiler can blend several words at once.
 fn blend_word(from: u32, to: u32, part: f32) -> u32 {
-    let (a, b) = (f32::from_bits(from), f32::from_bits(to));
-    if from == to || !is_number(a) || !is_number(b) || starts_over(a, b) {
-        return to;
-    }
-    (a + (b - a) * part).to_bits()
+    // Small integers would be denormal floats, which are very slow to work with.
+    let numbers = mask(is_number(from) & is_number(to));
+    let (a, b) = (f32::from_bits(from & numbers), f32::from_bits(to & numbers));
+    let blends = numbers & mask((from != to) & !starts_over(a, b));
+    let blended = (a + (b - a) * part).to_bits();
+    (blended & blends) | (to & !blends)
 }
 
 /// Writes little-endian floats that are `part` of the way from one to the
 /// other. What is no float is taken from `to`. Both have the same length.
 pub fn blend(from: &[u8], to: &[u8], part: f32, out: &mut Vec<u8>) {
-    out.clear();
-    out.reserve(to.len());
-    let words = from.as_chunks::<4>().0.iter().zip(to.as_chunks::<4>().0);
-    out.extend(words.flat_map(|(a, b)| {
-        blend_word(u32::from_le_bytes(*a), u32::from_le_bytes(*b), part).to_le_bytes()
-    }));
+    let (from, to) = (from.as_chunks::<4>().0, to.as_chunks::<4>().0);
+    out.resize(from.len().min(to.len()) * 4, 0);
+    for ((out, a), b) in out.as_chunks_mut::<4>().0.iter_mut().zip(from).zip(to) {
+        *out = blend_word(u32::from_le_bytes(*a), u32::from_le_bytes(*b), part).to_le_bytes();
+    }
 }
 
 /// Whether these are texture coordinates that went to another part of the
