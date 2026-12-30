@@ -9,6 +9,7 @@ use crate::blend::{blend, picks_another};
 use crate::convert::FIRST;
 use crate::fast_hash::FastMap;
 use crate::gpu::{Gpu, TextureShape, View};
+use crate::pace::Pace;
 use crate::pipelines::SmallList;
 use crate::recording::{DrawKeys, DrawStep, Recording, Step, VertexData};
 use crate::renderer::{Renderer, TextureId};
@@ -57,6 +58,7 @@ pub struct Between {
     slow_pictures: u32,
     /// No pictures between frames until then.
     paused_until: Option<Instant>,
+    pace: Pace,
     /// The newer frame itself has been shown.
     finished: bool,
 }
@@ -80,6 +82,7 @@ impl Between {
             interval: Duration::ZERO,
             slow_pictures: 0,
             paused_until: None,
+            pace: Pace::new(),
             finished: true,
         })
     }
@@ -154,7 +157,8 @@ impl Renderer {
         };
         between.interval = Duration::from_secs_f32(1.0 / rate);
         let paused = between.paused_until.is_some_and(|end| Instant::now() < end);
-        !paused && between.interval.mul_f32(TOLERANCE) < length
+        let slow = between.pace.is_slow(Instant::now(), length);
+        !paused && !slow && between.interval.mul_f32(TOLERANCE) < length
     }
 
     /// Takes the frame that has just been submitted as the newer one, which

@@ -15,6 +15,7 @@ mod input;
 mod layered;
 mod layout;
 mod made_ahead;
+mod pace;
 mod pairing;
 mod pipelines;
 mod recipes;
