@@ -59,6 +59,8 @@ pub struct Gx2 {
     pub invalidates: VecDeque<(u32, u32)>,
     /// Ranges invalidated by CPU writes that may affect RAM-backed textures.
     pub texture_invalidates: VecDeque<(u32, u32)>,
+    /// Surface descriptors initialized via `GX2InitTextureRegs` for early decode.
+    pub texture_inits: VecDeque<[u8; nl_surface::SURFACE_BYTES]>,
     pub events: Option<Subscriber>,
     /// The runtime holds colour, depth and scan buffers on the GPU, so their
     /// guest memory is left alone.

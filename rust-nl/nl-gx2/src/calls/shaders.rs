@@ -120,7 +120,15 @@ pub const CALLS: &[Call<Shared>] = &[
     },
     Call {
         symbol: "GX2InitTextureRegs",
-        run: |_, guest| texture::init_texture_regs(guest.memory, guest.gpr[3]),
+        run: |shared, guest| {
+            let addr = guest.gpr[3];
+            texture::init_texture_regs(guest.memory, addr)?;
+            let mut bytes = [0u8; nl_surface::SURFACE_BYTES];
+            if guest.memory.read(addr, &mut bytes).is_ok() {
+                shared.borrow_mut().texture_inits.push_back(bytes);
+            }
+            Ok(())
+        },
     },
     Call {
         symbol: "GX2InitSampler",

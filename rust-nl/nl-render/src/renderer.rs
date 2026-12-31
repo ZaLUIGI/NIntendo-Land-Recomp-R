@@ -4,6 +4,7 @@ use crate::api::{NlRenderConfig, NlShader, NlSpirv};
 use crate::arena::{ARENA_BYTES, Batch};
 use crate::audio::Audio;
 use crate::between::Between;
+use crate::early::EarlyTextures;
 use crate::gpu::{Gpu, TextureShape, View};
 use crate::input::Input;
 use crate::pipelines::Pipelines;
@@ -69,6 +70,7 @@ pub struct Renderer {
     pub between: Option<Between>,
     pub store: Store,
     pub cache: Cache,
+    pub early: EarlyTextures,
     pub targets: Targets,
     pub pipelines: Pipelines,
     pub screens: Screens,
@@ -154,6 +156,7 @@ impl Renderer {
             between: None,
             store: Store::default(),
             cache: Cache::default(),
+            early: EarlyTextures::new(),
             targets: Targets::default(),
             pipelines,
             screens,

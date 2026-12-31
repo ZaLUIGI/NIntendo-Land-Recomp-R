@@ -3,8 +3,20 @@
 use crate::api::NlTextureLevel;
 use crate::renderer::slice;
 use crate::sdl;
+use nl_surface::Texture;
 
 const BLOCK: usize = 8;
+
+/// Unpacks signed BC4/BC5 levels in place and returns the GPU format to upload as.
+pub fn unpack_texture(texture: &mut Texture) -> Option<i32> {
+    let (gpu_format, channels) = unpacked_format(texture.format as u32)?;
+    for level in &mut texture.levels {
+        level.data = unpack(&level.data, level.width, level.height, channels);
+        level.row_bytes = level.width * channels as u32;
+        level.rows = level.height;
+    }
+    Some(gpu_format)
+}
 
 /// The format to unpack to and its channel count, for formats that need it.
 pub fn unpacked_format(format: u32) -> Option<(i32, usize)> {

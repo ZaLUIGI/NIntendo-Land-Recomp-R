@@ -100,6 +100,7 @@ impl Renderer {
         if size == 0 {
             return;
         }
+        self.early.invalidate_range(address, size);
         let start = u64::from(address);
         let end = start + u64::from(size);
         for (key, cached) in &mut self.cache.entries {
@@ -155,6 +156,10 @@ impl Renderer {
         need(NlTextureState::NeedData)
     }
 
+    pub(crate) fn pending_hash(&self, key: &NlTextureKey) -> Option<u64> {
+        self.cache.pending.get(key).map(|&(hash, _, _)| hash)
+    }
+
     /// Makes the texture; one that cannot be made is remembered as none, so it
     /// is not decoded again until its bytes change.
     ///
@@ -162,7 +167,36 @@ impl Renderer {
     /// The levels and their data must be readable.
     pub unsafe fn upload_texture(&mut self, key: &NlTextureKey, data: &NlTextureData) -> TextureId {
         let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
-        let texture = unsafe { self.make_texture(key, data) }.unwrap_or_else(|error| {
+        let texture = unsafe { self.make_texture(key, data, None) }.unwrap_or_else(|error| {
+            eprintln!("renderer: texture format {}: {error}", data.format);
+            0
+        });
+        let cached = Cached {
+            texture,
+            hash,
+            image_size,
+            mip_size,
+            checked: self.frame,
+            dirty: false,
+        };
+        if let Some(old) = self.cache.entries.insert(*key, cached) {
+            self.release_texture(old.texture);
+        }
+        texture
+    }
+
+    /// Uploads levels whose signed BC4/BC5 unpacking may already be complete.
+    ///
+    /// # Safety
+    /// The levels and their data must be readable.
+    pub(crate) unsafe fn upload_decoded_texture(
+        &mut self,
+        key: &NlTextureKey,
+        data: &NlTextureData,
+        gpu_format: Option<i32>,
+    ) -> TextureId {
+        let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
+        let texture = unsafe { self.make_texture(key, data, gpu_format) }.unwrap_or_else(|error| {
             eprintln!("renderer: texture format {}: {error}", data.format);
             0
         });
@@ -201,10 +235,13 @@ impl Renderer {
         &mut self,
         key: &NlTextureKey,
         data: &NlTextureData,
+        pre_unpacked: Option<i32>,
     ) -> Result<TextureId, String> {
         let mut levels = unsafe { slice(data.levels, data.level_count as usize) };
         let unpacked;
-        let format = if let Some((format, channels)) = unpacked_format(data.format) {
+        let format = if let Some(format) = pre_unpacked {
+            format
+        } else if let Some((format, channels)) = unpacked_format(data.format) {
             unpacked = unsafe { unpack_levels(levels, channels) };
             levels = &unpacked.1;
             format

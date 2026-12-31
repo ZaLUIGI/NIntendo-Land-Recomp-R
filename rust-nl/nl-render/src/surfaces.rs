@@ -1,7 +1,7 @@
 //! Textures from the console's own surfaces.
 
 use crate::api::{NlTextureData, NlTextureKey, NlTextureLevel};
-
+use crate::early::SurfaceKey;
 use crate::renderer::{Renderer, TextureId};
 use crate::textures::{CUBE_FACES, KIND_ARRAY, KIND_CUBE, KIND_CUBE_ARRAY, KIND_VOLUME};
 use nl_surface::{NlSurface, Texture, TextureLevel, decode};
@@ -16,12 +16,18 @@ impl Renderer {
         image: &[u8],
         mips: &[u8],
     ) -> (TextureId, Result<(), String>) {
-        let texture = match decode(surface, image, mips) {
-            Ok(texture) => texture,
-            Err(why) => {
-                self.cache_failed_texture(key);
-                return (0, Err(why));
-            }
+        let early = self
+            .pending_hash(key)
+            .and_then(|hash| self.early.take(&SurfaceKey::of(surface), hash));
+        let (texture, gpu_format) = match early {
+            Some(decoded) => (decoded.texture, decoded.gpu_format),
+            None => match decode(surface, image, mips) {
+                Ok(texture) => (texture, None),
+                Err(why) => {
+                    self.cache_failed_texture(key);
+                    return (0, Err(why));
+                }
+            },
         };
         let levels = levels_read(&texture, key);
         let data = NlTextureData {
@@ -34,7 +40,7 @@ impl Renderer {
                 1
             },
         };
-        let handle = unsafe { self.upload_texture(key, &data) };
+        let handle = unsafe { self.upload_decoded_texture(key, &data, gpu_format) };
         (handle, Ok(()))
     }
 }

@@ -1,12 +1,15 @@
 //! Keeps the display told of the graphics library's events, and fed with sound.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nl_guest::Memory;
 use nl_gx2::{Event, Listener, Shared};
 use nl_input::Players;
+use nl_render::{EarlyQueue, SurfaceKey};
+use nl_surface::{NlSurface, USE_COLOR_BUFFER, USE_DEPTH_BUFFER};
 
 use crate::capture::{Capture, Captured};
 use crate::display::Display;
@@ -36,7 +39,12 @@ pub struct Host {
     clock: RefCell<SoundClock>,
     sound: Option<Box<dyn SoundSource>>,
     windows: Arc<Windows>,
+    early: EarlyQueue,
+    pending_inits: RefCell<VecDeque<NlSurface>>,
 }
+
+const MAX_EARLY_COPY_PER_FRAME: usize = 4 << 20;
+const MAX_EARLY_JOBS_PER_FRAME: usize = 8;
 
 /// What the display's thread says of its windows.
 #[derive(Default)]
@@ -48,10 +56,14 @@ struct Windows {
 
 impl Host {
     pub fn new(worker: Worker, sound: Option<Box<dyn SoundSource>>) -> Result<Self, String> {
-        let (input, paced) = worker
+        let (input, paced, early) = worker
             .ask(|display| {
                 let renderer = &display.renderer;
-                (renderer.input.host.clone(), renderer.between.is_some())
+                (
+                    renderer.input.host.clone(),
+                    renderer.between.is_some(),
+                    renderer.early.queue(),
+                )
             })
             .ok_or("the display's thread ended")?;
         Ok(Self {
@@ -62,6 +74,8 @@ impl Host {
             clock: RefCell::new(SoundClock::start()),
             sound,
             windows: Arc::default(),
+            early,
+            pending_inits: RefCell::new(VecDeque::new()),
         })
     }
 
@@ -112,8 +126,64 @@ impl Host {
         });
     }
 
-    fn swap(&self, gx2: &Shared) {
+    fn drain_texture_inits(&self, gx2: &Shared, memory: &dyn Memory) {
+        let mut pending = self.pending_inits.borrow_mut();
+        for bytes in gx2.borrow_mut().texture_inits.drain(..) {
+            let Ok(surface) = NlSurface::from_guest(&bytes) else {
+                continue;
+            };
+            if surface.image_address == 0
+                || surface.image_size == 0
+                || surface.description.usage & (USE_COLOR_BUFFER | USE_DEPTH_BUFFER) != 0
+            {
+                continue;
+            }
+            pending.push_back(surface);
+        }
+        let mut copied = 0usize;
+        let mut sent = 0usize;
+        while sent < MAX_EARLY_JOBS_PER_FRAME && copied < MAX_EARLY_COPY_PER_FRAME {
+            let Some(&surface) = pending.front() else {
+                break;
+            };
+            let mip_size = if surface.mip_address == 0 {
+                0
+            } else {
+                surface.mip_size as usize
+            };
+            let raw_bytes = surface.image_size as usize + mip_size;
+            if raw_bytes == 0 || raw_bytes > self.early.max_raw_bytes() {
+                pending.pop_front();
+                self.early.note_skipped();
+                continue;
+            }
+            if !self.early.can_fit(raw_bytes) {
+                break;
+            }
+            pending.pop_front();
+            let key = SurfaceKey::of(&surface);
+            if self.early.has_key(&key) {
+                continue;
+            }
+            let mut image = vec![0u8; surface.image_size as usize];
+            if memory.read(surface.image_address, &mut image).is_err() {
+                continue;
+            }
+            let mut mips = vec![0u8; mip_size];
+            if mip_size != 0 && memory.read(surface.mip_start(), &mut mips).is_err() {
+                continue;
+            }
+            if self.early.enqueue(surface, image, mips) {
+                copied += raw_bytes;
+                sent += 1;
+            }
+        }
+    }
+
+    fn swap(&self, gx2: &Shared, memory: &dyn Memory) {
         self.drain_invalidates(gx2);
+        self.drain_texture_inits(gx2, memory);
+        self.early.drop_stale();
         let refreshes = gx2.borrow().state.swap_interval;
         if let Some(pace) = &self.pace {
             pace.borrow_mut().wait(refreshes);
@@ -188,7 +258,7 @@ impl Listener for Host {
             } => self.with_targets(memory, [color_buffer], move |display, memory| {
                 display.scan_out(memory, color_buffer, screen, size);
             }),
-            Action::Swap => self.swap(gx2),
+            Action::Swap => self.swap(gx2, memory),
         }
     }
 

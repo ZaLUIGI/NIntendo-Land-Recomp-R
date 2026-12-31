@@ -8,6 +8,7 @@ mod between;
 mod blend;
 mod convert;
 mod draw;
+mod early;
 mod fast_hash;
 pub mod ffi;
 mod gpu;
@@ -33,6 +34,7 @@ mod title;
 mod vertices;
 
 pub use between::REFRESH;
+pub use early::{EarlyQueue, SurfaceKey};
 pub use fast_hash::FastMap;
 pub use renderer::{Renderer, TextureId};
 pub use textures::hash_bytes;
