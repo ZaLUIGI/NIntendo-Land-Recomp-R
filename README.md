@@ -12,6 +12,15 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
 person can do. If you know Rust, graphics, Wii U internals or netcode, or just
 have different hardware to test on, see [Help wanted](#help-wanted).
 
+| | |
+| --- | --- |
+| ![Luigi's Ghost Mansion](docs/images/luigi.jpg) | ![Mario Chase](docs/images/mario-chase.jpg) |
+| ![Pikmin Adventure](docs/images/pikmin.jpg) | ![Metroid Blast](docs/images/metroid.jpg) |
+| ![The Legend of Zelda: Battle Quest](docs/images/zelda.jpg) | ![Animal Crossing: Sweet Day](docs/images/sweet-day.jpg) |
+
+Pictures taken from this port. Nintendo Land belongs to Nintendo; this project is
+not connected to or approved by Nintendo.
+
 ## Current status
 
 - Recompiles game PowerPC code to native Rust modules (`nl-recompiler`,
