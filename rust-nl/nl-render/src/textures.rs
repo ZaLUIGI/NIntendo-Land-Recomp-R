@@ -2,6 +2,7 @@
 //! hash of their bytes.
 
 use crate::api::{NlTextureAnswer, NlTextureData, NlTextureKey, NlTextureState};
+use crate::early::{DecodedTexture, SurfaceKey};
 use crate::fast_hash::FastMap;
 use crate::gpu::{TextureShape, View};
 use crate::layered::Place;
@@ -9,6 +10,10 @@ use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl;
 use crate::signed_blocks::{unpack_levels, unpacked_format};
 use crate::state::{host_format, select_is_identity, swizzled_format};
+use std::time::{Duration, Instant};
+
+const PRE_UPLOAD_LIMIT_BYTES: usize = 80 << 20;
+const PRE_UPLOAD_STALE: Duration = Duration::from_secs(20);
 
 pub const KIND_DEPTH_COMPARE: u32 = 1;
 pub const KIND_CUBE: u32 = 2;
@@ -47,11 +52,26 @@ struct Cached {
     dirty: bool,
 }
 
+pub struct PreUploaded {
+    pub texture: TextureId,
+    pub format: i32,
+    pub view: View,
+    pub hash: u64,
+    pub mip_count: u32,
+    bytes: usize,
+    created: Instant,
+}
+
 #[derive(Default)]
 pub struct Cache {
     entries: FastMap<NlTextureKey, Cached>,
     /// Hashes and byte lengths of textures asked for and not yet decoded.
     pending: FastMap<NlTextureKey, (u64, u64, u64)>,
+    /// Textures uploaded ahead of their first draw, keyed by surface fields only.
+    pre_uploaded: FastMap<SurfaceKey, PreUploaded>,
+    pre_uploaded_bytes: usize,
+    /// Surfaces already present in `entries` with their latest live hash.
+    cached_surfaces: FastMap<SurfaceKey, u64>,
     /// Stand-ins for units without a usable texture, by sampler kind.
     pub fallbacks: [TextureId; 6],
 }
@@ -103,6 +123,28 @@ impl Renderer {
         self.early.invalidate_range(address, size);
         let start = u64::from(address);
         let end = start + u64::from(size);
+        let mut stale_pre = Vec::new();
+        for (&key, entry) in &self.cache.pre_uploaded {
+            let img = u64::from(key.image);
+            let mips = u64::from(key.mips);
+            if (img < end && img + u64::from(key.image_size) > start)
+                || (mips != 0 && mips < end && mips + u64::from(key.mip_size) > start)
+            {
+                stale_pre.push((key, entry.texture, entry.bytes));
+            }
+        }
+        for (key, texture, bytes) in stale_pre {
+            self.cache.pre_uploaded.remove(&key);
+            self.cache.pre_uploaded_bytes -= bytes;
+            self.release_texture(texture);
+            self.early.record_dropped();
+        }
+        self.cache.cached_surfaces.retain(|key, _| {
+            let img = u64::from(key.image);
+            let mips = u64::from(key.mips);
+            !((img < end && img + u64::from(key.image_size) > start)
+                || (mips != 0 && mips < end && mips + u64::from(key.mip_size) > start))
+        });
         for (key, cached) in &mut self.cache.entries {
             let img = u64::from(key.image);
             let mips = u64::from(key.mips);
@@ -158,6 +200,219 @@ impl Renderer {
 
     pub(crate) fn pending_hash(&self, key: &NlTextureKey) -> Option<u64> {
         self.cache.pending.get(key).map(|&(hash, _, _)| hash)
+    }
+
+    pub(crate) fn note_cached_surface(&mut self, surface_key: SurfaceKey, hash: u64) {
+        self.cache.cached_surfaces.insert(surface_key, hash);
+        self.early.mark_cached(surface_key);
+    }
+
+    fn surface_view_of(dim: u32, slices: u32) -> View {
+        match dim {
+            3 => {
+                if slices <= CUBE_FACES {
+                    View::Cube
+                } else {
+                    View::CubeArray(slices.max(CUBE_FACES))
+                }
+            }
+            2 => View::Volume(slices.max(1)),
+            5 => View::Array(slices.max(1)),
+            _ => View::Flat,
+        }
+    }
+
+    fn upload_surface_ahead(
+        &mut self,
+        surface_key: SurfaceKey,
+        decoded: DecodedTexture,
+    ) -> Result<(TextureId, i32, View, u32), String> {
+        let format = decoded
+            .gpu_format
+            .or_else(|| host_format(decoded.texture.format as u32))
+            .ok_or("no matching GPU format")?;
+        let base = decoded.texture.levels.first().ok_or("no levels")?;
+        let view = Self::surface_view_of(surface_key.dim, base.slices);
+        let shape = TextureShape {
+            format,
+            usage: sdl::USAGE_SAMPLER,
+            width: base.width,
+            height: base.height,
+            levels: decoded.texture.levels.len() as u32,
+            view,
+        };
+        let texture = self.create_texture(&shape)?;
+        let uploads: Vec<(u32, u32, u32, &[u8])> = decoded
+            .texture
+            .levels
+            .iter()
+            .enumerate()
+            .map(|(n, level)| (n as u32, level.width, level.height, level.data.as_slice()))
+            .collect();
+        if let Err(err) = self.upload_levels(texture, &uploads) {
+            self.release_texture(texture);
+            return Err(err);
+        }
+        Ok((texture, format, view, shape.levels))
+    }
+
+    /// Moves a few decoded textures from the background queue to the GPU each frame.
+    pub fn drain_early_textures(&mut self, max_count: usize, max_time: Duration) {
+        let now = Instant::now();
+        let stale: Vec<(SurfaceKey, TextureId, usize)> = self
+            .cache
+            .pre_uploaded
+            .iter()
+            .filter_map(|(&key, entry)| {
+                (now.saturating_duration_since(entry.created) >= PRE_UPLOAD_STALE).then_some((
+                    key,
+                    entry.texture,
+                    entry.bytes,
+                ))
+            })
+            .collect();
+        for (key, texture, bytes) in stale {
+            self.cache.pre_uploaded.remove(&key);
+            self.cache.pre_uploaded_bytes -= bytes;
+            self.release_texture(texture);
+            self.early.record_dropped();
+        }
+        let started = Instant::now();
+        for _ in 0..max_count {
+            if started.elapsed() >= max_time {
+                break;
+            }
+            let Some((surface_key, hash, decoded, bytes)) = self.early.pop_ready() else {
+                break;
+            };
+            if self.cache.cached_surfaces.get(&surface_key) == Some(&hash)
+                || self
+                    .cache
+                    .pre_uploaded
+                    .get(&surface_key)
+                    .is_some_and(|e| e.hash == hash)
+            {
+                self.early.mark_cached(surface_key);
+                continue;
+            }
+            if self.targets.latest(surface_key.image, 0, 0).is_some() {
+                self.early.mark_target(surface_key.image);
+                continue;
+            }
+            if self.cache.pre_uploaded_bytes + bytes > PRE_UPLOAD_LIMIT_BYTES {
+                self.early.record_dropped();
+                continue;
+            }
+            let Ok((texture, format, view, mip_count)) =
+                self.upload_surface_ahead(surface_key, decoded)
+            else {
+                self.early.record_dropped();
+                continue;
+            };
+            if let Some(old) = self.cache.pre_uploaded.insert(
+                surface_key,
+                PreUploaded {
+                    texture,
+                    format,
+                    view,
+                    hash,
+                    mip_count,
+                    bytes,
+                    created: Instant::now(),
+                },
+            ) {
+                self.cache.pre_uploaded_bytes -= old.bytes;
+                self.release_texture(old.texture);
+                self.early.record_dropped();
+            }
+            self.cache.pre_uploaded_bytes += bytes;
+        }
+    }
+
+    /// Uses a pre-uploaded texture when its hash, view kind, and full mip chain match.
+    pub(crate) fn take_pre_uploaded(
+        &mut self,
+        key: &NlTextureKey,
+        surface_key: &SurfaceKey,
+        live_hash: u64,
+    ) -> Option<TextureId> {
+        let entry = self.cache.pre_uploaded.remove(surface_key)?;
+        self.cache.pre_uploaded_bytes -= entry.bytes;
+        if entry.hash != live_hash {
+            self.release_texture(entry.texture);
+            self.early.record_wrong();
+            return None;
+        }
+        let full_chain = key.first_mip == 0
+            && key.mip_count == entry.mip_count
+            && key.first_slice == 0
+            && suits_kind(entry.view, key.kind);
+        if !full_chain {
+            self.release_texture(entry.texture);
+            self.early.record_dropped();
+            return None;
+        }
+        let texture = if select_is_identity(entry.format, key.select) {
+            entry.texture
+        } else if entry.view == View::Flat {
+            let Some(base) = self.store.get(entry.texture) else {
+                self.release_texture(entry.texture);
+                self.early.record_dropped();
+                return None;
+            };
+            let shape = TextureShape {
+                format: swizzled_format(entry.format),
+                usage: sdl::USAGE_SAMPLER | sdl::USAGE_COLOR_TARGET,
+                width: base.width,
+                height: base.height,
+                levels: base.levels,
+                view: View::Flat,
+            };
+            let Ok(target) = self.create_texture(&shape) else {
+                self.release_texture(entry.texture);
+                self.early.record_dropped();
+                return None;
+            };
+            for level in 0..shape.levels {
+                if self
+                    .swizzle_level(
+                        entry.texture,
+                        level,
+                        target,
+                        Place { level, layer: 0 },
+                        key.select,
+                    )
+                    .is_err()
+                {
+                    self.release_texture(entry.texture);
+                    self.release_texture(target);
+                    self.early.record_dropped();
+                    return None;
+                }
+            }
+            self.release_texture(entry.texture);
+            target
+        } else {
+            self.release_texture(entry.texture);
+            self.early.record_dropped();
+            return None;
+        };
+        let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
+        let cached = Cached {
+            texture,
+            hash,
+            image_size,
+            mip_size,
+            checked: self.frame,
+            dirty: false,
+        };
+        if let Some(old) = self.cache.entries.insert(*key, cached) {
+            self.release_texture(old.texture);
+        }
+        self.cache.cached_surfaces.insert(*surface_key, live_hash);
+        self.early.mark_cached(*surface_key);
+        self.early.record_used();
+        Some(texture)
     }
 
     /// Makes the texture; one that cannot be made is remembered as none, so it

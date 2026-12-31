@@ -3,7 +3,7 @@
 use crate::signed_blocks::unpack_texture;
 use crate::textures::hash_bytes;
 use nl_surface::{NlSurface, Texture, decode};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 pub const MAX_FINISHED_BYTES: usize = 32 << 20;
 pub const MAX_TOTAL_BYTES: usize = 40 << 20;
 pub const MAX_RAW_BYTES: usize = MAX_TOTAL_BYTES - MAX_FINISHED_BYTES;
-const STALE_AFTER: Duration = Duration::from_secs(30);
+const STALE_AFTER: Duration = Duration::from_secs(20);
 
 /// Every surface field that decoding and unpacking depend on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -97,6 +97,8 @@ pub struct Stats {
 struct Shared {
     pending: VecDeque<Job>,
     ready: HashMap<SurfaceKey, Ready>,
+    already_cached: HashSet<SurfaceKey>,
+    target_addrs: HashSet<u32>,
     pending_bytes: usize,
     finished_bytes: usize,
     stats: Stats,
@@ -140,12 +142,16 @@ impl Shared {
                 true
             }
         });
+        self.already_cached.retain(|key| !key.overlaps(start, end));
         self.finished_bytes -= freed;
         self.stats.dropped += dropped;
     }
 
     fn has_key(&self, key: &SurfaceKey) -> bool {
-        self.ready.contains_key(key) || self.pending.iter().any(|job| &job.key == key)
+        self.target_addrs.contains(&key.image)
+            || self.already_cached.contains(key)
+            || self.ready.contains_key(key)
+            || self.pending.iter().any(|job| &job.key == key)
     }
 }
 
@@ -261,6 +267,44 @@ impl EarlyTextures {
             state.stats.wrong += 1;
             None
         }
+    }
+
+    pub fn pop_ready(&self) -> Option<(SurfaceKey, u64, DecodedTexture, usize)> {
+        let mut state = self.state.lock.lock().unwrap();
+        let key = *state.ready.keys().next()?;
+        let entry = state.ready.remove(&key)?;
+        state.finished_bytes -= entry.bytes;
+        self.state.wake.notify_all();
+        Some((key, entry.hash, entry.decoded, entry.bytes))
+    }
+
+    pub fn record_used(&self) {
+        self.state.lock.lock().unwrap().stats.used += 1;
+    }
+
+    pub fn record_wrong(&self) {
+        self.state.lock.lock().unwrap().stats.wrong += 1;
+    }
+
+    pub fn record_dropped(&self) {
+        self.state.lock.lock().unwrap().stats.dropped += 1;
+    }
+
+    pub fn mark_cached(&self, key: SurfaceKey) {
+        self.state.lock.lock().unwrap().already_cached.insert(key);
+    }
+
+    pub fn mark_target(&self, address: u32) {
+        self.state.lock.lock().unwrap().target_addrs.insert(address);
+    }
+
+    pub fn unmark_target(&self, address: u32) {
+        self.state
+            .lock
+            .lock()
+            .unwrap()
+            .target_addrs
+            .remove(&address);
     }
 
     pub fn invalidate_range(&self, address: u32, size: u32) {

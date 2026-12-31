@@ -432,6 +432,7 @@ impl Renderer {
         if !fills && (held || self.screens.is_due(Instant::now(), cap)) {
             self.present_screens();
         }
+        self.drain_early_textures(6, Duration::from_millis(3));
         self.batch.submit(false);
         self.renew_kept_vertices();
         self.finish_recording(length, fills);

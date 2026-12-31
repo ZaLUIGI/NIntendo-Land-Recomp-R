@@ -16,9 +16,14 @@ impl Renderer {
         image: &[u8],
         mips: &[u8],
     ) -> (TextureId, Result<(), String>) {
-        let early = self
-            .pending_hash(key)
-            .and_then(|hash| self.early.take(&SurfaceKey::of(surface), hash));
+        let surface_key = SurfaceKey::of(surface);
+        let live_hash = self.pending_hash(key);
+        if let Some(hash) = live_hash
+            && let Some(handle) = self.take_pre_uploaded(key, &surface_key, hash)
+        {
+            return (handle, Ok(()));
+        }
+        let early = live_hash.and_then(|hash| self.early.take(&surface_key, hash));
         let (texture, gpu_format) = match early {
             Some(decoded) => (decoded.texture, decoded.gpu_format),
             None => match decode(surface, image, mips) {
@@ -41,6 +46,9 @@ impl Renderer {
             },
         };
         let handle = unsafe { self.upload_decoded_texture(key, &data, gpu_format) };
+        if let Some(hash) = live_hash {
+            self.note_cached_surface(surface_key, hash);
+        }
         (handle, Ok(()))
     }
 }

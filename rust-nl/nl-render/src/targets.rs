@@ -327,6 +327,7 @@ impl Renderer {
             written: 0,
         };
         self.targets.insert(key, target);
+        self.early.mark_target(image.address);
         self.catch_up(target, newest)?;
         self.targets.mark_written(texture);
         Ok(texture)
@@ -448,6 +449,7 @@ impl Renderer {
 
     /// Memory holds something newer than what was drawn at this address.
     pub fn forget_targets(&mut self, address: u32) {
+        self.early.unmark_target(address);
         self.targets
             .paired_scales
             .retain(|&(addr, _, _, _, _), _| addr != address);
