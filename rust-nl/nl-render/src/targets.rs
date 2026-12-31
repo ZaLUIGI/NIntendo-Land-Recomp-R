@@ -193,14 +193,31 @@ impl Targets {
     }
 }
 
-fn view_size(key: &NlTextureKey, source: (u32, u32), unpacked: bool) -> (u32, u32) {
+fn scale_by(size: u32, real: u32, guest: u32) -> u32 {
+    if real == guest {
+        return size;
+    }
+    let guest = u64::from(guest.max(1));
+    ((u64::from(size) * u64::from(real.max(1)) + guest / 2) / guest).max(1) as u32
+}
+
+fn view_size(
+    key: &NlTextureKey,
+    source_guest: (u32, u32),
+    source_real: (u32, u32),
+    unpacked: bool,
+) -> (u32, u32) {
+    let wanted = (
+        (key.width >> key.first_mip).max(1),
+        (key.height >> key.first_mip).max(1),
+    );
     if unpacked {
-        (
-            (key.width >> key.first_mip).max(1),
-            (key.height >> key.first_mip).max(1),
-        )
+        wanted
     } else {
-        source
+        (
+            scale_by(wanted.0, source_real.0, source_guest.0),
+            scale_by(wanted.1, source_real.1, source_guest.1),
+        )
     }
 }
 
@@ -480,7 +497,13 @@ impl Renderer {
             return Some(0);
         }
         let unpacked = drawn_blocks(key.format, source.format);
-        let (width, height) = view_size(key, (source.width, source.height), unpacked.is_some());
+        let source_real = (source.width, source.height);
+        let source_guest = self
+            .targets
+            .by_texture
+            .get(&target.texture)
+            .map_or(source_real, |tk| (tk.width, tk.height));
+        let (width, height) = view_size(key, source_guest, source_real, unpacked.is_some());
         let view = ViewKey {
             source: target.texture,
             format: unpacked
@@ -654,15 +677,57 @@ mod tests {
     }
 
     #[test]
-    fn view_size_keeps_scaled_targets_unless_unpacking_blocks() {
+    fn view_size_scales_requested_size_by_source_factor() {
         let key = NlTextureKey {
             width: 1280,
             height: 720,
             first_mip: 0,
             ..Default::default()
         };
-        assert_eq!(view_size(&key, (2560, 1440), false), (2560, 1440));
-        assert_eq!(view_size(&key, (2560, 1440), true), (1280, 720));
+        assert_eq!(
+            view_size(&key, (1280, 720), (2560, 1440), false),
+            (2560, 1440)
+        );
+        assert_eq!(
+            view_size(&key, (1280, 720), (2560, 1440), true),
+            (1280, 720)
+        );
+
+        // When the requested view differs from the source target's guest size,
+        // keep 100% exact and scale proportionally at other factors.
+        let smaller = NlTextureKey {
+            width: 640,
+            height: 360,
+            first_mip: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            view_size(&smaller, (1280, 720), (1280, 720), false),
+            (640, 360)
+        );
+        assert_eq!(
+            view_size(&smaller, (1280, 720), (2560, 1440), false),
+            (1280, 720)
+        );
+        assert_eq!(
+            view_size(&smaller, (1280, 720), (640, 360), false),
+            (320, 180)
+        );
+
+        let mip1 = NlTextureKey {
+            width: 1280,
+            height: 720,
+            first_mip: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            view_size(&mip1, (1280, 720), (1280, 720), false),
+            (640, 360)
+        );
+        assert_eq!(
+            view_size(&mip1, (1280, 720), (2560, 1440), false),
+            (1280, 720)
+        );
     }
 
     #[test]
