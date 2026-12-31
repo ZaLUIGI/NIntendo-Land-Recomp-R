@@ -3,7 +3,7 @@
 
 use crate::api::NlStageParameters;
 use crate::fast_hash::FastMap;
-use crate::pairing::{Placements, pair};
+use crate::pairing::PairScratch;
 use crate::pipelines::{MAX_COLOR_TARGETS, SmallList};
 use crate::renderer::TextureId;
 use crate::sdl::{self, Handle};
@@ -216,9 +216,10 @@ impl Recording {
     /// each step. Things that look the same may come in another order.
     pub fn partners(&self, older: &Self) -> Vec<Option<usize>> {
         let mut partners = vec![None; self.steps.len()];
+        let mut scratch = PairScratch::default();
         for (key, steps) in &self.draws {
             if let Some(others) = older.draws.get(key) {
-                self.pair_draws(older, steps, others, &mut partners);
+                self.pair_draws(older, steps, others, &mut partners, &mut scratch);
             }
         }
         // A thing may get other textures, or a mesh that is new to the renderer.
@@ -232,7 +233,7 @@ impl Recording {
             let gone = older.draws_by(look, |_, key| !self.draws.contains_key(&key));
             for (key, steps) in &left {
                 if let Some(others) = gone.get(key) {
-                    self.pair_draws(older, steps, others, &mut partners);
+                    self.pair_draws(older, steps, others, &mut partners, &mut scratch);
                 }
             }
         }
@@ -263,18 +264,16 @@ impl Recording {
         steps: &[usize],
         others: &[usize],
         partners: &mut [Option<usize>],
+        scratch: &mut PairScratch,
     ) {
-        let pairs = if (steps.len(), others.len()) == (1, 1) {
-            vec![Some(0)]
-        } else {
-            let new = steps.iter().map(|&step| self.placement(step));
-            let old = others.iter().map(|&step| older.placement(step));
-            let placements = Placements::new(&new.chain(old).collect::<Vec<_>>());
-            pair(steps.len(), others.len(), |new, old| {
-                placements.distance(new, steps.len() + old)
-            })
-        };
-        for (&step, other) in steps.iter().zip(pairs) {
+        let matched = scratch.pair_draws(steps.len(), others.len(), |is_new, index| {
+            if is_new {
+                self.placement(steps[index])
+            } else {
+                older.placement(others[index])
+            }
+        });
+        for (&step, &other) in steps.iter().zip(matched) {
             partners[step] = other.map(|other| others[other]);
         }
     }
