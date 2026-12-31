@@ -321,17 +321,19 @@ impl Renderer {
         self.pushed.iter_mut().for_each(Vec::clear);
         std::mem::swap(&mut self.batch, &mut between.batch);
         let now = Instant::now();
-        between.next_picture = advance_picture(
+        let (due, waits) = next_slot(
             between.next_picture,
             started,
             now,
             between.interval,
             rest_after(took),
             showed_frame,
+            (presented && between.extra_limit == u32::MAX)
+                .then_some(frame_due)
+                .flatten(),
         );
-        between.frame_waits = presented
-            && between.extra_limit == u32::MAX
-            && frame_due.is_some_and(|due| between.next_picture >= due);
+        between.next_picture = due;
+        between.frame_waits = waits;
         self.between = Some(between);
     }
 
@@ -451,13 +453,33 @@ fn advance_picture(
     rest: Duration,
     showed_frame: bool,
 ) -> Instant {
-    let due = if showed_frame && next > started + interval / 2 {
+    let half = interval / 2;
+    let due = if showed_frame && next > started + half {
         next
     } else {
         // Keep the grid phase across small draw delays, without bursting after long pauses.
-        (next + interval).max(started + interval / 2)
+        (next + interval).max(started + half)
     };
     due.max(now + rest)
+}
+
+fn next_slot(
+    next: Instant,
+    started: Instant,
+    now: Instant,
+    interval: Duration,
+    rest: Duration,
+    showed_frame: bool,
+    frame_due: Option<Instant>,
+) -> (Instant, bool) {
+    let due = advance_picture(next, started, now, interval, rest, showed_frame);
+    let waits = frame_due.is_some_and(|frame_due| due >= frame_due);
+    let due = if waits {
+        due.max(now + interval / 2)
+    } else {
+        due
+    };
+    (due, waits)
 }
 
 /// Which of a draw's data differ from the older frame's.
@@ -643,6 +665,19 @@ mod tests {
                 false
             ),
             start + Duration::from_millis(20)
+        );
+        // While the frame waits, a slow picture keeps half an interval after `now`.
+        assert_eq!(
+            next_slot(
+                start + Duration::from_millis(6),
+                start + Duration::from_millis(10),
+                start + Duration::from_millis(14),
+                Duration::from_millis(6),
+                zero,
+                false,
+                Some(start + Duration::from_millis(13)),
+            ),
+            (start + Duration::from_millis(17), true)
         );
     }
 }
