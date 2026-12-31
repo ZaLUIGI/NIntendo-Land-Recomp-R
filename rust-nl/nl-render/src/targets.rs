@@ -151,9 +151,30 @@ impl Targets {
     }
 }
 
+fn view_size(key: &NlTextureKey, source: (u32, u32), unpacked: bool) -> (u32, u32) {
+    if unpacked {
+        (
+            (key.width >> key.first_mip).max(1),
+            (key.height >> key.first_mip).max(1),
+        )
+    } else {
+        source
+    }
+}
+
 impl Renderer {
     /// The GPU texture of a colour or depth buffer, made cleared if new.
     pub fn target(&mut self, image: &NlImage) -> Result<TextureId, String> {
+        let pct = target_scale_percent(image, self.settings.graphics.render_scale_percent);
+        let size = (scale_dim(image.width, pct), scale_dim(image.height, pct));
+        self.target_with_size(image, size)
+    }
+
+    fn target_with_size(
+        &mut self,
+        image: &NlImage,
+        (width, height): (u32, u32),
+    ) -> Result<TextureId, String> {
         let format = if image.depth {
             depth_format(image.format, self.has_d24)
         } else {
@@ -178,12 +199,11 @@ impl Renderer {
         } else {
             sdl::USAGE_COLOR_TARGET
         };
-        let pct = target_scale_percent(image, self.settings.graphics.render_scale_percent);
         let texture = self.create_texture(&TextureShape {
             format,
             usage: sdl::USAGE_SAMPLER | attachment,
-            width: scale_dim(key.width, pct),
-            height: scale_dim(key.height, pct),
+            width,
+            height,
             levels: 1,
             view: View::Flat,
         })?;
@@ -300,8 +320,15 @@ impl Renderer {
             return Ok(());
         };
         let mut wanted = *destination;
-        wanted.depth = self.store.get(from.texture).is_some_and(|t| t.depth);
-        let to = self.target(&wanted)?;
+        let from_tex = self.store.get(from.texture);
+        wanted.depth = from_tex.is_some_and(|t| t.depth);
+        let same_guest = destination.width.max(1) == source.width.max(1)
+            && destination.height.max(1) == source.height.max(1);
+        let keep_guest = !wanted.depth && is_raw_bit_format(wanted.format);
+        let to = match from_tex.filter(|_| same_guest && !keep_guest) {
+            Some(tex) => self.target_with_size(&wanted, (tex.width, tex.height))?,
+            None => self.target(&wanted)?,
+        };
         if to != from.texture {
             self.convert(from.texture, to, IDENTITY)?;
             self.targets.mark_written(to);
@@ -357,14 +384,15 @@ impl Renderer {
             return Some(0);
         }
         let unpacked = drawn_blocks(key.format, source.format);
+        let (width, height) = view_size(key, (source.width, source.height), unpacked.is_some());
         let view = ViewKey {
             source: target.texture,
             format: unpacked
                 .map(|(_, format)| format)
                 .or(color_format(key.format))
                 .unwrap_or(source.format),
-            width: (key.width >> key.first_mip).max(1),
-            height: (key.height >> key.first_mip).max(1),
+            width,
+            height,
             select: key.select,
             blocks: unpacked.map(|(blocks, _)| blocks),
         };
@@ -501,5 +529,17 @@ mod tests {
             100
         );
         assert_eq!(target_scale_percent(&img(1024, 1024, 0x11, true), 200), 100);
+    }
+
+    #[test]
+    fn view_size_keeps_scaled_targets_unless_unpacking_blocks() {
+        let key = NlTextureKey {
+            width: 1280,
+            height: 720,
+            first_mip: 0,
+            ..Default::default()
+        };
+        assert_eq!(view_size(&key, (2560, 1440), false), (2560, 1440));
+        assert_eq!(view_size(&key, (2560, 1440), true), (1280, 720));
     }
 }
