@@ -64,6 +64,9 @@ pub struct Between {
     last_finish_cost: Duration,
     /// The newer frame itself has been shown.
     finished: bool,
+    /// The newer frame takes the next slot, as its own time is too close to
+    /// the last picture.
+    frame_waits: bool,
 }
 
 impl Between {
@@ -90,6 +93,7 @@ impl Between {
             extras_shown: 0,
             last_finish_cost: Duration::ZERO,
             finished: true,
+            frame_waits: false,
         })
     }
 
@@ -143,7 +147,8 @@ impl Renderer {
     pub fn next_picture(&self) -> Option<(Instant, bool)> {
         let between = self.between.as_ref()?;
         let frame_due = between.started.map(|started| started + between.length);
-        let due = frame_due.map_or(between.next_picture, |due| due.min(between.next_picture));
+        let sooner = frame_due.filter(|_| !between.frame_waits);
+        let due = sooner.map_or(between.next_picture, |due| due.min(between.next_picture));
         // A picture between two frames costs as much as a frame. The frame
         // itself is ready and only has to go to the screens.
         let is_frame = between.part(Instant::now()) >= 1.0;
@@ -196,6 +201,7 @@ impl Renderer {
         between.whole = whole;
         between.generation = generation;
         between.finished = !shown;
+        between.frame_waits = false;
         between.extras_shown = 0;
         between.start(Instant::now(), length);
         let finish_started = Instant::now();
@@ -323,13 +329,9 @@ impl Renderer {
             rest_after(took),
             showed_frame,
         );
-        // The next grid slot already lands past this frame, so skip a crowded end present.
-        if presented
+        between.frame_waits = presented
             && between.extra_limit == u32::MAX
-            && frame_due.is_some_and(|due| between.next_picture >= due)
-        {
-            between.finished = true;
-        }
+            && frame_due.is_some_and(|due| between.next_picture >= due);
         self.between = Some(between);
     }
 
