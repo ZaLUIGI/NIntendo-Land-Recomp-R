@@ -14,6 +14,36 @@ use crate::textures::KIND_DEPTH_COMPARE;
 use std::ptr::null_mut;
 
 const IDENTITY: [u8; 4] = [0, 1, 2, 3];
+const SMALL_TARGET_SIDE: u32 = 64;
+const INTEGER_FORMAT_FLAG: u32 = 0x100;
+
+/// Scales one target dimension by a percentage, keeping 100% exact.
+pub(crate) fn scale_dim(size: u32, percent: u32) -> u32 {
+    let size = size.max(1);
+    if percent == 100 {
+        return size;
+    }
+    ((u64::from(size) * u64::from(percent) + 50) / 100).max(1) as u32
+}
+
+fn is_raw_bit_format(format: u32) -> bool {
+    format & INTEGER_FORMAT_FLAG != 0 || matches!(format, 0x11F | 0x122 | 0x823)
+}
+
+pub(crate) fn target_scale_percent(image: &NlImage, scale_percent: u32) -> u32 {
+    let width = image.width.max(1);
+    let height = image.height.max(1);
+    if width <= SMALL_TARGET_SIDE && height <= SMALL_TARGET_SIDE {
+        return 100;
+    }
+    if !image.depth && is_raw_bit_format(image.format) {
+        return 100;
+    }
+    if image.depth && width == height {
+        return 100;
+    }
+    scale_percent
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TargetKey {
@@ -148,11 +178,12 @@ impl Renderer {
         } else {
             sdl::USAGE_COLOR_TARGET
         };
+        let pct = target_scale_percent(image, self.settings.graphics.render_scale_percent);
         let texture = self.create_texture(&TextureShape {
             format,
             usage: sdl::USAGE_SAMPLER | attachment,
-            width: key.width,
-            height: key.height,
+            width: scale_dim(key.width, pct),
+            height: scale_dim(key.height, pct),
             levels: 1,
             view: View::Flat,
         })?;
@@ -420,5 +451,55 @@ pub fn depth_attachment(texture: Texture) -> sdl::DepthStencilTargetInfo {
         clear_stencil: 0,
         mip_level: 0,
         layer: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img(width: u32, height: u32, format: u32, depth: bool) -> NlImage {
+        NlImage {
+            width,
+            height,
+            format,
+            depth,
+            bound: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn scale_dim_keeps_100_exact_and_rounds_others() {
+        assert_eq!(scale_dim(1280, 100), 1280);
+        assert_eq!(scale_dim(854, 100), 854);
+        assert_eq!(scale_dim(1280, 200), 2560);
+        assert_eq!(scale_dim(854, 200), 1708);
+        assert_eq!(scale_dim(854, 50), 427);
+        assert_eq!(scale_dim(1, 50), 1);
+        assert_eq!(scale_dim(0, 200), 2);
+    }
+
+    #[test]
+    fn exclusions_stay_at_guest_size() {
+        assert_eq!(target_scale_percent(&img(1280, 720, 0x1A, false), 200), 200);
+        assert_eq!(target_scale_percent(&img(1280, 720, 0x11, true), 200), 200);
+        // Small targets, raw-bit targets, and square shadow maps stay at 100%.
+        assert_eq!(target_scale_percent(&img(64, 64, 0x1A, false), 200), 100);
+        assert_eq!(target_scale_percent(&img(32, 64, 0x1A, false), 200), 100);
+        assert_eq!(target_scale_percent(&img(128, 64, 0x1A, false), 200), 200);
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x11F, false), 200),
+            100
+        );
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x122, false), 200),
+            100
+        );
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x823, false), 200),
+            100
+        );
+        assert_eq!(target_scale_percent(&img(1024, 1024, 0x11, true), 200), 100);
     }
 }

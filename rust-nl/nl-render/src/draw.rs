@@ -99,13 +99,30 @@ unsafe fn geometry(draw: &NlDraw) -> Geometry<'_> {
     }
 }
 
+fn scale_scissor(scissor: [u32; 4], guest: (u32, u32), scaled: (u32, u32)) -> [u32; 4] {
+    if guest == scaled {
+        return scissor;
+    }
+    let scale = |value: u32, from: u32, to: u32| {
+        let from = u64::from(from.max(1));
+        ((u64::from(value) * u64::from(to) + from / 2) / from).min(u64::from(u32::MAX)) as u32
+    };
+    [
+        scale(scissor[0], guest.0, scaled.0),
+        scale(scissor[1], guest.1, scaled.1),
+        scale(scissor[2], guest.0, scaled.0),
+        scale(scissor[3], guest.1, scaled.1),
+    ]
+}
+
 impl Renderer {
-    fn attachments(&mut self, draw: &NlDraw) -> Result<Attachments, String> {
+    fn attachments(&mut self, draw: &NlDraw) -> Result<(Attachments, (u32, u32)), String> {
         let used = &draw.colors[..MAX_COLOR_TARGETS];
         let count = used.iter().rposition(|c| c.bound).map_or(0, |i| i + 1);
         let first = used.iter().find(|c| c.bound).copied();
         let mut colors = [(0, false); MAX_COLOR_TARGETS];
         let mut color_count = 0;
+        let mut guest_size = (0, 0);
         for (slot, image) in used[..count].iter().enumerate() {
             let texture = match (image.bound, first) {
                 (true, _) => self.target(image)?,
@@ -118,6 +135,14 @@ impl Renderer {
                 })?,
                 (false, None) => continue,
             };
+            if color_count == 0 {
+                let source = if image.bound {
+                    *image
+                } else {
+                    first.unwrap_or(*image)
+                };
+                guest_size = (source.width.max(1), source.height.max(1));
+            }
             colors[color_count] = (texture, image.bound);
             color_count += 1;
         }
@@ -126,18 +151,24 @@ impl Renderer {
         } else {
             None
         };
+        if color_count == 0 && draw.depth.bound {
+            guest_size = (draw.depth.width.max(1), draw.depth.height.max(1));
+        }
         let size = (color_count != 0)
             .then_some(colors[0].0)
             .or(depth)
             .and_then(|id| self.store.get(id))
             .map_or((0, 0), |t| (t.width, t.height));
-        Ok(Attachments {
-            colors,
-            color_count,
-            depth,
-            width: size.0,
-            height: size.1,
-        })
+        Ok((
+            Attachments {
+                colors,
+                color_count,
+                depth,
+                width: size.0,
+                height: size.1,
+            },
+            guest_size,
+        ))
     }
 
     fn pipeline_key(
@@ -283,7 +314,7 @@ impl Renderer {
                     .shader(gpu, &draw.pixel.shader, sdl::STAGE_FRAGMENT)?;
             }
         }
-        let attachments = self.attachments(draw)?;
+        let (attachments, guest_size) = self.attachments(draw)?;
         if attachments.color_count == 0 && attachments.depth.is_none() {
             return Ok(());
         }
@@ -307,6 +338,15 @@ impl Renderer {
         };
         let streams = unsafe { slice(draw.streams, draw.stream_count as usize) };
         let [x, y, w, h, near, far] = draw.viewport;
+        let scaled = (attachments.width, attachments.height);
+        let (x, y, w, h) = if scaled == guest_size {
+            (x, y, w, h)
+        } else {
+            let sx = scaled.0 as f32 / guest_size.0.max(1) as f32;
+            let sy = scaled.1 as f32 / guest_size.1.max(1) as f32;
+            (x * sx, y * sy, w * sx, h * sy)
+        };
+        let scissor = scale_scissor(draw.scissor, guest_size, scaled);
         let [r, g, b, a] = draw.blend_constant;
         let step = DrawStep {
             keys: draw_keys(draw, streams, [&vertex_textures, &pixel_textures]),
@@ -319,7 +359,7 @@ impl Renderer {
                 min_depth: near.clamp(0.0, 1.0),
                 max_depth: far.clamp(0.0, 1.0),
             },
-            scissor: clip_scissor(draw.scissor, attachments.width, attachments.height),
+            scissor: clip_scissor(scissor, attachments.width, attachments.height),
             blend_constant: sdl::Color { r, g, b, a },
             stencil_reference: draw.stencil_reference,
             vertices,
@@ -504,3 +544,29 @@ impl Renderer {
 type PushUniform = unsafe extern "C" fn(Handle, u32, *const std::ffi::c_void, u32);
 type BindSamplers = unsafe extern "C" fn(Handle, u32, *const sdl::TextureSamplerBinding, u32);
 type BindStorage = unsafe extern "C" fn(Handle, u32, *const Handle, u32);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_scissor_keeps_100_exact_and_scales_cleanly() {
+        assert_eq!(
+            scale_scissor([10, 20, 1270, 700], (1280, 720), (1280, 720)),
+            [10, 20, 1270, 700]
+        );
+        assert_eq!(
+            scale_scissor([10, 20, 1270, 700], (1280, 720), (2560, 1440)),
+            [20, 40, 2540, 1400]
+        );
+        let clipped = clip_scissor(
+            scale_scissor([10, 700, 16384, 16384], (1280, 720), (2560, 1440)),
+            2560,
+            1440,
+        );
+        assert_eq!(
+            (clipped.x, clipped.y, clipped.w, clipped.h),
+            (20, 1400, 2540, 40)
+        );
+    }
+}
