@@ -8,6 +8,10 @@ This repository holds the offline game recomp, runtime, and renderer. Online
 multiplayer (`nl-net` and `nl-online`) lives in the sibling `nl-online`
 repository and plugs in through an optional Cargo feature on `nl-ffi`.
 
+**Looking for developers.** The game runs, but there is more work left than one
+person can do. If you know Rust, graphics, Wii U internals or netcode, or just
+have different hardware to test on, see [Help wanted](#help-wanted).
+
 ## Current status
 
 - Recompiles game PowerPC code to native Rust modules (`nl-recompiler`,
@@ -19,11 +23,46 @@ repository and plugs in through an optional Cargo feature on `nl-ffi`.
   loading, layered/array/cube textures, signed block decompression, and
   bind-time texture/sampler descriptor snapshots (`nl-surface`, `nl-shader`,
   `nl-draw`, `nl-gx2`, `nl-render`).
+- Starts and plays rounds of the six multiplayer attractions: Zelda, Pikmin,
+  Metroid, Mario Chase, Luigi and Animal Crossing. On an RTX 4060 laptop they
+  run at about 60 frames per second.
+- Draws extra pictures between game frames for monitors above 60 Hz, and renders
+  the TV and GamePad pictures at 50% to 800% of their original size.
 - Implements core Cafe OS services, thread scheduling, heaps, sync primitives,
   filesystem/saves, audio, and system libraries in Rust (`nl-kernel`,
   `nl-coreinit`, `nl-files`, `nl-sound`, `nl-system`, `nl-mii`, `nl-input`).
 - Per-game facts (title fingerprint, entry point, hooks, `[whole_code]`
   sections) live only in [`configs/`](configs/).
+
+## Help wanted
+
+These are the open jobs. Pick one, or bring your own.
+
+| Area | What is needed |
+| --- | --- |
+| Testing | AMD and Intel graphics, older processors, monitors from 60 to 300 Hz, all kinds of controllers |
+| Loading | Mario Chase and Sweet Day still stop for about 0.15 s after loading, mostly from decoding textures (`nl-surface`, `nl-render`) |
+| Shaders | About 32 shaders do not translate yet, so what they draw is missing (`nl-shader`) |
+| Online play | Keeping several PCs in step, then lobbies and reconnecting |
+| Other regions | The European and Japanese versions need profiles of their own in `configs/`, and should be able to play with the US version |
+| Controllers | Gyro aiming on real hardware, and full rounds with three to five players |
+| Settings | A menu inside the game for what `settings.toml` does today, plus window size and monitor choice |
+| Platforms | Linux first, then macOS and Android |
+| Renderer | Direct Vulkan and Direct3D 12 backends, after the SDL_GPU one is finished |
+
+### How to help
+
+1. Open an issue that says what you want to work on, so two people do not do the
+   same job.
+2. Fork the repository, work on a branch and open a pull request. Small ones are
+   easier to review.
+3. Write new code in Rust. Run the tests and `clippy` as shown in
+   [Building and testing](#building-and-testing).
+4. For a bug, include your graphics card, driver version, the attraction, the
+   steps and the text the program printed.
+
+You need your own legally dumped copy of the game. Do not post game files, keys,
+saves or generated code in issues or pull requests, and do not ask for them.
 
 ## Project layout
 
@@ -191,6 +230,17 @@ two = "right trigger"
 Keys go by their letter, digit or symbol, or by a name such as `left ctrl`,
 `page up`, `keypad 5` or `mouse middle`; [`names.rs`](rust-nl/nl-input/src/names.rs)
 has all of them.
+
+### Resolution
+
+```toml
+[graphics]
+render_scale_percent = 200
+gamepad_render_scale_percent = 100
+```
+
+Both take 50 to 800, where 100 is the size the Wii U used. High values need a lot
+of graphics memory, and nothing above 200 has been tested yet.
 
 ### Environment variables
 
