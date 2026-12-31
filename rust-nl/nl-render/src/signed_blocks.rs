@@ -18,11 +18,17 @@ pub fn unpacked_format(format: u32) -> Option<(i32, usize)> {
 /// The eight values a block chooses from.
 fn palette(first: i8, second: i8) -> [i8; 8] {
     let (a, b) = (i32::from(first.max(-127)), i32::from(second.max(-127)));
-    let mut values = [first.max(-127), second.max(-127), 0, 0, 0, 0, -127, 127];
+    let mut values = [a as i8, b as i8, 0, 0, 0, 0, -127, 127];
     let steps = if a > b { 7 } else { 5 };
+    let half = steps / 2;
     for step in 1..steps {
-        let mixed = (a * (steps - step) + b * step) as f32 / steps as f32;
-        values[step as usize + 1] = mixed.round() as i8;
+        let num = a * (steps - step) + b * step;
+        let rounded = if num >= 0 {
+            (num + half) / steps
+        } else {
+            (num - half) / steps
+        };
+        values[step as usize + 1] = rounded as i8;
     }
     values
 }
@@ -46,11 +52,22 @@ pub fn unpack(blocks: &[u8], width: u32, height: u32, channels: usize) -> Vec<u8
             let values = palette(block[0] as i8, block[1] as i8);
             // Three bits a texel above the two end values.
             let choices = u64::from_le_bytes(*block) >> 16;
-            for texel in 0..16 {
-                let (x, y) = (left + texel % 4, top + texel / 4);
-                if x < width && y < height {
-                    let value = values[(choices >> (3 * texel) & 7) as usize];
-                    texels[(y * width + x) * channels + channel] = value as u8;
+            if left + 4 <= width && top + 4 <= height {
+                let mut shift = 0;
+                for by in 0..4 {
+                    let row = ((top + by) * width + left) * channels + channel;
+                    for bx in 0..4 {
+                        texels[row + bx * channels] = values[(choices >> shift & 7) as usize] as u8;
+                        shift += 3;
+                    }
+                }
+            } else {
+                for texel in 0..16 {
+                    let (x, y) = (left + texel % 4, top + texel / 4);
+                    if x < width && y < height {
+                        let value = values[(choices >> (3 * texel) & 7) as usize];
+                        texels[(y * width + x) * channels + channel] = value as u8;
+                    }
                 }
             }
         }
@@ -100,6 +117,18 @@ mod tests {
         assert_eq!(palette(70, 0), [70, 0, 60, 50, 40, 30, 20, 10]);
         assert_eq!(palette(-50, 50), [-50, 50, -30, -10, 10, 30, -127, 127]);
         assert_eq!(palette(-128, 0)[0], -127);
+        for first in i8::MIN..=i8::MAX {
+            for second in i8::MIN..=i8::MAX {
+                let (a, b) = (i32::from(first.max(-127)), i32::from(second.max(-127)));
+                let mut expected = [a as i8, b as i8, 0, 0, 0, 0, -127, 127];
+                let steps = if a > b { 7 } else { 5 };
+                for step in 1..steps {
+                    expected[step as usize + 1] =
+                        ((a * (steps - step) + b * step) as f32 / steps as f32).round() as i8;
+                }
+                assert_eq!(palette(first, second), expected, "({first}, {second})");
+            }
+        }
     }
 
     #[test]

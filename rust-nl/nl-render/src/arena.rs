@@ -9,6 +9,7 @@ use crate::sdl::{self, Handle};
 use std::ptr::null_mut;
 
 pub const ARENA_BYTES: usize = 32 << 20;
+const TEX_STAGING_MIN: usize = 8 << 20;
 const ALIGNMENT: usize = 16;
 pub const FRAMES_IN_FLIGHT: usize = 3;
 
@@ -16,6 +17,10 @@ struct Slot {
     staging: Handle,
     buffer: Handle,
     fence: Handle,
+    tex_staging: Handle,
+    tex_capacity: usize,
+    tex_used: usize,
+    tex_retired: Vec<Handle>,
 }
 
 struct Copy {
@@ -55,6 +60,10 @@ impl Batch {
                     staging: gpu.transfer_buffer(sdl::TRANSFER_UPLOAD, capacity as u32)?,
                     buffer: gpu.buffer(usage, capacity as u32)?,
                     fence: null_mut(),
+                    tex_staging: null_mut(),
+                    tex_capacity: 0,
+                    tex_used: 0,
+                    tex_retired: Vec::new(),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -118,9 +127,61 @@ impl Batch {
                 sdl::SDL_ReleaseGPUFence(self.gpu.device, slot.fence);
                 slot.fence = null_mut();
             }
+            for retired in slot.tex_retired.drain(..) {
+                sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, retired);
+            }
+            slot.tex_used = 0;
             self.uploads = sdl::SDL_AcquireGPUCommandBuffer(self.gpu.device);
             self.draws = sdl::SDL_AcquireGPUCommandBuffer(self.gpu.device);
         }
+    }
+
+    /// Stages byte slices in the current slot's reusable transfer buffer.
+    pub fn stage_texture(&mut self, slices: &[&[u8]]) -> Result<(Handle, Vec<u32>), String> {
+        self.begin();
+        let mut offsets = Vec::with_capacity(slices.len());
+        let mut total = 0usize;
+        for data in slices {
+            let aligned = total.next_multiple_of(ALIGNMENT);
+            offsets.push(aligned);
+            total = aligned + data.len().max(1);
+        }
+        total = total.next_multiple_of(ALIGNMENT);
+        let slot = &mut self.slots[self.current];
+        let mut base = slot.tex_used.next_multiple_of(ALIGNMENT);
+        if slot.tex_staging.is_null() || base + total > slot.tex_capacity {
+            if !slot.tex_staging.is_null() {
+                slot.tex_retired.push(slot.tex_staging);
+            }
+            let grown = (slot.tex_capacity * 2).clamp(TEX_STAGING_MIN, ARENA_BYTES);
+            let capacity = total.max(grown);
+            slot.tex_staging = self
+                .gpu
+                .transfer_buffer(sdl::TRANSFER_UPLOAD, capacity as u32)?;
+            slot.tex_capacity = capacity;
+            base = 0;
+        }
+        let staging = slot.tex_staging;
+        unsafe {
+            let mapped = sdl::SDL_MapGPUTransferBuffer(self.gpu.device, staging, false);
+            if mapped.is_null() {
+                return Err(last_error());
+            }
+            for (data, offset) in slices.iter().zip(&mut offsets) {
+                let dest = base + *offset;
+                if !data.is_empty() {
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        mapped.cast::<u8>().add(dest),
+                        data.len(),
+                    );
+                }
+                *offset = dest;
+            }
+            sdl::SDL_UnmapGPUTransferBuffer(self.gpu.device, staging);
+        }
+        slot.tex_used = base + total;
+        Ok((staging, offsets.into_iter().map(|o| o as u32).collect()))
     }
 
     /// The command buffer of passes and copies.
@@ -215,6 +276,12 @@ impl Batch {
             unsafe {
                 if !slot.fence.is_null() {
                     sdl::SDL_ReleaseGPUFence(self.gpu.device, slot.fence);
+                }
+                for retired in &slot.tex_retired {
+                    sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, *retired);
+                }
+                if !slot.tex_staging.is_null() {
+                    sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, slot.tex_staging);
                 }
                 sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, slot.staging);
                 sdl::SDL_ReleaseGPUBuffer(self.gpu.device, slot.buffer);

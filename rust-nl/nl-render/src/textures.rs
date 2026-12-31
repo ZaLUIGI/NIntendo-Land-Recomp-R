@@ -226,10 +226,16 @@ impl Renderer {
             return unsafe { self.make_reordered(&shape, levels, key.select) };
         }
         let source = self.create_texture(&shape)?;
-        for (number, level) in levels.iter().enumerate() {
-            let bytes = unsafe { slice(level.data, level.length) };
-            self.upload_level(source, number as u32, level.width, level.height, bytes)?;
-        }
+        let uploads: Vec<(u32, u32, u32, &[u8])> = levels
+            .iter()
+            .enumerate()
+            .map(|(number, level)| {
+                (number as u32, level.width, level.height, unsafe {
+                    slice(level.data, level.length)
+                })
+            })
+            .collect();
+        self.upload_levels(source, &uploads)?;
         if identity {
             return Ok(source);
         }
@@ -252,41 +258,52 @@ impl Renderer {
         height: u32,
         bytes: &[u8],
     ) -> Result<(), String> {
+        self.upload_levels(id, &[(level, width, height, bytes)])
+    }
+
+    /// Fills multiple levels in one copy pass from the slot's staging buffer.
+    pub fn upload_levels(
+        &mut self,
+        id: TextureId,
+        levels: &[(u32, u32, u32, &[u8])],
+    ) -> Result<(), String> {
         let texture = self.store.get(id).ok_or("no such texture")?;
-        // The slices of a volume go up as one box, layers one at a time.
-        let (layers, depth) = match texture.view {
-            View::Volume(depth) => (1, (depth >> level).max(1)),
-            view => (view.layers(), 1),
-        };
-        let staging = self
-            .gpu
-            .transfer_buffer(sdl::TRANSFER_UPLOAD, bytes.len().max(1) as u32)?;
-        self.gpu.write(staging, bytes)?;
+        if levels.is_empty() {
+            return Ok(());
+        }
+        let slices: Vec<&[u8]> = levels.iter().map(|&(_, _, _, bytes)| bytes).collect();
+        let (staging, offsets) = self.batch.stage_texture(&slices)?;
         let commands = self.batch.uploads();
         unsafe {
             let copy = sdl::SDL_BeginGPUCopyPass(commands);
-            for layer in 0..layers {
-                let source = sdl::TextureTransferInfo {
-                    transfer_buffer: staging,
-                    offset: (bytes.len() / layers as usize) as u32 * layer,
-                    pixels_per_row: 0,
-                    rows_per_layer: 0,
+            for (&(level, width, height, bytes), offset) in levels.iter().zip(offsets) {
+                // The slices of a volume go up as one box, layers one at a time.
+                let (layers, depth) = match texture.view {
+                    View::Volume(depth) => (1, (depth >> level).max(1)),
+                    view => (view.layers(), 1),
                 };
-                let destination = sdl::TextureRegion {
-                    texture: texture.raw,
-                    mip_level: level,
-                    layer,
-                    x: 0,
-                    y: 0,
-                    z: 0,
-                    w: width,
-                    h: height,
-                    d: depth,
-                };
-                sdl::SDL_UploadToGPUTexture(copy, &source, &destination, false);
+                for layer in 0..layers {
+                    let source = sdl::TextureTransferInfo {
+                        transfer_buffer: staging,
+                        offset: offset + (bytes.len() / layers as usize) as u32 * layer,
+                        pixels_per_row: 0,
+                        rows_per_layer: 0,
+                    };
+                    let destination = sdl::TextureRegion {
+                        texture: texture.raw,
+                        mip_level: level,
+                        layer,
+                        x: 0,
+                        y: 0,
+                        z: 0,
+                        w: width,
+                        h: height,
+                        d: depth,
+                    };
+                    sdl::SDL_UploadToGPUTexture(copy, &source, &destination, false);
+                }
             }
             sdl::SDL_EndGPUCopyPass(copy);
-            sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, staging);
         }
         Ok(())
     }
