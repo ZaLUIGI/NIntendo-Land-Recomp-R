@@ -65,27 +65,50 @@ pub fn build_into(
     let list = &mut out.list;
     list.clear();
     if draw.indexed {
-        read_indices_into(memory, draw, values_scratch)?;
         let narrow = matches!(draw.index_type, INDEX_U16 | INDEX_U16_LITTLE);
         let restart = restart.unwrap_or(NO_RESTART) & if narrow { 0xFFFF } else { u32::MAX };
-        if matches!(mode, LINE_STRIP | LINE_LOOP | TRIANGLE_STRIP | TRIANGLE_FAN) {
-            list.reserve(values_scratch.len().saturating_mul(2));
-            for run in values_scratch.split(|&index| index == restart) {
-                append(mode, run, list);
-            }
+        if matches!(mode, POINTS | LINES | TRIANGLES | RECTS) {
+            read_indices_into(memory, draw, list)?;
+            let size = match mode {
+                LINES => 2,
+                TRIANGLES | RECTS => 3,
+                _ => 1,
+            };
+            list.truncate(list.len() - list.len() % size);
         } else {
-            append(mode, values_scratch, list);
+            read_indices_into(memory, draw, values_scratch)?;
+            if matches!(mode, LINE_STRIP | LINE_LOOP | TRIANGLE_STRIP | TRIANGLE_FAN) {
+                list.reserve(values_scratch.len().saturating_mul(2));
+                for run in values_scratch.split(|&index| index == restart) {
+                    append(mode, run, list);
+                }
+            } else {
+                append(mode, values_scratch, list);
+            }
         }
     } else {
         append_linear(mode, draw.count, list);
     }
-    for index in list.iter_mut() {
-        *index = index.wrapping_add(draw.base_vertex);
+    let (mut first, mut last) = (u32::MAX, 0);
+    if draw.base_vertex != 0 {
+        for index in list.iter_mut() {
+            let value = index.wrapping_add(draw.base_vertex);
+            *index = value;
+            first = first.min(value);
+            last = last.max(value);
+        }
+    } else {
+        for &index in list.iter() {
+            first = first.min(index);
+            last = last.max(index);
+        }
     }
-    let first = list.iter().copied().min().unwrap_or(0);
-    let last = list.iter().copied().max().unwrap_or(0);
-    for index in list.iter_mut() {
-        *index -= first;
+    if list.is_empty() {
+        first = 0;
+    } else if first != 0 {
+        for index in list.iter_mut() {
+            *index -= first;
+        }
     }
     out.topology = topology;
     out.rects = mode == RECTS;
