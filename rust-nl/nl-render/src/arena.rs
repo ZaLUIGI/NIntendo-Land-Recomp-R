@@ -150,14 +150,15 @@ impl Batch {
         let slot = &mut self.slots[self.current];
         let mut base = slot.tex_used.next_multiple_of(ALIGNMENT);
         if slot.tex_staging.is_null() || base + total > slot.tex_capacity {
+            let grown = (slot.tex_capacity * 2).clamp(TEX_STAGING_MIN, ARENA_BYTES);
+            let capacity = total.max(grown);
+            let next = self
+                .gpu
+                .transfer_buffer(sdl::TRANSFER_UPLOAD, capacity as u32)?;
             if !slot.tex_staging.is_null() {
                 slot.tex_retired.push(slot.tex_staging);
             }
-            let grown = (slot.tex_capacity * 2).clamp(TEX_STAGING_MIN, ARENA_BYTES);
-            let capacity = total.max(grown);
-            slot.tex_staging = self
-                .gpu
-                .transfer_buffer(sdl::TRANSFER_UPLOAD, capacity as u32)?;
+            slot.tex_staging = next;
             slot.tex_capacity = capacity;
             base = 0;
         }
