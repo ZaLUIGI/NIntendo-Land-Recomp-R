@@ -53,6 +53,38 @@ pub(crate) fn target_scale_percent(image: &NlImage, tv_scale: u32, pad_scale: u3
     }
 }
 
+/// Shared scale factor for the colour and depth targets of one draw.
+pub(crate) fn pair_scale_percent(
+    colors: &[NlImage],
+    depth: Option<&NlImage>,
+    tv_scale: u32,
+    pad_scale: u32,
+) -> u32 {
+    let mut first_size = None;
+    for image in colors.iter().filter(|image| image.bound) {
+        let width = image.width.max(1);
+        let height = image.height.max(1);
+        if (width <= SMALL_TARGET_SIDE && height <= SMALL_TARGET_SIDE)
+            || is_raw_bit_format(image.format)
+        {
+            return 100;
+        }
+        if first_size.is_none() {
+            first_size = Some((width, height));
+        }
+    }
+    if let Some((width, height)) = first_size {
+        return if is_gamepad_target(width, height) {
+            pad_scale
+        } else {
+            tv_scale
+        };
+    }
+    depth.map_or(100, |image| {
+        target_scale_percent(image, tv_scale, pad_scale)
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct TargetKey {
     address: u32,
@@ -90,6 +122,8 @@ pub struct Targets {
     views: FastMap<ViewKey, (TextureId, u64)>,
     /// Cubes, arrays and volumes put together from their slices.
     pub composed: FastMap<NlTextureKey, (TextureId, u64)>,
+    /// Scale factor remembered for targets paired or constrained in a draw.
+    paired_scales: FastMap<(u32, u32, u32, u32, u32), u32>,
     clock: u64,
 }
 
@@ -171,13 +205,49 @@ fn view_size(key: &NlTextureKey, source: (u32, u32), unpacked: bool) -> (u32, u3
 }
 
 impl Renderer {
+    fn scale_key(image: &NlImage) -> (u32, u32, u32, u32, u32) {
+        (
+            image.address,
+            image.mip,
+            image.slice,
+            image.width.max(1),
+            image.height.max(1),
+        )
+    }
+
+    pub(crate) fn forced_scale(&self, image: &NlImage) -> Option<u32> {
+        self.targets
+            .paired_scales
+            .get(&Self::scale_key(image))
+            .copied()
+    }
+
     /// The GPU texture of a colour or depth buffer, made cleared if new.
     pub fn target(&mut self, image: &NlImage) -> Result<TextureId, String> {
-        let pct = target_scale_percent(
-            image,
-            self.settings.graphics.render_scale_percent,
-            self.settings.graphics.gamepad_render_scale_percent,
-        );
+        let pct = self.forced_scale(image).unwrap_or_else(|| {
+            target_scale_percent(
+                image,
+                self.settings.graphics.render_scale_percent,
+                self.settings.graphics.gamepad_render_scale_percent,
+            )
+        });
+        let size = (scale_dim(image.width, pct), scale_dim(image.height, pct));
+        self.target_with_size(image, size)
+    }
+
+    /// Returns a target sized with `pct`, remembering `pct` for future clears
+    /// and recreating the texture if an earlier pass created it at another size.
+    pub(crate) fn target_scaled(
+        &mut self,
+        image: &NlImage,
+        pct: u32,
+        remember: bool,
+    ) -> Result<TextureId, String> {
+        if remember {
+            self.targets
+                .paired_scales
+                .insert(Self::scale_key(image), pct);
+        }
         let size = (scale_dim(image.width, pct), scale_dim(image.height, pct));
         self.target_with_size(image, size)
     }
@@ -203,9 +273,20 @@ impl Renderer {
         };
         let newest = self.targets.latest(image.address, image.mip, image.slice);
         if let Some(&target) = self.targets.targets.get(&key) {
-            self.catch_up(target, newest)?;
-            return Ok(target.texture);
+            let same_size = self
+                .store
+                .get(target.texture)
+                .is_some_and(|t| t.width == width && t.height == height);
+            if same_size {
+                self.catch_up(target, newest)?;
+                return Ok(target.texture);
+            }
+            if let Some(old) = self.targets.remove(&key) {
+                self.release_views(old.texture);
+                self.release_texture(old.texture);
+            }
         }
+        let newest = self.targets.latest(image.address, image.mip, image.slice);
         let attachment = if image.depth {
             sdl::USAGE_DEPTH_TARGET
         } else {
@@ -350,6 +431,9 @@ impl Renderer {
 
     /// Memory holds something newer than what was drawn at this address.
     pub fn forget_targets(&mut self, address: u32) {
+        self.targets
+            .paired_scales
+            .retain(|&(addr, _, _, _, _), _| addr != address);
         self.drop_targets(|key| key.address == address);
     }
 
@@ -579,5 +663,37 @@ mod tests {
         };
         assert_eq!(view_size(&key, (2560, 1440), false), (2560, 1440));
         assert_eq!(view_size(&key, (2560, 1440), true), (1280, 720));
+    }
+
+    #[test]
+    fn paired_targets_share_one_scale_factor() {
+        let sq_color = img(256, 256, 0x1A, false);
+        let sq_depth = img(256, 256, 0x80E, true);
+        assert_eq!(
+            pair_scale_percent(&[sq_color], Some(&sq_depth), 200, 100),
+            200
+        );
+        // Standalone square depth (shadow map) stays at 100%.
+        assert_eq!(pair_scale_percent(&[], Some(&sq_depth), 200, 100), 100);
+        // Raw-bit or small colour targets keep their paired depth at 100%.
+        let raw_color = img(1280, 720, 0x11F, false);
+        let tv_depth = img(1280, 720, 0x11, true);
+        assert_eq!(
+            pair_scale_percent(&[raw_color], Some(&tv_depth), 200, 100),
+            100
+        );
+        let small_color = img(64, 64, 0x1A, false);
+        let small_depth = img(64, 64, 0x11, true);
+        assert_eq!(
+            pair_scale_percent(&[small_color], Some(&small_depth), 200, 100),
+            100
+        );
+        // GamePad colour+depth pair uses the GamePad factor.
+        let pad_color = img(854, 480, 0x1A, false);
+        let pad_depth = img(854, 480, 0x11, true);
+        assert_eq!(
+            pair_scale_percent(&[pad_color], Some(&pad_depth), 200, 150),
+            150
+        );
     }
 }

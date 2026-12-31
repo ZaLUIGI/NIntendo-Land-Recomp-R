@@ -9,7 +9,7 @@ use crate::rects;
 use crate::renderer::{Renderer, TextureId, slice};
 use crate::sdl::{self, Handle};
 use crate::state::{clip_scissor, override_sampler};
-use crate::targets::{ViewKey, color_attachment, depth_attachment};
+use crate::targets::{ViewKey, color_attachment, depth_attachment, pair_scale_percent};
 use crate::textures::{KIND_ARRAY, KIND_DEPTH_COMPARE, suits_kind};
 use nl_settings::TextureFiltering;
 use std::borrow::Cow;
@@ -120,19 +120,39 @@ impl Renderer {
         let used = &draw.colors[..MAX_COLOR_TARGETS];
         let count = used.iter().rposition(|c| c.bound).map_or(0, |i| i + 1);
         let first = used.iter().find(|c| c.bound).copied();
+        let depth_opt = draw.depth.bound.then_some(&draw.depth);
+        let tv_scale = self.settings.graphics.render_scale_percent;
+        let pad_scale = self.settings.graphics.gamepad_render_scale_percent;
+        let frag_coord = draw.pixel.shader.code.count != 0
+            && self.pipelines.pixel_uses_frag_coord(&draw.pixel.shader.id);
+        let forced = first
+            .and_then(|image| self.forced_scale(&image))
+            .or_else(|| depth_opt.and_then(|image| self.forced_scale(image)));
+        let shared = if frag_coord {
+            100
+        } else if let Some(pct) = forced {
+            pct
+        } else {
+            pair_scale_percent(&used[..count], depth_opt, tv_scale, pad_scale)
+        };
+        let remember_pair = frag_coord || (first.is_some() && depth_opt.is_some());
         let mut colors = [(0, false); MAX_COLOR_TARGETS];
         let mut color_count = 0;
         let mut guest_size = (0, 0);
         for (slot, image) in used[..count].iter().enumerate() {
             let texture = match (image.bound, first) {
-                (true, _) => self.target(image)?,
+                (true, _) => self.target_scaled(image, shared, remember_pair)?,
                 // SDL takes no gaps, so a stand-in fills one.
-                (false, Some(like)) => self.target(&NlImage {
-                    address: 0,
-                    slice: slot as u32,
-                    mip: 0,
-                    ..like
-                })?,
+                (false, Some(like)) => self.target_scaled(
+                    &NlImage {
+                        address: 0,
+                        slice: slot as u32,
+                        mip: 0,
+                        ..like
+                    },
+                    shared,
+                    false,
+                )?,
                 (false, None) => continue,
             };
             if color_count == 0 {
@@ -147,7 +167,7 @@ impl Renderer {
             color_count += 1;
         }
         let depth = if draw.depth.bound {
-            Some(self.target(&draw.depth)?)
+            Some(self.target_scaled(&draw.depth, shared, remember_pair)?)
         } else {
             None
         };

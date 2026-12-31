@@ -125,6 +125,8 @@ type SamplerKey = ([u8; 8], [u32; 4], bool);
 pub struct Pipelines {
     /// Each with the hash of its code.
     shaders: FastMap<([u8; 16], i32), (Handle, u64)>,
+    /// Fragment shaders that read `BuiltIn FragCoord`.
+    frag_coord: FastMap<[u8; 16], ()>,
     pipelines: FastMap<PipelineKey, Handle>,
     samplers: FastMap<SamplerKey, Handle>,
     pub swizzle_vertex: Handle,
@@ -148,6 +150,7 @@ impl Pipelines {
     ) -> Result<Self, String> {
         Ok(Self {
             shaders: FastMap::default(),
+            frag_coord: FastMap::default(),
             pipelines: FastMap::default(),
             samplers: FastMap::default(),
             swizzle_vertex: gpu.shader(swizzle, sdl::STAGE_VERTEX, 0, 0, 0)?,
@@ -216,8 +219,15 @@ impl Pipelines {
             STAGE_UNIFORM_BUFFERS,
         )?;
         let hash = hash_bytes(0, word_bytes(code));
+        if stage == sdl::STAGE_FRAGMENT && uses_frag_coord(code) {
+            self.frag_coord.insert(shader.id, ());
+        }
         self.shaders.insert((shader.id, stage), (handle, hash));
         Ok(handle)
+    }
+
+    pub fn pixel_uses_frag_coord(&self, id: &[u8; 16]) -> bool {
+        self.frag_coord.contains_key(id)
     }
 
     /// The vertex and the pixel shader, both made already, and the hash of
@@ -334,6 +344,32 @@ fn rasterizer(state: &NlPipelineState) -> sdl::RasterizerState {
     }
 }
 
+/// Scans SPIR-V decorations (before the first function) for `BuiltIn FragCoord`.
+fn uses_frag_coord(spirv: &[u32]) -> bool {
+    const OP_DECORATE: u32 = 71;
+    const OP_FUNCTION: u32 = 54;
+    const BUILTIN: u32 = 11;
+    const FRAG_COORD: u32 = 15;
+    let mut i = 5;
+    while i < spirv.len() {
+        let header = spirv[i];
+        let count = (header >> 16) as usize;
+        let opcode = header & 0xFFFF;
+        if count == 0 || i + count > spirv.len() || opcode == OP_FUNCTION {
+            break;
+        }
+        if opcode == OP_DECORATE
+            && count >= 4
+            && spirv[i + 2] == BUILTIN
+            && spirv[i + 3] == FRAG_COORD
+        {
+            return true;
+        }
+        i += count;
+    }
+    false
+}
+
 pub fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Result<Handle, String> {
     let buffers: Vec<_> = (0u32..)
         .zip(key.attributes.iter())
@@ -397,4 +433,66 @@ pub fn build(gpu: Gpu, key: &PipelineKey, vertex: Handle, pixel: Handle) -> Resu
         },
         props: 0,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_frag_coord;
+
+    #[test]
+    fn detects_builtin_frag_coord_decoration_before_functions() {
+        let with_frag = [
+            0x0723_0203,
+            0,
+            0,
+            0,
+            0,
+            (4 << 16) | 71,
+            7,
+            11,
+            15, // OpDecorate %7 BuiltIn FragCoord
+            (5 << 16) | 54,
+            1,
+            2,
+            0,
+            3, // OpFunction
+        ];
+        assert!(uses_frag_coord(&with_frag));
+
+        let other_builtin = [
+            0x0723_0203,
+            0,
+            0,
+            0,
+            0,
+            (4 << 16) | 71,
+            7,
+            11,
+            0, // OpDecorate %7 BuiltIn Position
+            (5 << 16) | 54,
+            1,
+            2,
+            0,
+            3,
+        ];
+        assert!(!uses_frag_coord(&other_builtin));
+
+        let after_function = [
+            0x0723_0203,
+            0,
+            0,
+            0,
+            0,
+            (5 << 16) | 54,
+            1,
+            2,
+            0,
+            3,
+            (4 << 16) | 71,
+            7,
+            11,
+            15,
+        ];
+        assert!(!uses_frag_coord(&after_function));
+    }
 }
