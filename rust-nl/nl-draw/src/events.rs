@@ -4,6 +4,7 @@ use std::array::from_fn;
 
 use nl_gx2::{Event, NlGx2AttribBuffer, NlGx2Draw, NlGx2Scalar, NlGx2State, NlGx2UniformBlock};
 
+use crate::capture::TargetSnapshots;
 use crate::stage_copy::StageCopies;
 use crate::state::{NlAttributeBuffer, NlDrawState, NlStageState, NlUniformBlock};
 
@@ -123,10 +124,25 @@ impl Settings {
         let depth = self.depth_buffer_address;
         colors.chain((depth != 0).then_some(depth))
     }
+
+    pub fn color_bindings(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        self.color_buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(target, call)| call.valid.then_some((target, call.args[0])))
+    }
+
+    pub fn depth_binding(&self) -> Option<u32> {
+        (self.depth_buffer_address != 0).then_some(self.depth_buffer_address)
+    }
 }
 
-/// What a draw reads. The pointers lead into both arguments.
-pub fn draw_state(state: &Settings, stages: &StageCopies) -> NlDrawState {
+/// What a draw reads. The pointers lead into all three arguments.
+pub fn draw_state(
+    state: &Settings,
+    stages: &StageCopies,
+    targets: &TargetSnapshots,
+) -> NlDrawState {
     let StageCopies { vertex, pixel } = stages;
     let last = &state.last_draw;
     NlDrawState {
@@ -147,6 +163,8 @@ pub fn draw_state(state: &Settings, stages: &StageCopies) -> NlDrawState {
         color_control: arguments(&state.color_control),
         blend_controls: from_fn(|target| arguments(&state.blend_controls[target])),
         color_buffers: from_fn(|target| arguments(&state.color_buffers[target])),
+        color_target_bytes: from_fn(|target| targets.color_ptr(target)),
+        depth_target_bytes: targets.depth_ptr(),
         channel_masks: arguments(&state.target_channel_masks),
         blend_constant: arguments(&state.blend_constant),
         alpha_test: arguments(&state.alpha_test),
@@ -254,7 +272,8 @@ mod tests {
         state.viewport.set([1, 2, 3, 4, 5, 6]);
         let settings = Settings::of(&state);
         let stages = StageCopies::default();
-        let draw = draw_state(&settings, &stages);
+        let targets = TargetSnapshots::default();
+        let draw = draw_state(&settings, &stages, &targets);
         assert!(!draw.viewport.is_null());
         assert!(draw.scissor.is_null());
         assert!(!draw.polygon_offset.is_null());
@@ -276,7 +295,8 @@ mod tests {
         changes.take(&mut gx2);
         changes.apply(&mut stages);
         let settings = Settings::of(&gx2.state);
-        let draw = draw_state(&settings, &stages);
+        let targets = TargetSnapshots::default();
+        let draw = draw_state(&settings, &stages, &targets);
         assert_eq!(draw.fetch_shader, 7);
         // SAFETY: the pointers lead into the state above.
         let first = |bytes: *const u8| unsafe { *bytes };

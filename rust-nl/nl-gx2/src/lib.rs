@@ -19,7 +19,10 @@ mod texture;
 mod trace;
 mod written;
 
-pub use bindings::{BindingState, SAMPLER_SNAPSHOT_BYTES, StageBindings, TEXTURE_SNAPSHOT_BYTES};
+pub use bindings::{
+    BindingState, SAMPLER_SNAPSHOT_BYTES, StageBindings, TARGET_SNAPSHOT_BYTES,
+    TEXTURE_SNAPSHOT_BYTES,
+};
 pub use commands::is_gx2_gpu_command;
 pub use display_list::Replayed;
 pub use ffi::NlGx2;

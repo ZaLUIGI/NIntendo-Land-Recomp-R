@@ -50,6 +50,8 @@ impl TestGame {
             color_control: null(),
             blend_controls: [null(); TARGETS],
             color_buffers: [null(); TARGETS],
+            color_target_bytes: [null(); TARGETS],
+            depth_target_bytes: null(),
             channel_masks: null(),
             blend_constant: null(),
             alpha_test: null(),

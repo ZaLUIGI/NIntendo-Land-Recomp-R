@@ -1,6 +1,7 @@
 //! The state a draw takes from registers: tests, blending, targets and the
 //! part of the screen. Registers no call has set hold GX2's defaults.
 
+use crate::capture::TARGET_BYTES;
 use crate::guest::{read_words, slice_or_read};
 use crate::state::{NlDrawState, TARGETS, arguments};
 use nl_guest::Memory;
@@ -216,8 +217,8 @@ unsafe fn color_targets(
             continue;
         }
         if let Some([address]) = unsafe { arguments(state.color_buffers[index]) } {
-            *image =
-                target(memory, address).map_err(|why| format!("colour target {index}: {why}"))?;
+            *image = target(memory, address, state.color_target_bytes[index])
+                .map_err(|why| format!("colour target {index}: {why}"))?;
         }
     }
     Ok(images)
@@ -231,17 +232,28 @@ fn depth_target(
     if state.depth_buffer == 0 || !(pipeline.depth_test || pipeline.stencil_test) {
         return Ok(NlImage::default());
     }
-    let image = target(memory, state.depth_buffer).map_err(|why| format!("depth target: {why}"))?;
+    let image = target(memory, state.depth_buffer, state.depth_target_bytes)
+        .map_err(|why| format!("depth target: {why}"))?;
     Ok(NlImage {
         depth: true,
         ..image
     })
 }
 
-fn target(memory: &dyn Memory, address: u32) -> Result<NlImage, String> {
-    let surface = read_surface(memory, address)?;
-    let view = address.wrapping_add(SURFACE_BYTES as u32);
-    let [mip, first_slice, slice_count] = read_words(memory, view, "render target view")?;
+fn target(memory: &dyn Memory, address: u32, snapshot: *const u8) -> Result<NlImage, String> {
+    let (surface, mip, first_slice, slice_count) = if !snapshot.is_null() {
+        // SAFETY: `snapshot` points to `TARGET_BYTES` valid for the draw call.
+        let bytes = unsafe { std::slice::from_raw_parts(snapshot, TARGET_BYTES) };
+        let surface = NlSurface::from_guest(bytes.first_chunk().expect("surface bytes"))?;
+        let view = &bytes[SURFACE_BYTES..SURFACE_BYTES + 12];
+        let word = |i: usize| u32::from_be_bytes(view[i * 4..i * 4 + 4].try_into().unwrap());
+        (surface, word(0), word(1), word(2))
+    } else {
+        let surface = read_surface(memory, address)?;
+        let view = address.wrapping_add(SURFACE_BYTES as u32);
+        let [mip, first_slice, slice_count] = read_words(memory, view, "render target view")?;
+        (surface, mip, first_slice, slice_count)
+    };
     let mips = surface.description.mip_levels.max(1);
     let slices = surface.description.depth.max(1);
     let last_slice = u64::from(first_slice) + u64::from(slice_count);

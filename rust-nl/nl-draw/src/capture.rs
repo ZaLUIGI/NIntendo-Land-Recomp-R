@@ -2,10 +2,57 @@
 //! gets to it.
 
 use nl_guest::{Fault, Memory, NlAccess};
-use nl_surface::SURFACE_BYTES;
+use nl_gx2::{BindingState, TARGET_SNAPSHOT_BYTES};
+
+use crate::events::Settings;
 
 /// A surface and the three view fields of a colour or depth buffer.
-const TARGET_BYTES: usize = SURFACE_BYTES + 12;
+pub const TARGET_BYTES: usize = TARGET_SNAPSHOT_BYTES;
+
+/// Snapshots of bound colour and depth buffers for one draw, kept per slot
+/// so reused stack addresses never shadow one another or guest data.
+#[derive(Clone, Default)]
+pub struct TargetSnapshots {
+    colors: [Option<[u8; TARGET_BYTES]>; 8],
+    depth: Option<[u8; TARGET_BYTES]>,
+}
+
+impl TargetSnapshots {
+    pub fn take(&mut self, bindings: &BindingState, settings: &Settings, memory: &dyn Memory) {
+        self.colors = [None; 8];
+        for (target, address) in settings.color_bindings() {
+            if let Some(bytes) = bindings.color_target_bytes(target, address) {
+                self.colors[target] = Some(*bytes);
+            } else {
+                let mut bytes = [0; TARGET_BYTES];
+                if memory.read(address, &mut bytes).is_ok() {
+                    self.colors[target] = Some(bytes);
+                }
+            }
+        }
+        self.depth = settings.depth_binding().and_then(|address| {
+            if let Some(bytes) = bindings.depth_target_bytes(address) {
+                Some(*bytes)
+            } else {
+                let mut bytes = [0; TARGET_BYTES];
+                memory.read(address, &mut bytes).ok().map(|()| bytes)
+            }
+        });
+    }
+
+    pub fn color_ptr(&self, target: usize) -> *const u8 {
+        self.colors
+            .get(target)
+            .and_then(|slot| slot.as_ref())
+            .map_or(std::ptr::null(), |bytes| bytes.as_ptr())
+    }
+
+    pub fn depth_ptr(&self) -> *const u8 {
+        self.depth
+            .as_ref()
+            .map_or(std::ptr::null(), |bytes| bytes.as_ptr())
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct Capture(Vec<(u32, [u8; TARGET_BYTES])>);
@@ -108,5 +155,35 @@ mod tests {
         let ram = Ram(vec![0; 0x10]);
         let capture = Capture::of(&ram, [BASE]);
         assert!(capture.find(BASE, 4).is_none());
+    }
+
+    #[test]
+    fn target_snapshots_keep_reused_addresses_apart_per_slot() {
+        use nl_gx2::{NlGx2State, StageBindings};
+        let mut ram = Ram(vec![0; 0x200]);
+        let mut bindings = StageBindings::new();
+        ram.write(BASE, &[3; TARGET_BYTES]).unwrap();
+        bindings.set_color_target(&ram, 0, BASE).unwrap();
+        ram.write(BASE, &[7; TARGET_BYTES]).unwrap();
+        bindings.set_depth_target(&ram, BASE).unwrap();
+        ram.write(BASE, &[9; TARGET_BYTES]).unwrap();
+        ram.write(BASE + 0x88, &0x3F00_0000u32.to_be_bytes())
+            .unwrap();
+
+        let mut state = NlGx2State {
+            depth_buffer_address: BASE,
+            ..NlGx2State::default()
+        };
+        state.color_buffers[0].set([BASE, 0]);
+        let settings = Settings::of(&state);
+        let mut targets = TargetSnapshots::default();
+        targets.take(bindings.current(), &settings, &ram);
+
+        // SAFETY: pointers reference `targets` which stays alive here.
+        unsafe {
+            assert_eq!(std::slice::from_raw_parts(targets.color_ptr(0), 4), &[3; 4]);
+            assert_eq!(std::slice::from_raw_parts(targets.depth_ptr(), 4), &[7; 4]);
+        }
+        assert_eq!(word(&ram, BASE + 0x88), 0x3F00_0000u32.to_be_bytes());
     }
 }

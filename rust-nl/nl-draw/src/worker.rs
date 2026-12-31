@@ -8,7 +8,7 @@ use std::time::Instant;
 use nl_guest::Memory;
 use nl_gx2::Gx2;
 
-use crate::capture::{Capture, Captured};
+use crate::capture::TargetSnapshots;
 use crate::display::Display;
 use crate::events::{Settings, draw_state};
 use crate::stage_copy::{Changes, StageCopies};
@@ -25,7 +25,7 @@ struct Draw {
     shaders: (u32, u32),
     settings: Settings,
     changes: Changes,
-    targets: Capture,
+    targets: TargetSnapshots,
 }
 
 enum Command {
@@ -109,12 +109,13 @@ impl Worker {
                 shaders,
                 settings: Settings::of(&gx2.state),
                 changes: Changes::default(),
-                targets: Capture::default(),
+                targets: TargetSnapshots::default(),
             }),
         };
         draw.shaders = shaders;
         draw.changes.take(gx2);
-        draw.targets.take(memory, draw.settings.targets());
+        draw.targets
+            .take(gx2.bindings.current(), &draw.settings, memory);
         self.send(Command::Draw(draw));
     }
 }
@@ -161,11 +162,10 @@ fn run(
         match command {
             Command::Draw(draw) => {
                 draw.changes.apply(&mut stages);
-                let state = draw_state(&draw.settings, &stages);
-                let memory = Captured::new(&draw.targets, &*memory);
+                let state = draw_state(&draw.settings, &stages, &draw.targets);
                 // SAFETY: the pointers lead into the draw and the stages, which
                 // stay as they are until it is sent back.
-                unsafe { display.draw(&memory, &state, draw.shaders) };
+                unsafe { display.draw(&*memory, &state, draw.shaders) };
                 let _ = done.send(draw);
             }
             Command::Run(job) => job(&mut display, &mut *memory),

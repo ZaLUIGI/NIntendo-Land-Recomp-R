@@ -72,6 +72,10 @@ pub struct NlDrawState {
     pub blend_controls: [*const u32; 8],
     /// Address of each GX2ColorBuffer, 1 word.
     pub color_buffers: [*const u32; 8],
+    /// Snapshot of each GX2ColorBuffer captured when set, or null.
+    pub color_target_bytes: [*const u8; 8],
+    /// Snapshot of the GX2DepthBuffer captured when set, or null.
+    pub depth_target_bytes: *const u8,
     /// GX2SetTargetChannelMasks, 8 words.
     pub channel_masks: *const u32,
     /// GX2SetBlendConstantColor, 4 words.

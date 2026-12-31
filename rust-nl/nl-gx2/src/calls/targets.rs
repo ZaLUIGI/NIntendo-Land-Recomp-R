@@ -4,7 +4,7 @@ use nl_guest::{Call, Fault, Guest};
 
 use super::arguments::floats;
 use crate::buffers;
-use crate::runtime::{Shared, state_mut};
+use crate::runtime::Shared;
 use crate::state;
 
 pub const CALLS: &[Call<Shared>] = &[
@@ -14,7 +14,15 @@ pub const CALLS: &[Call<Shared>] = &[
     },
     Call {
         symbol: "GX2SetSurfaceSwizzle",
-        run: |_, guest| state::set_surface_swizzle(guest.memory, guest.gpr[3], guest.gpr[4]),
+        run: |shared, guest| {
+            let (surface, swizzle) = (guest.gpr[3], guest.gpr[4]);
+            state::set_surface_swizzle(guest.memory, surface, swizzle)?;
+            shared
+                .borrow_mut()
+                .bindings
+                .refresh_target(guest.memory, surface);
+            Ok(())
+        },
     },
     Call {
         symbol: "GX2CalcColorBufferAuxInfo",
@@ -63,8 +71,11 @@ pub const CALLS: &[Call<Shared>] = &[
     Call {
         symbol: "GX2SetDepthBuffer",
         run: |shared, guest| {
-            state::validate_depth_buffer(guest.memory, guest.gpr[3])?;
-            state_mut(shared).depth_buffer_address = guest.gpr[3];
+            let address = guest.gpr[3];
+            state::validate_depth_buffer(guest.memory, address)?;
+            let gx2 = &mut *shared.borrow_mut();
+            gx2.bindings.set_depth_target(guest.memory, address)?;
+            gx2.state.depth_buffer_address = address;
             Ok(())
         },
     },
@@ -80,6 +91,9 @@ pub const CALLS: &[Call<Shared>] = &[
 fn set_color_buffer(shared: &mut Shared, guest: &mut Guest) -> Result<(), Fault> {
     let (address, target) = (guest.gpr[3], guest.gpr[4]);
     state::validate_render_target(guest.memory, target, address)?;
-    state_mut(shared).color_buffers[target as usize].set([address, target]);
+    let gx2 = &mut *shared.borrow_mut();
+    gx2.bindings
+        .set_color_target(guest.memory, target as usize, address)?;
+    gx2.state.color_buffers[target as usize].set([address, target]);
     Ok(())
 }
