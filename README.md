@@ -249,7 +249,9 @@ gamepad_render_scale_percent = 100
 ```
 
 Both take 50 to 800, where 100 is the size the Wii U used. High values need a lot
-of graphics memory, and nothing above 200 has been tested yet.
+of graphics memory: at 400, Luigi's Ghost Mansion takes about 7 GB and runs at
+about 54 frames per second on an RTX 4060 laptop. Nothing above 400 has been
+tested yet.
 
 ### Environment variables
 
