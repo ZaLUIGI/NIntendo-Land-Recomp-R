@@ -282,12 +282,17 @@ impl Renderer {
         };
         let started = Instant::now();
         let part = between.part(started);
+        let frame_due = between.started.map(|at| at + between.length);
         std::mem::swap(&mut self.batch, &mut between.batch);
         let pass_key = std::mem::take(&mut self.pass_key);
         let mut took = Duration::ZERO;
+        let mut showed_frame = false;
+        let mut presented = false;
         if part >= 1.0 {
             self.present_screens();
             between.finished = true;
+            showed_frame = true;
+            presented = true;
         } else if between.playable && !overtaken {
             self.replay(&between, part);
             took = started.elapsed();
@@ -303,13 +308,28 @@ impl Renderer {
                 .set_pictures(pictures.map(|id| between.stand_in(id)));
             self.present_screens();
             self.screens.set_pictures(pictures);
+            presented = true;
         }
         self.batch.submit(false);
         self.pass_key = pass_key;
         self.pushed.iter_mut().for_each(Vec::clear);
         std::mem::swap(&mut self.batch, &mut between.batch);
-        let due = between.next_picture + between.interval;
-        between.next_picture = due.max(Instant::now() + rest_after(took));
+        let now = Instant::now();
+        between.next_picture = advance_picture(
+            between.next_picture,
+            started,
+            now,
+            between.interval,
+            rest_after(took),
+            showed_frame,
+        );
+        // The next grid slot already lands past this frame, so skip a crowded end present.
+        if presented
+            && between.extra_limit == u32::MAX
+            && frame_due.is_some_and(|due| between.next_picture >= due)
+        {
+            between.finished = true;
+        }
         self.between = Some(between);
     }
 
@@ -419,6 +439,23 @@ impl Renderer {
 
 fn rest_after(took: Duration) -> Duration {
     took.saturating_sub(UNNOTICED) * REST
+}
+
+fn advance_picture(
+    next: Instant,
+    started: Instant,
+    now: Instant,
+    interval: Duration,
+    rest: Duration,
+    showed_frame: bool,
+) -> Instant {
+    let due = if showed_frame && next > started + interval / 2 {
+        next
+    } else {
+        // Keep the grid phase across small draw delays, without bursting after long pauses.
+        (next + interval).max(started + interval / 2)
+    };
+    due.max(now + rest)
 }
 
 /// Which of a draw's data differ from the older frame's.
@@ -550,5 +587,60 @@ mod tests {
         assert_eq!(rest(2), 0);
         assert_eq!(rest(5), 0);
         assert_eq!(rest(10), 20);
+    }
+
+    #[test]
+    fn finishing_a_frame_keeps_the_next_grid_slot_without_double_stepping() {
+        let start = Instant::now();
+        let interval = Duration::from_millis(10);
+        let zero = Duration::ZERO;
+        // Grid slot already far enough ahead: keep it as-is.
+        assert_eq!(
+            advance_picture(
+                start + Duration::from_millis(8),
+                start,
+                start,
+                interval,
+                zero,
+                true
+            ),
+            start + Duration::from_millis(8)
+        );
+        // Grid slot too close after a finished frame: advance one interval.
+        assert_eq!(
+            advance_picture(
+                start + Duration::from_millis(2),
+                start,
+                start,
+                interval,
+                zero,
+                true
+            ),
+            start + Duration::from_millis(12)
+        );
+        // Falling behind during a pause resets near `started` instead of bursting.
+        assert_eq!(
+            advance_picture(
+                start,
+                start + Duration::from_millis(40),
+                start + Duration::from_millis(40),
+                interval,
+                zero,
+                false
+            ),
+            start + Duration::from_millis(45)
+        );
+        // A small delay keeps the grid phase instead of drifting later.
+        assert_eq!(
+            advance_picture(
+                start + Duration::from_millis(10),
+                start + Duration::from_millis(12),
+                start + Duration::from_millis(14),
+                interval,
+                zero,
+                false
+            ),
+            start + Duration::from_millis(20)
+        );
     }
 }
