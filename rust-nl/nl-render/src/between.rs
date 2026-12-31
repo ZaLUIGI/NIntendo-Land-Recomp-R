@@ -175,16 +175,20 @@ impl Renderer {
         std::mem::swap(&mut between.newer, &mut between.now);
         between.now.clear();
         std::mem::swap(&mut between.newer.bytes, &mut self.batch.sent);
-        between.partners = between.newer.partners(&between.older);
-        let draws = between.partners.iter().zip(&between.newer.steps);
-        let draws = draws.filter(|(_, step)| matches!(step, Step::Draw(..)));
-        let found = between.partners.iter().flatten().count();
-        let same_scene = found * LEAST_PARTNERS > draws.count();
-        between.playable = whole && between.whole && same_scene && between.generation == generation;
+        let same_whole = whole && between.whole && between.generation == generation;
         between.whole = whole;
         between.generation = generation;
         between.finished = !shown;
         between.start(Instant::now(), length);
+        if shown && same_whole {
+            between.partners = between.newer.partners(&between.older);
+            let draws = between.partners.iter().zip(&between.newer.steps);
+            let draws = draws.filter(|(_, step)| matches!(step, Step::Draw(..)));
+            let found = between.partners.iter().flatten().count();
+            between.playable = found * LEAST_PARTNERS > draws.count();
+        } else {
+            between.playable = false;
+        }
         for texture in std::mem::take(&mut between.older.released) {
             let stand_in = self
                 .between
