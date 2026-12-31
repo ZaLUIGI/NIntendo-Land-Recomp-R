@@ -60,11 +60,11 @@ fn decode_block(block: [u8; BLOCK]) -> ([u8; 8], u64) {
     (values, choices)
 }
 
-fn unpack_one_rows(blocks: &[u8], texels: &mut [u8], width: usize, height: usize, by_start: usize) {
+fn unpack_one(blocks: &[u8], texels: &mut [u8], width: usize, height: usize) {
     let columns = width.div_ceil(4);
     let mut idx = 0;
-    for (local_by, chunk) in texels.chunks_mut(width * 4).enumerate() {
-        let top = (by_start + local_by) * 4;
+    for (row, chunk) in texels.chunks_mut(width * 4).enumerate() {
+        let top = row * 4;
         let full_y = top + 4 <= height;
         let rows_here = (height - top).min(4);
         for bx in 0..columns {
@@ -95,11 +95,11 @@ fn unpack_one_rows(blocks: &[u8], texels: &mut [u8], width: usize, height: usize
     }
 }
 
-fn unpack_two_rows(blocks: &[u8], texels: &mut [u8], width: usize, height: usize, by_start: usize) {
+fn unpack_two(blocks: &[u8], texels: &mut [u8], width: usize, height: usize) {
     let columns = width.div_ceil(4);
     let mut idx = 0;
-    for (local_by, chunk) in texels.chunks_mut(width * 8).enumerate() {
-        let top = (by_start + local_by) * 4;
+    for (row, chunk) in texels.chunks_mut(width * 8).enumerate() {
+        let top = row * 4;
         let full_y = top + 4 <= height;
         let rows_here = (height - top).min(4);
         for bx in 0..columns {
@@ -135,14 +135,6 @@ fn unpack_two_rows(blocks: &[u8], texels: &mut [u8], width: usize, height: usize
             }
         }
     }
-}
-
-fn unpack_one(blocks: &[u8], texels: &mut [u8], width: usize, height: usize) {
-    unpack_one_rows(blocks, texels, width, height, 0);
-}
-
-fn unpack_two(blocks: &[u8], texels: &mut [u8], width: usize, height: usize) {
-    unpack_two_rows(blocks, texels, width, height, 0);
 }
 
 /// Unpacks pictures stored one after the other.
