@@ -45,6 +45,8 @@ pub struct Pace {
     well_since: Option<Instant>,
     heavy_work: Option<usize>,
     cost_strikes: u32,
+    /// The last extra picture took too long for more than one a frame.
+    dear: bool,
     light_frames: u32,
 }
 
@@ -59,6 +61,7 @@ impl Pace {
             well_since: None,
             heavy_work: None,
             cost_strikes: 0,
+            dear: false,
             light_frames: 0,
         }
     }
@@ -72,13 +75,12 @@ impl Pace {
             self.speed += (speed - self.speed) * WEIGHT;
         }
         match self.level {
-            Extras::All if self.speed < SLOW => self.step_down(now, work),
-            Extras::One if self.speed < SLOW => self.step_down(now, work),
+            Extras::All | Extras::One if self.speed < SLOW => self.step_down(now, work),
             Extras::One => {
                 let stable = self
                     .well_since
                     .is_some_and(|since| now.saturating_duration_since(since) >= STABLE_ONE);
-                if self.speed >= WELL && stable {
+                if self.speed >= WELL && stable && !self.dear {
                     self.level = Extras::All;
                     self.cost_strikes = 0;
                     self.well_since = Some(now);
@@ -100,6 +102,7 @@ impl Pace {
                     self.retry_at = None;
                     self.retry_wait = RETRY_WAIT;
                     self.heavy_work = None;
+                    self.dear = false;
                     self.cost_strikes = 0;
                     self.light_frames = 0;
                     self.well_since = Some(now);
@@ -118,8 +121,9 @@ impl Pace {
 
     /// Reports the display cost of extra work for the current frame.
     pub fn note_cost(&mut self, now: Instant, work: usize, extra: Duration, finish: Duration) {
+        self.dear = extra > ONE_COST;
         let too_high = match self.level {
-            Extras::All => extra > ONE_COST,
+            Extras::All => self.dear,
             Extras::One => extra + finish > OFF_COST,
             Extras::Off => return,
         };
@@ -157,12 +161,6 @@ impl Pace {
             Extras::Off => {}
         }
     }
-
-    /// Legacy slow check kept for tests that inspect boolean gating.
-    #[cfg(test)]
-    pub fn is_slow(&mut self, now: Instant, length: Duration) -> bool {
-        self.extras(now, length, 0) == Extras::Off
-    }
 }
 
 #[cfg(test)]
@@ -174,7 +172,7 @@ mod tests {
     fn after(pace: &mut Pace, now: &mut Instant, rate: u32) -> bool {
         for _ in 0..rate * 3 {
             *now += Duration::from_secs(1) / rate;
-            pace.is_slow(*now, REFRESH);
+            pace.extras(*now, REFRESH, 0);
         }
         pace.level == Extras::Off
     }
@@ -194,14 +192,14 @@ mod tests {
         let (mut pace, mut now) = (Pace::new(), Instant::now());
         for _ in 0..100 {
             now += Duration::from_secs(1);
-            assert!(!pace.is_slow(now, REFRESH));
+            assert_eq!(pace.extras(now, REFRESH, 0), Extras::All);
         }
     }
 
     fn after_secs(pace: &mut Pace, now: &mut Instant, rate: u32, secs: u32) -> bool {
         for _ in 0..rate * secs {
             *now += Duration::from_secs(1) / rate;
-            pace.is_slow(*now, REFRESH);
+            pace.extras(*now, REFRESH, 0);
         }
         pace.level == Extras::Off
     }
@@ -274,5 +272,23 @@ mod tests {
             pace.extras(now, REFRESH, 600);
         }
         assert_eq!(pace.extras(now + REFRESH, REFRESH, 600), Extras::All);
+    }
+
+    #[test]
+    fn pictures_that_stay_dear_come_one_at_a_time() {
+        let (mut pace, mut now) = (Pace::new(), Instant::now());
+        let finish = Duration::from_millis(1);
+        for _ in 0..200 {
+            now += REFRESH;
+            pace.extras(now, REFRESH, 800);
+            pace.note_cost(now, 800, Duration::from_millis(5), finish);
+        }
+        assert_eq!(pace.extras(now + REFRESH, REFRESH, 800), Extras::One);
+        for _ in 0..70 {
+            now += REFRESH;
+            pace.extras(now, REFRESH, 800);
+            pace.note_cost(now, 800, Duration::from_millis(2), finish);
+        }
+        assert_eq!(pace.extras(now + REFRESH, REFRESH, 800), Extras::All);
     }
 }

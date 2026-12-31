@@ -172,7 +172,7 @@ impl Renderer {
         let extras = between.pace.extras(Instant::now(), length, work);
         (between.interval, between.extra_limit) = match extras {
             Extras::All => (base_interval, u32::MAX),
-            Extras::One => (length / 2, 1),
+            Extras::One => (base_interval.max(length / 2), 1),
             Extras::Off => (base_interval, 0),
         };
         !paused && extras != Extras::Off && base_interval.mul_f32(TOLERANCE) < length
