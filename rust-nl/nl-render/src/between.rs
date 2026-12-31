@@ -9,7 +9,7 @@ use crate::blend::{blend, picks_another};
 use crate::convert::FIRST;
 use crate::fast_hash::FastMap;
 use crate::gpu::{Gpu, TextureShape, View};
-use crate::pace::Pace;
+use crate::pace::{Extras, Pace};
 use crate::pipelines::SmallList;
 use crate::recording::{DrawKeys, DrawStep, Recording, Step, VertexData};
 use crate::renderer::{Renderer, TextureId};
@@ -59,6 +59,9 @@ pub struct Between {
     /// No pictures between frames until then.
     paused_until: Option<Instant>,
     pace: Pace,
+    extra_limit: u32,
+    extras_shown: u32,
+    last_finish_cost: Duration,
     /// The newer frame itself has been shown.
     finished: bool,
 }
@@ -83,6 +86,9 @@ impl Between {
             slow_pictures: 0,
             paused_until: None,
             pace: Pace::new(),
+            extra_limit: u32::MAX,
+            extras_shown: 0,
+            last_finish_cost: Duration::ZERO,
             finished: true,
         })
     }
@@ -141,6 +147,11 @@ impl Renderer {
         // A picture between two frames costs as much as a frame. The frame
         // itself is ready and only has to go to the screens.
         let is_frame = between.part(Instant::now()) >= 1.0;
+        if !is_frame && between.extras_shown >= between.extra_limit {
+            return frame_due
+                .filter(|_| !between.finished)
+                .map(|due| (due, true));
+        }
         (!between.finished).then_some((due, is_frame))
     }
 
@@ -155,10 +166,16 @@ impl Renderer {
         let Some(between) = &mut self.between else {
             return false;
         };
-        between.interval = Duration::from_secs_f32(1.0 / rate);
+        let base_interval = Duration::from_secs_f32(1.0 / rate);
         let paused = between.paused_until.is_some_and(|end| Instant::now() < end);
-        let slow = between.pace.is_slow(Instant::now(), length);
-        !paused && !slow && between.interval.mul_f32(TOLERANCE) < length
+        let work = between.now.steps.len();
+        let extras = between.pace.extras(Instant::now(), length, work);
+        (between.interval, between.extra_limit) = match extras {
+            Extras::All => (base_interval, u32::MAX),
+            Extras::One => (length / 2, 1),
+            Extras::Off => (base_interval, 0),
+        };
+        !paused && extras != Extras::Off && base_interval.mul_f32(TOLERANCE) < length
     }
 
     /// Takes the frame that has just been submitted as the newer one, which
@@ -179,7 +196,9 @@ impl Renderer {
         between.whole = whole;
         between.generation = generation;
         between.finished = !shown;
+        between.extras_shown = 0;
         between.start(Instant::now(), length);
+        let finish_started = Instant::now();
         if shown && same_whole {
             between.partners = between.newer.partners(&between.older);
             let draws = between.partners.iter().zip(&between.newer.steps);
@@ -204,6 +223,13 @@ impl Renderer {
         }
         if let Some(between) = self.between.as_mut().filter(|between| between.playable) {
             between.prepare();
+        }
+        if let Some(between) = self.between.as_mut() {
+            between.last_finish_cost = if shown {
+                finish_started.elapsed()
+            } else {
+                Duration::ZERO
+            };
         }
     }
 
@@ -265,7 +291,13 @@ impl Renderer {
         } else if between.playable && !overtaken {
             self.replay(&between, part);
             took = started.elapsed();
-            between.note_cost(took, Instant::now());
+            let now = Instant::now();
+            between.note_cost(took, now);
+            between.extras_shown += 1;
+            let work = between.newer.steps.len();
+            between
+                .pace
+                .note_cost(now, work, took, between.last_finish_cost);
             let pictures = self.screens.pictures();
             self.screens
                 .set_pictures(pictures.map(|id| between.stand_in(id)));
