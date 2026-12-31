@@ -255,20 +255,31 @@ impl Natives {
     }
 
     fn may_have_patch(&self, first: u32, last: u32) -> bool {
+        let first_word = first >> (STRETCH_SHIFT + 6);
+        let last_word = last >> (STRETCH_SHIFT + 6);
+        if first_word == last_word {
+            let lo = (first >> STRETCH_SHIFT) & 63;
+            let hi = (last >> STRETCH_SHIFT) & 63;
+            let mask = (u64::MAX >> (63 - (hi - lo))) << lo;
+            return self.patched_stretches[first_word as usize] & mask != 0;
+        }
         (first >> STRETCH_SHIFT..=last >> STRETCH_SHIFT).any(|stretch| {
             self.patched_stretches[stretch as usize / 64] & (1 << (stretch % 64)) != 0
         })
     }
 
     /// Whether a patch sits from `start` up to `end`.
+    #[inline]
     pub fn has_patch(&self, start: u32, end: u32) -> bool {
-        let within = start..end;
-        if within.is_empty() || !self.may_have_patch(start, end - 1) {
+        if start >= end || end <= self.patched_min || start > self.patched_max {
             return false;
         }
+        let within = start..end;
         match self.patched_inline.get(..usize::from(self.patched_len)) {
             Some(patched) => patched.iter().any(|address| within.contains(address)),
-            None => self.patched.range(within).next().is_some(),
+            None => {
+                self.may_have_patch(start, end - 1) && self.patched.range(within).next().is_some()
+            }
         }
     }
 
