@@ -6,7 +6,7 @@ use crate::input::{Event, PictureWindow};
 use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
-use crate::targets::ViewKey;
+use crate::targets::{ViewKey, scale_dim};
 use nl_settings::{
     BackgroundMode, DisplaySettings, FpsCounter, GamepadLayout, VsyncMode, WindowMode,
 };
@@ -259,6 +259,10 @@ pub(crate) fn pip_rect(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u3
     )
 }
 
+fn screen_scale_percent(index: usize, tv_scale: u32, pad_scale: u32) -> u32 {
+    if index == 1 { pad_scale } else { tv_scale }
+}
+
 impl Renderer {
     /// False once a window has been asked to close.
     pub fn pump_events(&mut self) -> bool {
@@ -382,6 +386,12 @@ impl Renderer {
     ) -> Result<(), String> {
         let mut shown = source;
         let from = self.store.get(source).ok_or("no colour buffer to show")?;
+        let pct = screen_scale_percent(
+            index,
+            self.settings.graphics.render_scale_percent,
+            self.settings.graphics.gamepad_render_scale_percent,
+        );
+        let (width, height) = (scale_dim(width, pct), scale_dim(height, pct));
         let screen = *self.screens.screens.get(index).ok_or("no such screen")?;
         let current = self.store.get(screen.picture);
         if current.is_none_or(|p| p.width != width || p.height != height) {
@@ -702,5 +712,12 @@ mod tests {
         let (tx, ty, tw, th) = pip_rect((854, 480), (400, 200));
         assert!(tx + tw <= 400 && ty + th <= 200);
         assert!(th <= 80);
+    }
+
+    #[test]
+    fn screen_scale_picks_tv_or_gamepad_factor() {
+        assert_eq!(super::screen_scale_percent(0, 200, 100), 200);
+        assert_eq!(super::screen_scale_percent(1, 200, 100), 100);
+        assert_eq!(super::screen_scale_percent(1, 200, 150), 150);
     }
 }

@@ -246,6 +246,7 @@ impl Default for DisplaySettings {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphicsSettings {
     pub render_scale_percent: u32,
+    pub gamepad_render_scale_percent: u32,
     pub sharpening_percent: u32,
     pub anisotropy: u32,
     pub texture_filtering: TextureFiltering,
@@ -255,6 +256,7 @@ impl Default for GraphicsSettings {
     fn default() -> Self {
         Self {
             render_scale_percent: 100,
+            gamepad_render_scale_percent: 100,
             sharpening_percent: 0,
             anisotropy: 1,
             texture_filtering: TextureFiltering::Game,
@@ -385,6 +387,8 @@ fn strip_comment(line: &str) -> &str {
 impl Settings {
     pub fn clamp(&mut self) {
         self.graphics.render_scale_percent = self.graphics.render_scale_percent.clamp(50, 800);
+        self.graphics.gamepad_render_scale_percent =
+            self.graphics.gamepad_render_scale_percent.clamp(50, 800);
         self.graphics.sharpening_percent = self.graphics.sharpening_percent.clamp(0, 100);
         self.graphics.anisotropy = self.graphics.anisotropy.clamp(1, 16);
         self.audio.master_volume = self.audio.master_volume.clamp(0, 100);
@@ -457,6 +461,11 @@ impl Settings {
                 ("graphics", "render_scale_percent") => {
                     if let Ok(v) = value.parse() {
                         settings.graphics.render_scale_percent = v;
+                    }
+                }
+                ("graphics", "gamepad_render_scale_percent") => {
+                    if let Ok(v) = value.parse() {
+                        settings.graphics.gamepad_render_scale_percent = v;
                     }
                 }
                 ("graphics", "sharpening_percent") => {
@@ -589,6 +598,11 @@ impl Settings {
         );
         let _ = writeln!(
             out,
+            "gamepad_render_scale_percent = {}",
+            self.graphics.gamepad_render_scale_percent
+        );
+        let _ = writeln!(
+            out,
             "sharpening_percent = {}",
             self.graphics.sharpening_percent
         );
@@ -703,6 +717,7 @@ future_flag = true
 
 [graphics]
 render_scale_percent = 200
+gamepad_render_scale_percent = 150
 sharpening_percent = 35
 anisotropy = 16
 texture_filtering = "linear"
@@ -736,6 +751,7 @@ language = "es"
         assert!(!parsed.display.interpolation);
         assert_eq!(parsed.display.gamepad_layout, GamepadLayout::Corner);
         assert_eq!(parsed.graphics.render_scale_percent, 200);
+        assert_eq!(parsed.graphics.gamepad_render_scale_percent, 150);
         assert_eq!(parsed.graphics.sharpening_percent, 35);
         assert_eq!(parsed.graphics.anisotropy, 16);
         assert_eq!(parsed.graphics.texture_filtering, TextureFiltering::Linear);
@@ -763,6 +779,7 @@ window_mode = "invalid"
 vsync = "nope"
 [graphics]
 render_scale_percent = 9999
+gamepad_render_scale_percent = 10
 sharpening_percent = 500
 anisotropy = 0
 [audio]
@@ -775,6 +792,7 @@ pointer_speed = 1
         assert_eq!(parsed.display.window_mode, WindowMode::Windowed);
         assert_eq!(parsed.display.vsync, VsyncMode::On);
         assert_eq!(parsed.graphics.render_scale_percent, 800);
+        assert_eq!(parsed.graphics.gamepad_render_scale_percent, 50);
         assert_eq!(parsed.graphics.sharpening_percent, 100);
         assert_eq!(parsed.graphics.anisotropy, 1);
         assert_eq!(parsed.audio.master_volume, 100);

@@ -30,7 +30,11 @@ fn is_raw_bit_format(format: u32) -> bool {
     format & INTEGER_FORMAT_FLAG != 0 || matches!(format, 0x11F | 0x122 | 0x823)
 }
 
-pub(crate) fn target_scale_percent(image: &NlImage, scale_percent: u32) -> u32 {
+fn is_gamepad_target(width: u32, height: u32) -> bool {
+    matches!((width, height), (854, 480) | (864, 480) | (427, 240))
+}
+
+pub(crate) fn target_scale_percent(image: &NlImage, tv_scale: u32, pad_scale: u32) -> u32 {
     let width = image.width.max(1);
     let height = image.height.max(1);
     if width <= SMALL_TARGET_SIDE && height <= SMALL_TARGET_SIDE {
@@ -42,7 +46,11 @@ pub(crate) fn target_scale_percent(image: &NlImage, scale_percent: u32) -> u32 {
     if image.depth && width == height {
         return 100;
     }
-    scale_percent
+    if is_gamepad_target(width, height) {
+        pad_scale
+    } else {
+        tv_scale
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -165,7 +173,11 @@ fn view_size(key: &NlTextureKey, source: (u32, u32), unpacked: bool) -> (u32, u3
 impl Renderer {
     /// The GPU texture of a colour or depth buffer, made cleared if new.
     pub fn target(&mut self, image: &NlImage) -> Result<TextureId, String> {
-        let pct = target_scale_percent(image, self.settings.graphics.render_scale_percent);
+        let pct = target_scale_percent(
+            image,
+            self.settings.graphics.render_scale_percent,
+            self.settings.graphics.gamepad_render_scale_percent,
+        );
         let size = (scale_dim(image.width, pct), scale_dim(image.height, pct));
         self.target_with_size(image, size)
     }
@@ -510,25 +522,51 @@ mod tests {
 
     #[test]
     fn exclusions_stay_at_guest_size() {
-        assert_eq!(target_scale_percent(&img(1280, 720, 0x1A, false), 200), 200);
-        assert_eq!(target_scale_percent(&img(1280, 720, 0x11, true), 200), 200);
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x1A, false), 200, 150),
+            200
+        );
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x11, true), 200, 150),
+            200
+        );
+        assert_eq!(
+            target_scale_percent(&img(854, 480, 0x1A, false), 200, 150),
+            150
+        );
+        assert_eq!(
+            target_scale_percent(&img(854, 480, 0x11, true), 200, 100),
+            100
+        );
         // Small targets, raw-bit targets, and square shadow maps stay at 100%.
-        assert_eq!(target_scale_percent(&img(64, 64, 0x1A, false), 200), 100);
-        assert_eq!(target_scale_percent(&img(32, 64, 0x1A, false), 200), 100);
-        assert_eq!(target_scale_percent(&img(128, 64, 0x1A, false), 200), 200);
         assert_eq!(
-            target_scale_percent(&img(1280, 720, 0x11F, false), 200),
+            target_scale_percent(&img(64, 64, 0x1A, false), 200, 150),
             100
         );
         assert_eq!(
-            target_scale_percent(&img(1280, 720, 0x122, false), 200),
+            target_scale_percent(&img(32, 64, 0x1A, false), 200, 150),
             100
         );
         assert_eq!(
-            target_scale_percent(&img(1280, 720, 0x823, false), 200),
+            target_scale_percent(&img(128, 64, 0x1A, false), 200, 150),
+            200
+        );
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x11F, false), 200, 150),
             100
         );
-        assert_eq!(target_scale_percent(&img(1024, 1024, 0x11, true), 200), 100);
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x122, false), 200, 150),
+            100
+        );
+        assert_eq!(
+            target_scale_percent(&img(1280, 720, 0x823, false), 200, 150),
+            100
+        );
+        assert_eq!(
+            target_scale_percent(&img(1024, 1024, 0x11, true), 200, 150),
+            100
+        );
     }
 
     #[test]
