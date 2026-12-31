@@ -107,6 +107,83 @@ fn empty_level(shape: &NlSurfaceShape, level: u32, host_bytes: u32) -> TextureLe
     }
 }
 
+fn fill_tiled_rows<const N: usize>(
+    data: &mut [u8],
+    bytes: &[u8],
+    tiling: &NlTiling,
+    row_bytes: usize,
+    width: usize,
+    slice: u32,
+    is_macro: bool,
+) -> Result<(), String> {
+    for (y, row) in data.chunks_exact_mut(row_bytes).enumerate() {
+        for (x, texel) in row
+            .as_chunks_mut::<N>()
+            .0
+            .iter_mut()
+            .enumerate()
+            .take(width)
+        {
+            let offset = if is_macro {
+                tiling.macro_offset(x as u32, y as u32, slice) as usize
+            } else {
+                tiling.micro_offset(x as u32, y as u32, slice) as usize
+            };
+            let element = bytes
+                .get(offset..)
+                .and_then(|rest| rest.get(..N))
+                .ok_or(TOO_SMALL)?;
+            texel.copy_from_slice(element);
+        }
+    }
+    Ok(())
+}
+
+fn fill_copy_const<const N: usize>(
+    level: &mut TextureLevel,
+    tiling: &NlTiling,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let row_bytes = level.row_bytes as usize;
+    let rows = level.rows as usize;
+    let slices = level.slices as usize;
+    let width = row_bytes / N;
+    match tiling.tile_mode {
+        TILE_LINEAR_ALIGNED | TILE_LINEAR_SPECIAL => {
+            let pitch_bytes = tiling.pitch as usize * N;
+            for slice in 0..slices {
+                for y in 0..rows {
+                    let src_start = (slice * tiling.height as usize + y) * pitch_bytes;
+                    let src = bytes
+                        .get(src_start..)
+                        .and_then(|rest| rest.get(..row_bytes))
+                        .ok_or(TOO_SMALL)?;
+                    let dst_start = (slice * rows + y) * row_bytes;
+                    level.data[dst_start..dst_start + row_bytes].copy_from_slice(src);
+                }
+            }
+        }
+        TILE_1D_THIN | TILE_1D_THICK | TILE_2D_THIN | TILE_2D_THICK => {
+            let is_macro = matches!(tiling.tile_mode, TILE_2D_THIN | TILE_2D_THICK);
+            for slice in 0..slices {
+                let dst_start = slice * rows * row_bytes;
+                let plane = &mut level.data[dst_start..dst_start + rows * row_bytes];
+                fill_tiled_rows::<N>(
+                    plane,
+                    bytes,
+                    tiling,
+                    row_bytes,
+                    width,
+                    slice as u32,
+                    is_macro,
+                )?;
+            }
+        }
+        _ => return Err(TOO_SMALL.into()),
+    }
+    Ok(())
+}
+
 fn fill(
     level: &mut TextureLevel,
     rule: &Rule,
@@ -118,6 +195,16 @@ fn fill(
     let row_bytes = level.row_bytes as usize;
     let rows = level.rows as usize;
     level.data = vec![0; row_bytes * rows * level.slices as usize];
+    if rule.conversion == Conversion::Copy {
+        match element_bytes {
+            1 => return fill_copy_const::<1>(level, tiling, bytes),
+            2 => return fill_copy_const::<2>(level, tiling, bytes),
+            4 => return fill_copy_const::<4>(level, tiling, bytes),
+            8 => return fill_copy_const::<8>(level, tiling, bytes),
+            16 => return fill_copy_const::<16>(level, tiling, bytes),
+            _ => {}
+        }
+    }
     for (index, row) in level.data.chunks_exact_mut(row_bytes).enumerate() {
         let (slice, y) = ((index / rows) as u32, (index % rows) as u32);
         for (x, texel) in row.chunks_exact_mut(host_bytes).enumerate() {

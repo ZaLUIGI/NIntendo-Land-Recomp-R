@@ -66,66 +66,70 @@ impl NlTiling {
             / 8
     }
 
-    /// A thick tile stores its slices one after the other.
-    fn offset_in_tile(&self, x: u32, y: u32, slice: u32) -> u32 {
-        let slice = slice % tile_thickness(self.tile_mode);
-        let index = pixel_index(x, y, self.bits, self.depth_order) + slice * TILE_SIDE * TILE_SIDE;
-        index * self.bits / 8
-    }
-
-    fn micro_offset(&self, x: u32, y: u32, slice: u32) -> u32 {
+    #[inline(always)]
+    pub fn micro_offset(&self, x: u32, y: u32, slice: u32) -> u32 {
         let thickness = tile_thickness(self.tile_mode);
         let tile_bytes = u64::from(TILE_SIDE * TILE_SIDE * thickness * self.bits / 8);
-        let tile =
-            u64::from(x / TILE_SIDE) + u64::from(self.pitch / TILE_SIDE) * u64::from(y / TILE_SIDE);
-        (tile * tile_bytes
-            + u64::from(slice / thickness) * self.tile_slice_bytes()
-            + u64::from(self.offset_in_tile(x, y, slice))) as u32
+        let tile = u64::from(x >> 3) + u64::from(self.pitch >> 3) * u64::from(y >> 3);
+        let layer = if thickness == 1 {
+            u64::from(slice)
+        } else {
+            u64::from(slice >> 2)
+        };
+        let in_tile_slice = if thickness == 1 { 0 } else { slice & 3 };
+        let index = pixel_index(x, y, self.bits, self.depth_order) + in_tile_slice * 64;
+        (tile * tile_bytes + layer * self.tile_slice_bytes() + u64::from((index * self.bits) >> 3))
+            as u32
     }
 
     /// The pipe and bank of a tile follow its place in the macro tile, then
     /// rotate with the slice and the swizzle. The slices of a thick tile share
     /// one place.
-    fn macro_offset(&self, x: u32, y: u32, slice: u32) -> u32 {
+    #[inline(always)]
+    pub fn macro_offset(&self, x: u32, y: u32, slice: u32) -> u32 {
         let thickness = tile_thickness(self.tile_mode);
-        let tile_slice = slice / thickness;
+        let tile_slice = if thickness == 1 { slice } else { slice >> 2 };
+        let in_tile_slice = if thickness == 1 { 0 } else { slice & 3 };
         let pipe = ((y >> 3) ^ (x >> 3)) & 1;
         let bank_rows = (y >> 4) & 3;
         let bank = (((bank_rows >> 1) | (bank_rows << 1)) ^ (x >> 3)) & 3;
         let swizzle = self.pipe_swizzle + PIPES * self.bank_swizzle;
         let bank_pipe = ((pipe + PIPES * bank)
             ^ swizzle.wrapping_add(tile_slice.wrapping_mul(BANK_ROTATION)))
-            % (PIPES * BANKS);
+            & 7;
 
         let macro_pitch = TILE_SIDE * BANKS;
         let macro_height = TILE_SIDE * PIPES;
-        let macro_bytes = u64::from(self.bits * macro_height * macro_pitch * thickness / 8);
-        let macro_tile = u64::from(x / macro_pitch)
-            + u64::from(self.pitch / macro_pitch) * u64::from(y / macro_height);
+        let macro_bytes = u64::from((self.bits * macro_height * macro_pitch * thickness) >> 3);
+        let macro_tile = u64::from(x >> 5) + u64::from(self.pitch >> 5) * u64::from(y >> 4);
         let start = macro_tile * macro_bytes + u64::from(tile_slice) * self.tile_slice_bytes();
-        let within = (start >> BANK_PIPE_BITS) + u64::from(self.offset_in_tile(x, y, slice));
+        let index = pixel_index(x, y, self.bits, self.depth_order) + in_tile_slice * 64;
+        let within = (start >> BANK_PIPE_BITS) + u64::from((index * self.bits) >> 3);
 
         let low_mask = (1u64 << PIPE_INTERLEAVE_BITS) - 1;
         let spread = ((within & !low_mask) << BANK_PIPE_BITS) | (within & low_mask);
-        let place = ((bank_pipe % PIPES) << PIPE_INTERLEAVE_BITS)
-            | ((bank_pipe / PIPES) << (PIPE_BITS + PIPE_INTERLEAVE_BITS));
+        let place = ((bank_pipe & 1) << PIPE_INTERLEAVE_BITS)
+            | ((bank_pipe >> 1) << (PIPE_BITS + PIPE_INTERLEAVE_BITS));
         spread as u32 | place
     }
 }
 
 /// The pixel's place inside its 8x8 tile, which depends on its size.
+#[inline(always)]
 fn pixel_index(x: u32, y: u32, bits: u32, depth_order: bool) -> u32 {
-    let [x0, x1, x2] = [x & 1, (x >> 1) & 1, (x >> 2) & 1];
-    let [y0, y1, y2] = [y & 1, (y >> 1) & 1, (y >> 2) & 1];
-    let order = match (depth_order, bits) {
-        (true, _) => [x0, y0, x1, y1, x2, y2],
-        (_, 8) => [x0, x1, x2, y1, y0, y2],
-        (_, 16) => [x0, x1, x2, y0, y1, y2],
-        (_, 64) => [x0, y0, x1, x2, y1, y2],
-        (_, 128) => [y0, x0, x1, x2, y1, y2],
-        _ => [x0, x1, y0, x2, y1, y2],
-    };
-    order.iter().rev().fold(0, |index, bit| index << 1 | bit)
+    let (x0, x1, x2) = (x & 1, (x >> 1) & 1, (x >> 2) & 1);
+    let (y0, y1, y2) = (y & 1, (y >> 1) & 1, (y >> 2) & 1);
+    if depth_order {
+        x0 | (y0 << 1) | (x1 << 2) | (y1 << 3) | (x2 << 4) | (y2 << 5)
+    } else {
+        match bits {
+            8 => x0 | (x1 << 1) | (x2 << 2) | (y1 << 3) | (y0 << 4) | (y2 << 5),
+            16 => x0 | (x1 << 1) | (x2 << 2) | (y0 << 3) | (y1 << 4) | (y2 << 5),
+            64 => x0 | (y0 << 1) | (x1 << 2) | (x2 << 3) | (y1 << 4) | (y2 << 5),
+            128 => y0 | (x0 << 1) | (x1 << 2) | (x2 << 3) | (y1 << 4) | (y2 << 5),
+            _ => x0 | (x1 << 1) | (y0 << 2) | (x2 << 3) | (y1 << 4) | (y2 << 5),
+        }
+    }
 }
 
 #[cfg(test)]
