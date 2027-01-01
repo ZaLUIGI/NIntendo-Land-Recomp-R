@@ -50,7 +50,6 @@ These are the open jobs. Pick one, or bring your own.
 | Area | What is needed |
 | --- | --- |
 | Testing | AMD and Intel graphics, older processors, monitors from 60 to 300 Hz, all kinds of controllers |
-| Smoothness | In calm scenes about 5 of 100 frames still take longer than 20 ms; finding out why (`nl-kernel`, `nl-draw`) |
 | Render targets | Every cubemap face and mip level is a texture of its own; layered textures would save about 300 of them when an attraction starts (`nl-render`) |
 | Shaders | About 32 shaders do not translate yet, so what they draw is missing (`nl-shader`) |
 | Online play | Keeping several PCs in step, then lobbies and reconnecting |
