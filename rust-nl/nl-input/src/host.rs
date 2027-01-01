@@ -255,7 +255,9 @@ impl HostInput {
                     push(&mut pushed.point, x, y, strength);
                 }
                 Action::Point(x, y) => push(&mut pushed.point_keys, x, y, strength),
-                Action::Climb(up) => pushed.climb += f32::from(up) * strength,
+                Action::Climb(up) if !is_axis || strength > DEAD_ZONE => {
+                    pushed.climb += f32::from(up) * strength;
+                }
                 Action::Shoot if is_axis => pushed.shoot = pushed.shoot.max(strength),
                 Action::Shoot if pressed => pushed.shoot_key = true,
                 _ => {}
@@ -375,7 +377,7 @@ impl HostInput {
         }
         let pull = if pushed.shoot_key { 1.0 } else { pushed.shoot };
         if aims || pushed.shoot_key || pushed.shoot > DEAD_ZONE {
-            (0.0, -pull)
+            (0.0, 0.0 - pull)
         } else {
             right
         }
@@ -612,6 +614,18 @@ mod tests {
         assert_eq!(input.sample(View::Around).right_stick(), (0.0, 1.0));
         input.pad_button(RIGHT_SHOULDER, false);
         input.key(UP_ARROW, true);
+        assert_eq!(input.sample(View::Around).right_stick(), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_resting_trigger_does_not_climb() {
+        let mut bindings = Bindings::gamepad();
+        bindings.assign(Device::Controller, "climb", "right trigger");
+        let mut input = HostInput::default();
+        input.apply_settings(InputSettings::default(), bindings);
+        input.pad_axis(5, (0.1 * f32::from(i16::MAX)) as i16);
+        assert_eq!(input.sample(View::Around).right_stick(), (0.0, 0.0));
+        input.pad_axis(5, i16::MAX);
         assert_eq!(input.sample(View::Around).right_stick(), (0.0, 1.0));
     }
 
