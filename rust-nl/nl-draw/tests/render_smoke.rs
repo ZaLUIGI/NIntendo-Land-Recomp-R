@@ -41,6 +41,7 @@ struct Shaders {
     swizzle_vertex: Vec<u32>,
     swizzle_fragment: Vec<u32>,
     block_fragment: Vec<u32>,
+    sharpen_fragment: Vec<u32>,
     empty_fragment: Vec<u32>,
 }
 
@@ -56,6 +57,7 @@ fn build_shaders() -> Shaders {
         swizzle_vertex: compile(HELPER_SHADERS.swizzle_vertex, ShaderStage::Vertex),
         swizzle_fragment: compile(HELPER_SHADERS.swizzle_fragment, ShaderStage::Fragment),
         block_fragment: compile(HELPER_SHADERS.block_fragment, ShaderStage::Fragment),
+        sharpen_fragment: compile(HELPER_SHADERS.sharpen_fragment, ShaderStage::Fragment),
         empty_fragment: compile(HELPER_SHADERS.empty_fragment, ShaderStage::Fragment),
     }
 }
@@ -78,6 +80,7 @@ fn headless(shaders: &Shaders) -> Option<Renderer> {
         swizzle_vertex: spirv(&shaders.swizzle_vertex),
         swizzle_fragment: spirv(&shaders.swizzle_fragment),
         block_fragment: spirv(&shaders.block_fragment),
+        sharpen_fragment: spirv(&shaders.sharpen_fragment),
         empty_fragment: spirv(&shaders.empty_fragment),
     };
     match unsafe { Renderer::new(&config) } {
@@ -427,6 +430,72 @@ fn headless_renderer_draws_and_unpacks_surfaces() {
         [0xF800, 0x07E0, 0x5555, 0xAAAA],
     );
     check_drawn_blocks_fill_a_cube(&mut renderer);
+    check_sharpen_boosts_edges_without_halos(&mut renderer);
+}
+
+fn check_sharpen_boosts_edges_without_halos(renderer: &mut Renderer) {
+    // Soft vertical edge (0, 50, 205, 255) and a hard edge (0, 255) to verify
+    // contrast increases without overshooting local neighbor bounds.
+    let row = [0u8, 0, 50, 205, 255, 255, 0, 255];
+    let mut pixels = Vec::with_capacity(8 * 4 * 4);
+    for _ in 0..4 {
+        for &v in &row {
+            pixels.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    let key = NlTextureKey {
+        image: 0xE000,
+        width: 8,
+        height: 4,
+        select: [0, 1, 2, 3],
+        ..NlTextureKey::default()
+    };
+    let level = NlTextureLevel {
+        width: 8,
+        height: 4,
+        data: pixels.as_ptr(),
+        length: pixels.len(),
+    };
+    let data = NlTextureData {
+        format: 8,
+        levels: &level,
+        level_count: 1,
+        layers: 1,
+    };
+    let src = unsafe { renderer.upload_texture(&key, &data) };
+    let dst_image = NlImage {
+        address: 0xE800,
+        format: 0x1A,
+        width: 8,
+        height: 4,
+        bound: true,
+        ..NlImage::default()
+    };
+    renderer.clear_color(&dst_image, [0.0; 4]).unwrap();
+    let dst_key = NlTextureKey {
+        image: dst_image.address,
+        format: dst_image.format,
+        width: 8,
+        height: 4,
+        select: [0, 1, 2, 3],
+        ..NlTextureKey::default()
+    };
+    let dst = renderer.find_texture(&dst_key).handle;
+    assert_ne!(dst, 0);
+    let sample = |r: &mut Renderer, pct| {
+        r.sharpen_texture(src, dst, pct).unwrap();
+        let mut out = vec![0u8; 8 * 4 * 4];
+        r.read_texture(dst, &mut out).unwrap();
+        (0..8).map(|x| out[(8 + x) * 4]).collect::<Vec<_>>()
+    };
+    let zero = sample(renderer, 0);
+    assert_eq!(zero, row);
+    let full = sample(renderer, 100);
+    assert!(full[2] < 50);
+    assert!(full[3] > 205);
+    assert_eq!(full[5], 255);
+    assert_eq!(full[6], 0);
+    assert_eq!(full[7], 255);
 }
 
 #[test]

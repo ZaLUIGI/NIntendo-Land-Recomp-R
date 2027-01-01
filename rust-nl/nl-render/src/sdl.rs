@@ -612,6 +612,7 @@ unsafe extern "C" {
         composition: i32,
         present_mode: i32,
     ) -> bool;
+    pub fn SDL_GetGPUSwapchainTextureFormat(device: Handle, window: Handle) -> i32;
     pub fn SDL_GPUTextureSupportsFormat(device: Handle, format: i32, kind: i32, usage: u32)
     -> bool;
 

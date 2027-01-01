@@ -61,6 +61,10 @@ typedef struct NlRenderConfig {
    */
   struct NlSpirv block_fragment;
   /**
+   * Sharpens the finished picture while presenting it to a window.
+   */
+  struct NlSpirv sharpen_fragment;
+  /**
    * For draws that have no pixel shader.
    */
   struct NlSpirv empty_fragment;

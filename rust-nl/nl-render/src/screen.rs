@@ -1,12 +1,13 @@
 //! The TV and GamePad pictures: scan-out into them, presenting them in their
 //! windows and reading them back.
 
+use crate::api::NlSampler;
 use crate::gpu::{Gpu, TextureShape, View, last_error};
 use crate::input::{Event, PictureWindow};
 use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
-use crate::targets::{ViewKey, scale_dim};
+use crate::targets::{ViewKey, color_attachment, scale_dim};
 use nl_settings::{
     BackgroundMode, DisplaySettings, FpsCounter, GamepadLayout, VsyncMode, WindowMode,
 };
@@ -17,6 +18,17 @@ use std::time::{Duration, Instant};
 const TV_SIZE: (i32, i32) = (1280, 720);
 const GAMEPAD_SIZE: (i32, i32) = (854, 480);
 const SDL_WINDOW_HIDDEN: u64 = 0x8;
+const LINEAR_CLAMP: NlSampler = NlSampler {
+    clamp: [2; 3],
+    min_linear: true,
+    mag_linear: true,
+    mip_filter: 0,
+    compare: 0,
+    max_anisotropy: 1,
+    min_lod: 0.0,
+    max_lod: 0.0,
+    lod_bias: 0.0,
+};
 
 fn hide_window() -> bool {
     matches!(
@@ -552,59 +564,28 @@ impl Renderer {
             return;
         }
         let (x, y, w, h) = letterbox((picture.width, picture.height), (width, height));
-        let info = sdl::BlitInfo {
-            source: sdl::BlitRegion {
-                texture: picture.raw,
-                mip_level: 0,
-                layer_or_depth_plane: 0,
-                x: 0,
-                y: 0,
-                w: picture.width,
-                h: picture.height,
-            },
-            destination: sdl::BlitRegion {
-                texture,
-                mip_level: 0,
-                layer_or_depth_plane: 0,
-                x,
-                y,
-                w,
-                h,
-            },
-            load_op: sdl::CLEAR,
-            clear_color: sdl::Color::default(),
-            flip_mode: 0,
-            filter: sdl::FILTER_LINEAR,
-            cycle: false,
-            padding1: 0,
-            padding2: 0,
-            padding3: 0,
-        };
-        unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
-        if let Some(pip_index) = inset
-            && let Some(pip) = self.store.get(self.screens.screens[pip_index].picture)
-        {
-            let (px, py, pw, ph) = pip_rect((pip.width, pip.height), (width, height));
-            let overlay = sdl::BlitInfo {
+        let percent = self.settings.graphics.sharpening_percent;
+        if percent == 0 {
+            let info = sdl::BlitInfo {
                 source: sdl::BlitRegion {
-                    texture: pip.raw,
+                    texture: picture.raw,
                     mip_level: 0,
                     layer_or_depth_plane: 0,
                     x: 0,
                     y: 0,
-                    w: pip.width,
-                    h: pip.height,
+                    w: picture.width,
+                    h: picture.height,
                 },
                 destination: sdl::BlitRegion {
                     texture,
                     mip_level: 0,
                     layer_or_depth_plane: 0,
-                    x: px,
-                    y: py,
-                    w: pw,
-                    h: ph,
+                    x,
+                    y,
+                    w,
+                    h,
                 },
-                load_op: sdl::LOAD,
+                load_op: sdl::CLEAR,
                 clear_color: sdl::Color::default(),
                 flip_mode: 0,
                 filter: sdl::FILTER_LINEAR,
@@ -613,8 +594,148 @@ impl Renderer {
                 padding2: 0,
                 padding3: 0,
             };
-            unsafe { sdl::SDL_BlitGPUTexture(commands, &overlay) };
+            unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
+            if let Some(pip_index) = inset
+                && let Some(pip) = self.store.get(self.screens.screens[pip_index].picture)
+            {
+                let (px, py, pw, ph) = pip_rect((pip.width, pip.height), (width, height));
+                let overlay = sdl::BlitInfo {
+                    source: sdl::BlitRegion {
+                        texture: pip.raw,
+                        mip_level: 0,
+                        layer_or_depth_plane: 0,
+                        x: 0,
+                        y: 0,
+                        w: pip.width,
+                        h: pip.height,
+                    },
+                    destination: sdl::BlitRegion {
+                        texture,
+                        mip_level: 0,
+                        layer_or_depth_plane: 0,
+                        x: px,
+                        y: py,
+                        w: pw,
+                        h: ph,
+                    },
+                    load_op: sdl::LOAD,
+                    clear_color: sdl::Color::default(),
+                    flip_mode: 0,
+                    filter: sdl::FILTER_LINEAR,
+                    cycle: false,
+                    padding1: 0,
+                    padding2: 0,
+                    padding3: 0,
+                };
+                unsafe { sdl::SDL_BlitGPUTexture(commands, &overlay) };
+            }
+            return;
         }
+        let format = unsafe { sdl::SDL_GetGPUSwapchainTextureFormat(self.gpu.device, window) };
+        let _ = self.sharpen_to(
+            self.screens.screens[picture_index].picture,
+            texture,
+            format,
+            (x, y, w, h),
+            sdl::CLEAR,
+            percent,
+        );
+        if let Some(pip_index) = inset
+            && let Some(pip) = self.store.get(self.screens.screens[pip_index].picture)
+        {
+            let (px, py, pw, ph) = pip_rect((pip.width, pip.height), (width, height));
+            let _ = self.sharpen_to(
+                self.screens.screens[pip_index].picture,
+                texture,
+                format,
+                (px, py, pw, ph),
+                sdl::LOAD,
+                percent,
+            );
+        }
+    }
+
+    /// Draws `source` into `rect` of `destination` with the sharpening shader.
+    pub fn sharpen_to(
+        &mut self,
+        source: TextureId,
+        destination: Handle,
+        format: i32,
+        (x, y, w, h): (u32, u32, u32, u32),
+        load_op: i32,
+        percent: u32,
+    ) -> Result<(), String> {
+        let from = self.store.get(source).ok_or("no picture to sharpen")?;
+        let pipeline = self.fill_pipeline(self.pipelines.sharpen_fragment, format)?;
+        let sampler = self.pipelines.sampler(self.gpu, &LINEAR_CLAMP, false)?;
+        let strength = percent.min(100) as f32 / 100.0;
+        let params: [f32; 8] = [
+            x as f32,
+            y as f32,
+            w.max(1) as f32,
+            h.max(1) as f32,
+            1.0 / w.max(1) as f32,
+            1.0 / h.max(1) as f32,
+            strength,
+            0.0,
+        ];
+        self.batch.end_pass();
+        let commands = self.batch.commands();
+        let target = color_attachment(destination, 0, load_op, sdl::Color::default());
+        let binding = sdl::TextureSamplerBinding {
+            texture: from.raw,
+            sampler,
+        };
+        let viewport = sdl::Viewport {
+            x: x as f32,
+            y: y as f32,
+            w: w as f32,
+            h: h as f32,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        };
+        let scissor = sdl::Rect {
+            x: x as i32,
+            y: y as i32,
+            w: w as i32,
+            h: h as i32,
+        };
+        unsafe {
+            sdl::SDL_PushGPUFragmentUniformData(
+                commands,
+                0,
+                params.as_ptr().cast(),
+                std::mem::size_of_val(&params) as u32,
+            );
+            let pass = sdl::SDL_BeginGPURenderPass(commands, &target, 1, null_mut());
+            sdl::SDL_BindGPUGraphicsPipeline(pass, pipeline);
+            sdl::SDL_SetGPUViewport(pass, &viewport);
+            sdl::SDL_SetGPUScissor(pass, &scissor);
+            sdl::SDL_BindGPUFragmentSamplers(pass, 0, &binding, 1);
+            sdl::SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+            sdl::SDL_EndGPURenderPass(pass);
+        }
+        Ok(())
+    }
+
+    pub fn sharpen_texture(
+        &mut self,
+        source: TextureId,
+        destination: TextureId,
+        percent: u32,
+    ) -> Result<(), String> {
+        let to = self
+            .store
+            .get(destination)
+            .ok_or("no destination texture")?;
+        self.sharpen_to(
+            source,
+            to.raw,
+            to.format,
+            (0, 0, to.width, to.height),
+            sdl::DONT_CARE,
+            percent,
+        )
     }
 
     pub fn screen_size(&self, index: usize) -> Option<(u32, u32)> {

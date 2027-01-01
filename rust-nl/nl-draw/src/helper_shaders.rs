@@ -5,6 +5,7 @@ pub struct HelperShaders<'a> {
     pub swizzle_vertex: &'a [u8],
     pub swizzle_fragment: &'a [u8],
     pub block_fragment: &'a [u8],
+    pub sharpen_fragment: &'a [u8],
     pub empty_fragment: &'a [u8],
 }
 
@@ -119,6 +120,32 @@ void main() {
 }
 "#;
 
+/// Five-tap sharpening clamped to the neighbor range to prevent bright or dark
+/// halos around sharp text and UI edges.
+const SHARPEN_FRAGMENT: &str = r#"#version 450
+layout(set = 2, binding = 0) uniform sampler2D source;
+layout(std140, set = 3, binding = 0) uniform Sharpen {
+    vec4 rect;
+    vec4 params;
+};
+layout(location = 0) out vec4 color;
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - rect.xy) / rect.zw;
+    vec2 step_uv = params.xy;
+    vec4 center = texture(source, uv);
+    vec3 north = texture(source, uv + vec2(0.0, -step_uv.y)).rgb;
+    vec3 south = texture(source, uv + vec2(0.0, step_uv.y)).rgb;
+    vec3 west = texture(source, uv + vec2(-step_uv.x, 0.0)).rgb;
+    vec3 east = texture(source, uv + vec2(step_uv.x, 0.0)).rgb;
+    vec3 avg = 0.25 * (north + south + west + east);
+    vec3 lo = min(center.rgb, min(min(north, south), min(west, east)));
+    vec3 hi = max(center.rgb, max(max(north, south), max(west, east)));
+    vec3 sharpened = center.rgb + (center.rgb - avg) * params.z;
+    color = vec4(clamp(sharpened, lo, hi), center.a);
+}
+"#;
+
 const EMPTY_FRAGMENT: &str = "#version 450\nvoid main() {}\n";
 
 /// The ones a title's own program uses.
@@ -126,5 +153,6 @@ pub const HELPER_SHADERS: HelperShaders<'static> = HelperShaders {
     swizzle_vertex: SWIZZLE_VERTEX.as_bytes(),
     swizzle_fragment: SWIZZLE_FRAGMENT.as_bytes(),
     block_fragment: BLOCK_FRAGMENT.as_bytes(),
+    sharpen_fragment: SHARPEN_FRAGMENT.as_bytes(),
     empty_fragment: EMPTY_FRAGMENT.as_bytes(),
 };

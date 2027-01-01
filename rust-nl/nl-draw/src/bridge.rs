@@ -38,6 +38,7 @@ fn create_display(options: &DisplayOptions, shaders: &HelperShaders) -> Result<D
     let vertex = compile(shaders.swizzle_vertex, ShaderStage::Vertex)?;
     let fragment = compile(shaders.swizzle_fragment, ShaderStage::Fragment)?;
     let block = compile(shaders.block_fragment, ShaderStage::Fragment)?;
+    let sharpen = compile(shaders.sharpen_fragment, ShaderStage::Fragment)?;
     let empty = compile(shaders.empty_fragment, ShaderStage::Fragment)?;
     let spirv = |words: &[u32]| NlSpirv {
         words: words.as_ptr(),
@@ -53,6 +54,7 @@ fn create_display(options: &DisplayOptions, shaders: &HelperShaders) -> Result<D
         swizzle_vertex: spirv(&vertex),
         swizzle_fragment: spirv(&fragment),
         block_fragment: spirv(&block),
+        sharpen_fragment: spirv(&sharpen),
         empty_fragment: spirv(&empty),
     };
     let path = std::str::from_utf8(&options.shader_pack)

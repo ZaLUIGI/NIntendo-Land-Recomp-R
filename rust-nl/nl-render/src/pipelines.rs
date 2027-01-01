@@ -132,6 +132,7 @@ pub struct Pipelines {
     pub swizzle_vertex: Handle,
     pub swizzle_fragment: Handle,
     pub block_fragment: Handle,
+    pub sharpen_fragment: Handle,
     empty_fragment: Handle,
     /// By fragment shader and destination format.
     pub fills: FastMap<(Handle, i32), Handle>,
@@ -146,6 +147,7 @@ impl Pipelines {
         swizzle: &[u32],
         pick: &[u32],
         block: &[u32],
+        sharpen: &[u32],
         empty: &[u32],
     ) -> Result<Self, String> {
         Ok(Self {
@@ -156,6 +158,7 @@ impl Pipelines {
             swizzle_vertex: gpu.shader(swizzle, sdl::STAGE_VERTEX, 0, 0, 0)?,
             swizzle_fragment: gpu.shader(pick, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             block_fragment: gpu.shader(block, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
+            sharpen_fragment: gpu.shader(sharpen, sdl::STAGE_FRAGMENT, 1, 0, 1)?,
             empty_fragment: gpu.shader(empty, sdl::STAGE_FRAGMENT, 0, 0, 0)?,
             fills: FastMap::default(),
             recipes: None,
@@ -302,6 +305,7 @@ impl Pipelines {
                 self.swizzle_vertex,
                 self.swizzle_fragment,
                 self.block_fragment,
+                self.sharpen_fragment,
                 self.empty_fragment,
             ];
             let made = self.shaders.values().map(|(handle, _)| handle);

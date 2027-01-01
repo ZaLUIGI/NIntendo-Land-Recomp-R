@@ -24,6 +24,8 @@ pub struct NlRenderConfig {
     pub swizzle_fragment: NlSpirv,
     /// Unpacks BC1 and BC3 blocks the game drew as texels.
     pub block_fragment: NlSpirv,
+    /// Sharpens the finished picture while presenting it to a window.
+    pub sharpen_fragment: NlSpirv,
     /// For draws that have no pixel shader.
     pub empty_fragment: NlSpirv,
 }

@@ -120,7 +120,11 @@ impl Renderer {
         unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
     }
 
-    fn fill_pipeline(&mut self, fragment: Handle, format: i32) -> Result<Handle, String> {
+    pub(crate) fn fill_pipeline(
+        &mut self,
+        fragment: Handle,
+        format: i32,
+    ) -> Result<Handle, String> {
         if let Some(&pipeline) = self.pipelines.fills.get(&(fragment, format)) {
             return Ok(pipeline);
         }

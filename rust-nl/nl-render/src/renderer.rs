@@ -122,6 +122,7 @@ impl Renderer {
                 words(&config.swizzle_vertex),
                 words(&config.swizzle_fragment),
                 words(&config.block_fragment),
+                words(&config.sharpen_fragment),
                 words(&config.empty_fragment),
             )?
         };
