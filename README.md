@@ -50,7 +50,8 @@ These are the open jobs. Pick one, or bring your own.
 | Area | What is needed |
 | --- | --- |
 | Testing | AMD and Intel graphics, older processors, monitors from 60 to 300 Hz, all kinds of controllers |
-| Loading | Mario Chase and Sweet Day still stop for about 0.15 s after loading, mostly from decoding textures (`nl-surface`, `nl-render`) |
+| Smoothness | In calm scenes about 5 of 100 frames still take longer than 20 ms; finding out why (`nl-kernel`, `nl-draw`) |
+| Render targets | Every cubemap face and mip level is a texture of its own; layered textures would save about 300 of them when an attraction starts (`nl-render`) |
 | Shaders | About 32 shaders do not translate yet, so what they draw is missing (`nl-shader`) |
 | Online play | Keeping several PCs in step, then lobbies and reconnecting |
 | Other regions | The European and Japanese versions need profiles of their own in `configs/`, and should be able to play with the US version |
