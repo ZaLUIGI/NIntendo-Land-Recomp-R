@@ -4,6 +4,7 @@ use crate::signed_blocks::unpack_texture;
 use crate::textures::hash_bytes;
 use nl_surface::{NlSurface, Texture, decode};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{Builder, JoinHandle};
 use std::time::{Duration, Instant};
@@ -11,7 +12,24 @@ use std::time::{Duration, Instant};
 pub const MAX_FINISHED_BYTES: usize = 32 << 20;
 pub const MAX_TOTAL_BYTES: usize = 40 << 20;
 pub const MAX_RAW_BYTES: usize = MAX_TOTAL_BYTES - MAX_FINISHED_BYTES;
+const MAX_SEEN_KEYS: usize = 8192;
 const STALE_AFTER: Duration = Duration::from_secs(20);
+
+/// Whether either guest memory range of a texture overlaps `[start, end)`.
+pub(crate) fn range_overlaps(
+    image: u32,
+    image_size: u64,
+    mips: u32,
+    mip_size: u64,
+    start: u64,
+    end: u64,
+) -> bool {
+    let img = u64::from(image);
+    let img_hit = img < end && img + image_size > start;
+    let mip = u64::from(mips);
+    let mip_hit = mip != 0 && mip < end && mip + mip_size > start;
+    img_hit || mip_hit
+}
 
 /// Every surface field that decoding and unpacking depend on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -56,11 +74,14 @@ impl SurfaceKey {
     }
 
     fn overlaps(&self, start: u64, end: u64) -> bool {
-        let img = u64::from(self.image);
-        let img_hit = img < end && img + u64::from(self.image_size) > start;
-        let mips = u64::from(self.mips);
-        let mip_hit = mips != 0 && mips < end && mips + u64::from(self.mip_size) > start;
-        img_hit || mip_hit
+        range_overlaps(
+            self.image,
+            u64::from(self.image_size),
+            self.mips,
+            u64::from(self.mip_size),
+            start,
+            end,
+        )
     }
 }
 
@@ -93,20 +114,58 @@ pub struct Stats {
     pub skipped: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Used,
+    Wrong,
+    Dropped,
+}
+
 #[derive(Default)]
 struct Shared {
     pending: VecDeque<Job>,
     ready: HashMap<SurfaceKey, Ready>,
-    already_cached: HashSet<SurfaceKey>,
+    seen: HashSet<SurfaceKey>,
+    seen_order: VecDeque<SurfaceKey>,
     target_addrs: HashSet<u32>,
     pending_bytes: usize,
     finished_bytes: usize,
+    next_stale: Option<Instant>,
     stats: Stats,
     shutdown: bool,
 }
 
 impl Shared {
-    fn drop_stale(&mut self, now: Instant) {
+    fn mark_seen(&mut self, key: SurfaceKey) {
+        if !self.seen.insert(key) {
+            return;
+        }
+        self.seen_order.push_back(key);
+        while self.seen.len() > MAX_SEEN_KEYS {
+            if let Some(old) = self.seen_order.pop_front() {
+                self.seen.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn refresh_next_stale(&mut self) {
+        self.next_stale = self
+            .ready
+            .values()
+            .map(|entry| entry.created + STALE_AFTER)
+            .min();
+    }
+
+    fn drop_stale(&mut self, now: Instant) -> bool {
+        if self.ready.is_empty() {
+            self.next_stale = None;
+            return false;
+        }
+        if self.next_stale.is_some_and(|at| now < at) {
+            return false;
+        }
         let mut dropped = 0u64;
         let mut freed = 0usize;
         self.ready.retain(|_, entry| {
@@ -119,15 +178,19 @@ impl Shared {
         });
         self.finished_bytes -= freed;
         self.stats.dropped += dropped;
+        self.refresh_next_stale();
+        dropped > 0
     }
 
-    fn remove_overlapping(&mut self, start: u64, end: u64) {
+    fn remove_overlapping(&mut self, start: u64, end: u64) -> bool {
         let mut dropped = 0u64;
         let mut freed = 0usize;
+        let mut woke = false;
         self.pending.retain(|job| {
             if job.key.overlaps(start, end) {
                 self.pending_bytes -= job.raw_bytes;
                 dropped += 1;
+                woke = true;
                 false
             } else {
                 true
@@ -137,27 +200,49 @@ impl Shared {
             if key.overlaps(start, end) {
                 freed += entry.bytes;
                 dropped += 1;
+                woke = true;
                 false
             } else {
                 true
             }
         });
-        self.already_cached.retain(|key| !key.overlaps(start, end));
+        if freed > 0 {
+            self.refresh_next_stale();
+        }
+        let prev_seen = self.seen.len();
+        self.seen.retain(|key| !key.overlaps(start, end));
+        if self.seen.len() != prev_seen {
+            let seen = &self.seen;
+            self.seen_order.retain(|key| seen.contains(key));
+        }
         self.finished_bytes -= freed;
         self.stats.dropped += dropped;
+        woke
     }
 
     fn has_key(&self, key: &SurfaceKey) -> bool {
         self.target_addrs.contains(&key.image)
-            || self.already_cached.contains(key)
+            || self.seen.contains(key)
             || self.ready.contains_key(key)
             || self.pending.iter().any(|job| &job.key == key)
+    }
+
+    fn sync_flags(&self, state: &State) {
+        state
+            .has_ready
+            .store(!self.ready.is_empty(), Ordering::Relaxed);
+        state.has_tracked.store(
+            !self.pending.is_empty() || !self.ready.is_empty() || !self.seen.is_empty(),
+            Ordering::Relaxed,
+        );
     }
 }
 
 struct State {
     lock: Mutex<Shared>,
     wake: Condvar,
+    has_ready: AtomicBool,
+    has_tracked: AtomicBool,
 }
 
 /// Producer handle kept by the game thread.
@@ -166,19 +251,35 @@ pub struct EarlyQueue {
     state: Arc<State>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Known,
+    Wait,
+    Ready,
+}
+
 impl EarlyQueue {
     pub fn max_raw_bytes(&self) -> usize {
         MAX_RAW_BYTES
     }
 
-    pub fn can_fit(&self, raw_bytes: usize) -> bool {
+    pub fn slot_for(&self, key: &SurfaceKey, raw_bytes: usize) -> Slot {
         let state = self.state.lock.lock().unwrap();
-        raw_bytes > 0
+        if state.has_key(key) {
+            return Slot::Known;
+        }
+        if raw_bytes > 0
             && raw_bytes <= MAX_RAW_BYTES
             && state.pending_bytes + raw_bytes <= MAX_RAW_BYTES
             && state.pending_bytes + state.finished_bytes + raw_bytes <= MAX_TOTAL_BYTES
+        {
+            Slot::Ready
+        } else {
+            Slot::Wait
+        }
     }
 
+    #[cfg(test)]
     pub fn has_key(&self, key: &SurfaceKey) -> bool {
         self.state.lock.lock().unwrap().has_key(key)
     }
@@ -188,9 +289,14 @@ impl EarlyQueue {
     }
 
     pub fn drop_stale(&self) {
+        if !self.state.has_ready.load(Ordering::Relaxed) {
+            return;
+        }
         let mut state = self.state.lock.lock().unwrap();
-        state.drop_stale(Instant::now());
-        self.state.wake.notify_all();
+        if state.drop_stale(Instant::now()) {
+            state.sync_flags(&self.state);
+            self.state.wake.notify_all();
+        }
     }
 
     /// Queues a private copy of a surface's raw bytes if within budget.
@@ -198,7 +304,9 @@ impl EarlyQueue {
         let raw_bytes = image.len() + mips.len();
         let key = SurfaceKey::of(&surface);
         let mut state = self.state.lock.lock().unwrap();
-        state.drop_stale(Instant::now());
+        if state.drop_stale(Instant::now()) {
+            state.sync_flags(&self.state);
+        }
         if state.shutdown
             || raw_bytes == 0
             || raw_bytes > MAX_RAW_BYTES
@@ -218,6 +326,7 @@ impl EarlyQueue {
             mips,
             raw_bytes,
         });
+        state.sync_flags(&self.state);
         self.state.wake.notify_all();
         true
     }
@@ -240,6 +349,8 @@ impl EarlyTextures {
         let state = Arc::new(State {
             lock: Mutex::new(Shared::default()),
             wake: Condvar::new(),
+            has_ready: AtomicBool::new(false),
+            has_tracked: AtomicBool::new(false),
         });
         let worker_state = state.clone();
         let thread = Builder::new()
@@ -255,10 +366,19 @@ impl EarlyTextures {
         }
     }
 
+    pub fn has_ready(&self) -> bool {
+        self.state.has_ready.load(Ordering::Relaxed)
+    }
+
     pub fn take(&self, key: &SurfaceKey, live_hash: u64) -> Option<DecodedTexture> {
+        if !self.state.has_ready.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut state = self.state.lock.lock().unwrap();
         let entry = state.ready.remove(key)?;
         state.finished_bytes -= entry.bytes;
+        state.refresh_next_stale();
+        state.sync_flags(&self.state);
         self.state.wake.notify_all();
         if entry.hash == live_hash {
             state.stats.used += 1;
@@ -270,28 +390,32 @@ impl EarlyTextures {
     }
 
     pub fn pop_ready(&self) -> Option<(SurfaceKey, u64, DecodedTexture, usize)> {
+        if !self.state.has_ready.load(Ordering::Relaxed) {
+            return None;
+        }
         let mut state = self.state.lock.lock().unwrap();
         let key = *state.ready.keys().next()?;
         let entry = state.ready.remove(&key)?;
         state.finished_bytes -= entry.bytes;
+        state.refresh_next_stale();
+        state.sync_flags(&self.state);
         self.state.wake.notify_all();
         Some((key, entry.hash, entry.decoded, entry.bytes))
     }
 
-    pub fn record_used(&self) {
-        self.state.lock.lock().unwrap().stats.used += 1;
-    }
-
-    pub fn record_wrong(&self) {
-        self.state.lock.lock().unwrap().stats.wrong += 1;
-    }
-
-    pub fn record_dropped(&self) {
-        self.state.lock.lock().unwrap().stats.dropped += 1;
+    pub fn record(&self, outcome: Outcome) {
+        let mut state = self.state.lock.lock().unwrap();
+        match outcome {
+            Outcome::Used => state.stats.used += 1,
+            Outcome::Wrong => state.stats.wrong += 1,
+            Outcome::Dropped => state.stats.dropped += 1,
+        }
     }
 
     pub fn mark_cached(&self, key: SurfaceKey) {
-        self.state.lock.lock().unwrap().already_cached.insert(key);
+        let mut state = self.state.lock.lock().unwrap();
+        state.mark_seen(key);
+        state.sync_flags(&self.state);
     }
 
     pub fn mark_target(&self, address: u32) {
@@ -308,14 +432,17 @@ impl EarlyTextures {
     }
 
     pub fn invalidate_range(&self, address: u32, size: u32) {
-        if size == 0 {
+        if size == 0 || !self.state.has_tracked.load(Ordering::Relaxed) {
             return;
         }
         let start = u64::from(address);
         let end = start + u64::from(size);
         let mut state = self.state.lock.lock().unwrap();
-        state.remove_overlapping(start, end);
-        self.state.wake.notify_all();
+        let woke = state.remove_overlapping(start, end);
+        state.sync_flags(&self.state);
+        if woke {
+            self.state.wake.notify_all();
+        }
     }
 
     #[cfg(test)]
@@ -356,7 +483,9 @@ impl Drop for EarlyTextures {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        if stats.used + stats.wrong + stats.dropped + stats.skipped > 0 {
+        if std::env::var_os("NL_TRACE").is_some()
+            && stats.used + stats.wrong + stats.dropped + stats.skipped > 0
+        {
             eprintln!(
                 "early textures: used={} wrong={} dropped={} skipped={}",
                 stats.used, stats.wrong, stats.dropped, stats.skipped
@@ -390,7 +519,9 @@ fn run(shared: Arc<State>) {
         let job = {
             let mut state = shared.lock.lock().unwrap();
             loop {
-                state.drop_stale(Instant::now());
+                if state.drop_stale(Instant::now()) {
+                    state.sync_flags(&shared);
+                }
                 if state.shutdown {
                     return;
                 }
@@ -423,18 +554,23 @@ fn run(shared: Arc<State>) {
 
         let mut state = shared.lock.lock().unwrap();
         state.pending_bytes -= raw_bytes;
+        state.mark_seen(key);
         let Ok((decoded, entry_bytes)) = decoded else {
             state.stats.skipped += 1;
+            state.sync_flags(&shared);
             shared.wake.notify_all();
             continue;
         };
         if entry_bytes > MAX_FINISHED_BYTES {
             state.stats.skipped += 1;
+            state.sync_flags(&shared);
             shared.wake.notify_all();
             continue;
         }
         while !state.shutdown && state.finished_bytes + entry_bytes > MAX_FINISHED_BYTES {
-            state.drop_stale(Instant::now());
+            if state.drop_stale(Instant::now()) {
+                state.sync_flags(&shared);
+            }
             if state.finished_bytes + entry_bytes <= MAX_FINISHED_BYTES {
                 break;
             }
@@ -452,6 +588,8 @@ fn run(shared: Arc<State>) {
             state.finished_bytes -= old.bytes;
             state.stats.dropped += 1;
         }
+        let created = Instant::now();
+        let expires = created + STALE_AFTER;
         state.finished_bytes += entry_bytes;
         state.ready.insert(
             key,
@@ -459,9 +597,11 @@ fn run(shared: Arc<State>) {
                 hash,
                 decoded,
                 bytes: entry_bytes,
-                created: Instant::now(),
+                created,
             },
         );
+        state.next_stale = Some(state.next_stale.map_or(expires, |cur| cur.min(expires)));
+        state.sync_flags(&shared);
         shared.wake.notify_all();
     }
 }
@@ -559,5 +699,38 @@ mod tests {
         let start = Instant::now();
         drop(early);
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_decoded_key_is_left_alone_until_invalidated() {
+        let early = EarlyTextures::new();
+        let queue = early.queue();
+        let (surface, bytes) = linear_surface(0x3000, 64, 64);
+        let key = SurfaceKey::of(&surface);
+        let hash = hash_bytes(hash_bytes(0, &bytes), &[]);
+        assert!(queue.enqueue(surface, bytes.clone(), Vec::new()));
+        early.wait_idle();
+        assert!(early.take(&key, hash).is_some());
+        assert!(queue.has_key(&key));
+        assert!(queue.enqueue(surface, bytes.clone(), Vec::new()));
+        early.wait_idle();
+        assert!(early.take(&key, hash).is_none());
+
+        early.invalidate_range(surface.image_address, surface.image_size);
+        assert!(!queue.has_key(&key));
+        assert!(queue.enqueue(surface, bytes, Vec::new()));
+        early.wait_idle();
+        assert!(early.take(&key, hash).is_some());
+    }
+
+    #[test]
+    fn seen_list_stays_bounded() {
+        let mut shared = Shared::default();
+        for i in 0..(MAX_SEEN_KEYS as u32 + 50) {
+            let (surface, _) = linear_surface(0x4000_0000 + i * 0x100, 64, 64);
+            shared.mark_seen(SurfaceKey::of(&surface));
+        }
+        assert_eq!(shared.seen.len(), MAX_SEEN_KEYS);
+        assert_eq!(shared.seen_order.len(), MAX_SEEN_KEYS);
     }
 }

@@ -2,7 +2,7 @@
 //! hash of their bytes.
 
 use crate::api::{NlTextureAnswer, NlTextureData, NlTextureKey, NlTextureState};
-use crate::early::{DecodedTexture, SurfaceKey};
+use crate::early::{DecodedTexture, Outcome, SurfaceKey, range_overlaps};
 use crate::fast_hash::FastMap;
 use crate::gpu::{TextureShape, View};
 use crate::layered::Place;
@@ -70,6 +70,7 @@ pub struct Cache {
     /// Textures uploaded ahead of their first draw, keyed by surface fields only.
     pre_uploaded: FastMap<SurfaceKey, PreUploaded>,
     pre_uploaded_bytes: usize,
+    next_pre_stale: Option<Instant>,
     /// Surfaces already present in `entries` with their latest live hash.
     cached_surfaces: FastMap<SurfaceKey, u64>,
     /// Stand-ins for units without a usable texture, by sampler kind.
@@ -125,11 +126,14 @@ impl Renderer {
         let end = start + u64::from(size);
         let mut stale_pre = Vec::new();
         for (&key, entry) in &self.cache.pre_uploaded {
-            let img = u64::from(key.image);
-            let mips = u64::from(key.mips);
-            if (img < end && img + u64::from(key.image_size) > start)
-                || (mips != 0 && mips < end && mips + u64::from(key.mip_size) > start)
-            {
+            if range_overlaps(
+                key.image,
+                u64::from(key.image_size),
+                key.mips,
+                u64::from(key.mip_size),
+                start,
+                end,
+            ) {
                 stale_pre.push((key, entry.texture, entry.bytes));
             }
         }
@@ -137,20 +141,28 @@ impl Renderer {
             self.cache.pre_uploaded.remove(&key);
             self.cache.pre_uploaded_bytes -= bytes;
             self.release_texture(texture);
-            self.early.record_dropped();
+            self.early.record(Outcome::Dropped);
         }
+        self.refresh_pre_stale();
         self.cache.cached_surfaces.retain(|key, _| {
-            let img = u64::from(key.image);
-            let mips = u64::from(key.mips);
-            !((img < end && img + u64::from(key.image_size) > start)
-                || (mips != 0 && mips < end && mips + u64::from(key.mip_size) > start))
+            !range_overlaps(
+                key.image,
+                u64::from(key.image_size),
+                key.mips,
+                u64::from(key.mip_size),
+                start,
+                end,
+            )
         });
         for (key, cached) in &mut self.cache.entries {
-            let img = u64::from(key.image);
-            let mips = u64::from(key.mips);
-            if (img < end && img + cached.image_size > start)
-                || (mips != 0 && mips < end && mips + cached.mip_size > start)
-            {
+            if range_overlaps(
+                key.image,
+                cached.image_size,
+                key.mips,
+                cached.mip_size,
+                start,
+                end,
+            ) {
                 cached.dirty = true;
                 cached.checked = 0;
             }
@@ -256,26 +268,44 @@ impl Renderer {
         Ok((texture, format, view, shape.levels))
     }
 
-    /// Moves a few decoded textures from the background queue to the GPU each frame.
-    pub fn drain_early_textures(&mut self, max_count: usize, max_time: Duration) {
-        let now = Instant::now();
-        let stale: Vec<(SurfaceKey, TextureId, usize)> = self
+    fn refresh_pre_stale(&mut self) {
+        self.cache.next_pre_stale = self
             .cache
             .pre_uploaded
-            .iter()
-            .filter_map(|(&key, entry)| {
-                (now.saturating_duration_since(entry.created) >= PRE_UPLOAD_STALE).then_some((
-                    key,
-                    entry.texture,
-                    entry.bytes,
-                ))
-            })
-            .collect();
-        for (key, texture, bytes) in stale {
-            self.cache.pre_uploaded.remove(&key);
-            self.cache.pre_uploaded_bytes -= bytes;
-            self.release_texture(texture);
-            self.early.record_dropped();
+            .values()
+            .map(|entry| entry.created + PRE_UPLOAD_STALE)
+            .min();
+    }
+
+    /// Moves a few decoded textures from the background queue to the GPU each frame.
+    pub fn drain_early_textures(&mut self, max_count: usize, max_time: Duration) {
+        let has_ready = self.early.has_ready();
+        if self.cache.pre_uploaded.is_empty() && !has_ready {
+            return;
+        }
+        if !self.cache.pre_uploaded.is_empty() {
+            let now = Instant::now();
+            if self.cache.next_pre_stale.is_none_or(|at| now >= at) {
+                let stale: Vec<(SurfaceKey, TextureId, usize)> = self
+                    .cache
+                    .pre_uploaded
+                    .iter()
+                    .filter_map(|(&key, entry)| {
+                        (now.saturating_duration_since(entry.created) >= PRE_UPLOAD_STALE)
+                            .then_some((key, entry.texture, entry.bytes))
+                    })
+                    .collect();
+                for (key, texture, bytes) in stale {
+                    self.cache.pre_uploaded.remove(&key);
+                    self.cache.pre_uploaded_bytes -= bytes;
+                    self.release_texture(texture);
+                    self.early.record(Outcome::Dropped);
+                }
+                self.refresh_pre_stale();
+            }
+        }
+        if !has_ready {
+            return;
         }
         let started = Instant::now();
         for _ in 0..max_count {
@@ -300,15 +330,17 @@ impl Renderer {
                 continue;
             }
             if self.cache.pre_uploaded_bytes + bytes > PRE_UPLOAD_LIMIT_BYTES {
-                self.early.record_dropped();
+                self.early.record(Outcome::Dropped);
                 continue;
             }
             let Ok((texture, format, view, mip_count)) =
                 self.upload_surface_ahead(surface_key, decoded)
             else {
-                self.early.record_dropped();
+                self.early.record(Outcome::Dropped);
                 continue;
             };
+            let created = Instant::now();
+            let expires = created + PRE_UPLOAD_STALE;
             if let Some(old) = self.cache.pre_uploaded.insert(
                 surface_key,
                 PreUploaded {
@@ -318,14 +350,19 @@ impl Renderer {
                     hash,
                     mip_count,
                     bytes,
-                    created: Instant::now(),
+                    created,
                 },
             ) {
                 self.cache.pre_uploaded_bytes -= old.bytes;
                 self.release_texture(old.texture);
-                self.early.record_dropped();
+                self.early.record(Outcome::Dropped);
             }
             self.cache.pre_uploaded_bytes += bytes;
+            self.cache.next_pre_stale = Some(
+                self.cache
+                    .next_pre_stale
+                    .map_or(expires, |cur| cur.min(expires)),
+            );
         }
     }
 
@@ -338,9 +375,10 @@ impl Renderer {
     ) -> Option<TextureId> {
         let entry = self.cache.pre_uploaded.remove(surface_key)?;
         self.cache.pre_uploaded_bytes -= entry.bytes;
+        self.refresh_pre_stale();
         if entry.hash != live_hash {
             self.release_texture(entry.texture);
-            self.early.record_wrong();
+            self.early.record(Outcome::Wrong);
             return None;
         }
         let full_chain = key.first_mip == 0
@@ -349,7 +387,7 @@ impl Renderer {
             && suits_kind(entry.view, key.kind);
         if !full_chain {
             self.release_texture(entry.texture);
-            self.early.record_dropped();
+            self.early.record(Outcome::Dropped);
             return None;
         }
         let texture = if select_is_identity(entry.format, key.select) {
@@ -357,7 +395,7 @@ impl Renderer {
         } else if entry.view == View::Flat {
             let Some(base) = self.store.get(entry.texture) else {
                 self.release_texture(entry.texture);
-                self.early.record_dropped();
+                self.early.record(Outcome::Dropped);
                 return None;
             };
             let shape = TextureShape {
@@ -370,7 +408,7 @@ impl Renderer {
             };
             let Ok(target) = self.create_texture(&shape) else {
                 self.release_texture(entry.texture);
-                self.early.record_dropped();
+                self.early.record(Outcome::Dropped);
                 return None;
             };
             for level in 0..shape.levels {
@@ -386,7 +424,7 @@ impl Renderer {
                 {
                     self.release_texture(entry.texture);
                     self.release_texture(target);
-                    self.early.record_dropped();
+                    self.early.record(Outcome::Dropped);
                     return None;
                 }
             }
@@ -394,7 +432,7 @@ impl Renderer {
             target
         } else {
             self.release_texture(entry.texture);
-            self.early.record_dropped();
+            self.early.record(Outcome::Dropped);
             return None;
         };
         let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
@@ -411,7 +449,7 @@ impl Renderer {
         }
         self.cache.cached_surfaces.insert(*surface_key, live_hash);
         self.early.mark_cached(*surface_key);
-        self.early.record_used();
+        self.early.record(Outcome::Used);
         Some(texture)
     }
 
@@ -421,23 +459,7 @@ impl Renderer {
     /// # Safety
     /// The levels and their data must be readable.
     pub unsafe fn upload_texture(&mut self, key: &NlTextureKey, data: &NlTextureData) -> TextureId {
-        let (hash, image_size, mip_size) = self.cache.pending.remove(key).unwrap_or_default();
-        let texture = unsafe { self.make_texture(key, data, None) }.unwrap_or_else(|error| {
-            eprintln!("renderer: texture format {}: {error}", data.format);
-            0
-        });
-        let cached = Cached {
-            texture,
-            hash,
-            image_size,
-            mip_size,
-            checked: self.frame,
-            dirty: false,
-        };
-        if let Some(old) = self.cache.entries.insert(*key, cached) {
-            self.release_texture(old.texture);
-        }
-        texture
+        unsafe { self.upload_decoded_texture(key, data, None) }
     }
 
     /// Uploads levels whose signed BC4/BC5 unpacking may already be complete.

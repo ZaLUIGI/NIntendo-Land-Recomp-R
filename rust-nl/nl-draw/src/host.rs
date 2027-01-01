@@ -1,14 +1,14 @@
 //! Keeps the display told of the graphics library's events, and fed with sound.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nl_guest::Memory;
 use nl_gx2::{Event, Listener, Shared};
 use nl_input::Players;
-use nl_render::{EarlyQueue, SurfaceKey};
+use nl_render::{EarlyQueue, Slot, SurfaceKey};
 use nl_surface::{NlSurface, USE_COLOR_BUFFER, USE_DEPTH_BUFFER};
 
 use crate::capture::{Capture, Captured};
@@ -40,11 +40,44 @@ pub struct Host {
     sound: Option<Box<dyn SoundSource>>,
     windows: Arc<Windows>,
     early: EarlyQueue,
-    pending_inits: RefCell<VecDeque<NlSurface>>,
+    pending_inits: RefCell<PendingInits>,
 }
 
-const MAX_EARLY_COPY_PER_FRAME: usize = 4 << 20;
-const MAX_EARLY_JOBS_PER_FRAME: usize = 8;
+const MAX_EARLY_COPY_PER_FRAME: usize = 1 << 20;
+const MAX_EARLY_JOBS_PER_FRAME: usize = 4;
+const MAX_PENDING_INITS: usize = 1024;
+
+#[derive(Default)]
+struct PendingInits {
+    queue: VecDeque<NlSurface>,
+    keys: HashSet<SurfaceKey>,
+}
+
+impl PendingInits {
+    fn push(&mut self, surface: NlSurface) {
+        if self.keys.len() >= MAX_PENDING_INITS {
+            return;
+        }
+        let key = SurfaceKey::of(&surface);
+        if self.keys.insert(key) {
+            self.queue.push_back(surface);
+        }
+    }
+
+    fn front(&self) -> Option<&NlSurface> {
+        self.queue.front()
+    }
+
+    fn pop_front(&mut self) -> Option<NlSurface> {
+        let surface = self.queue.pop_front()?;
+        self.keys.remove(&SurfaceKey::of(&surface));
+        Some(surface)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+}
 
 /// What the display's thread says of its windows.
 #[derive(Default)]
@@ -75,7 +108,7 @@ impl Host {
             sound,
             windows: Arc::default(),
             early,
-            pending_inits: RefCell::new(VecDeque::new()),
+            pending_inits: RefCell::new(PendingInits::default()),
         })
     }
 
@@ -128,17 +161,26 @@ impl Host {
 
     fn drain_texture_inits(&self, gx2: &Shared, memory: &dyn Memory) {
         let mut pending = self.pending_inits.borrow_mut();
-        for bytes in gx2.borrow_mut().texture_inits.drain(..) {
-            let Ok(surface) = NlSurface::from_guest(&bytes) else {
-                continue;
-            };
-            if surface.image_address == 0
-                || surface.image_size == 0
-                || surface.description.usage & (USE_COLOR_BUFFER | USE_DEPTH_BUFFER) != 0
-            {
-                continue;
+        {
+            let mut gx2 = gx2.borrow_mut();
+            if gx2.texture_inits.is_empty() && pending.is_empty() {
+                return;
             }
-            pending.push_back(surface);
+            for bytes in gx2.texture_inits.drain(..) {
+                let Ok(surface) = NlSurface::from_guest(&bytes) else {
+                    continue;
+                };
+                if surface.image_address == 0
+                    || surface.image_size == 0
+                    || surface.description.usage & (USE_COLOR_BUFFER | USE_DEPTH_BUFFER) != 0
+                {
+                    continue;
+                }
+                pending.push(surface);
+            }
+        }
+        if pending.is_empty() {
+            return;
         }
         let mut copied = 0usize;
         let mut sent = 0usize;
@@ -157,14 +199,16 @@ impl Host {
                 self.early.note_skipped();
                 continue;
             }
-            if !self.early.can_fit(raw_bytes) {
-                break;
+            let key = SurfaceKey::of(&surface);
+            match self.early.slot_for(&key, raw_bytes) {
+                Slot::Known => {
+                    pending.pop_front();
+                    continue;
+                }
+                Slot::Wait => break,
+                Slot::Ready => {}
             }
             pending.pop_front();
-            let key = SurfaceKey::of(&surface);
-            if self.early.has_key(&key) {
-                continue;
-            }
             let mut image = vec![0u8; surface.image_size as usize];
             if memory.read(surface.image_address, &mut image).is_err() {
                 continue;
@@ -307,5 +351,40 @@ mod tests {
         let made = frames(&source, 3, |_| {});
         assert_eq!(made, Err("no frame".to_owned()));
         assert_eq!(source.0.get(), 0);
+    }
+
+    #[test]
+    fn pending_inits_deduplicates_and_is_bounded() {
+        let mut pending = PendingInits::default();
+        let make = |addr| NlSurface {
+            description: nl_surface::NlSurfaceShape {
+                dim: 1,
+                width: 64,
+                height: 64,
+                depth: 1,
+                mip_levels: 1,
+                format: 0x1A,
+                aa: 0,
+                usage: 1,
+                tile_mode: 1,
+                swizzle: 0,
+            },
+            pitch: 64,
+            image_size: 16_384,
+            image_address: addr,
+            mip_size: 0,
+            mip_address: 0,
+        };
+        pending.push(make(0x1000));
+        pending.push(make(0x1000));
+        assert_eq!(pending.queue.len(), 1);
+        for i in 1..=(MAX_PENDING_INITS as u32 + 20) {
+            pending.push(make(0x1000 + i * 0x1000));
+        }
+        assert_eq!(pending.queue.len(), MAX_PENDING_INITS);
+        assert_eq!(pending.keys.len(), MAX_PENDING_INITS);
+        let first = pending.pop_front().unwrap();
+        assert_eq!(first.image_address, 0x1000);
+        assert_eq!(pending.keys.len(), MAX_PENDING_INITS - 1);
     }
 }

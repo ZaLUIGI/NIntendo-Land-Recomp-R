@@ -34,7 +34,7 @@ mod title;
 mod vertices;
 
 pub use between::REFRESH;
-pub use early::{EarlyQueue, SurfaceKey};
+pub use early::{EarlyQueue, Slot, SurfaceKey};
 pub use fast_hash::FastMap;
 pub use renderer::{Renderer, TextureId};
 pub use textures::hash_bytes;
