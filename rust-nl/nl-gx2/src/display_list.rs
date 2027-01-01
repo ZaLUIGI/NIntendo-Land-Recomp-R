@@ -100,6 +100,22 @@ impl Contents {
         self.commands.clear();
         self.data.clear();
     }
+
+    fn shrink(&mut self) {
+        self.commands.shrink_to_fit();
+        self.data.shrink_to_fit();
+    }
+
+    fn replace_from(&mut self, from: &Self) {
+        self.commands.clone_from(&from.commands);
+        self.data.clone_from(&from.data);
+        if self.commands.capacity() > self.commands.len().max(16) * 4 {
+            self.commands.shrink_to(self.commands.len().max(16));
+        }
+        if self.data.capacity() > self.data.len().max(64) * 4 {
+            self.data.shrink_to(self.data.len().max(64));
+        }
+    }
 }
 
 /// Where the list with this id is kept.
@@ -294,18 +310,29 @@ impl DisplayLists {
     fn store(&mut self, address: u32, size: u32, contents: &Contents) -> u32 {
         if let Some(&id) = self.built_at.get(&address) {
             let previous = &mut self.lists[list_index(id)];
-            if previous.called_in_place && !previous.copied {
+            // Empty lists write no tokens to guest memory, so no copy can reference them.
+            if (previous.called_in_place || previous.size == 0) && !previous.copied {
                 previous.size = size;
                 match Rc::get_mut(&mut previous.contents) {
-                    Some(kept) => kept.clone_from(contents),
+                    Some(kept) if size == 0 => {
+                        kept.clear();
+                        kept.shrink();
+                    }
+                    Some(kept) => kept.replace_from(contents),
                     None => previous.contents = Rc::new(contents.clone()),
                 }
                 previous.called_in_place = false;
                 previous.data_written = false;
                 return id;
             }
+            if size == 0 {
+                return 0;
+            }
             // Built but not called here: the game built it to copy it.
             if !previous.copied {
+                if let Some(kept) = Rc::get_mut(&mut previous.contents) {
+                    kept.shrink();
+                }
                 previous.copied = true;
                 let hash = contents_hash(&previous.contents);
                 self.copied_by_contents.entry(hash).or_default().push(id);
@@ -315,6 +342,8 @@ impl DisplayLists {
                 self.built_at.insert(address, same);
                 return same;
             }
+        } else if size == 0 {
+            return 0;
         }
 
         let id = FIRST_LIST_ID + self.lists.len() as u32;
@@ -337,6 +366,9 @@ impl DisplayLists {
         if address == list.address {
             list.called_in_place = true;
         } else if !list.copied {
+            if let Some(kept) = Rc::get_mut(&mut list.contents) {
+                kept.shrink();
+            }
             list.copied = true;
             let hash = contents_hash(&list.contents);
             self.copied_by_contents.entry(hash).or_default().push(id);
@@ -620,5 +652,38 @@ mod tests {
             store.lists[list_index(outer)].contents.data[..4],
             [0xAA, 0xBB, 0xCC, 0xDD]
         );
+    }
+
+    #[test]
+    fn empty_lists_do_not_pile_up_or_keep_capacity() {
+        let mut store = DisplayLists::new();
+        assert_eq!(store.store(BASE, 0, &Contents::default()), 0);
+        assert!(store.lists.is_empty());
+
+        let big = Contents {
+            commands: vec![sample(1, &[0]).commands[0].clone(); 200],
+            data: vec![7; 4096],
+        };
+        let id = store.store(BASE, 800, &big);
+        assert!(store.mark_called(id, BASE).is_some());
+
+        // Overwrite with empty, then non-empty: reuses the same slot without
+        // recording an empty copied entry.
+        assert_eq!(store.store(BASE, 0, &Contents::default()), id);
+        assert_eq!(store.lists[list_index(id)].contents.commands.capacity(), 0);
+        assert_eq!(store.lists[list_index(id)].contents.data.capacity(), 0);
+        assert_eq!(store.store(BASE, 4, &sample(2, &[1; 16])), id);
+        assert_eq!(store.lists.len(), 1);
+        assert!(store.copied_by_contents.is_empty());
+
+        // Calling from another address shrinks excess capacity from an earlier peak.
+        let id2 = store.store(BASE + 0x100, 800, &big);
+        assert!(store.mark_called(id2, BASE + 0x100).is_some());
+        assert_eq!(store.store(BASE + 0x100, 4, &sample(3, &[2; 16])), id2);
+        assert!(store.lists[list_index(id2)].contents.commands.capacity() <= 16);
+        assert!(store.lists[list_index(id2)].contents.data.capacity() <= 64);
+        assert!(store.mark_called(id2, BASE + 0x200).is_some());
+        assert_eq!(store.lists[list_index(id2)].contents.commands.capacity(), 1);
+        assert_eq!(store.lists[list_index(id2)].contents.data.capacity(), 16);
     }
 }
