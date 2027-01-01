@@ -54,6 +54,8 @@ pub struct InputSettings {
     pub touchpad_pointer: bool,
     pub shake: bool,
     pub tilt_to_steer: bool,
+    pub stick_deadzone_percent: u32,
+    pub trigger_threshold_percent: u32,
 }
 
 impl Default for InputSettings {
@@ -66,6 +68,8 @@ impl Default for InputSettings {
             touchpad_pointer: true,
             shake: true,
             tilt_to_steer: true,
+            stick_deadzone_percent: 15,
+            trigger_threshold_percent: 50,
         }
     }
 }
@@ -86,12 +90,15 @@ pub enum View {
 struct Pushed {
     buttons: u32,
     left: (f32, f32),
+    left_keys: (f32, f32),
     /// A controller's push of the right stick and that of keys.
     right: (f32, f32),
     right_keys: (f32, f32),
     point: (f32, f32),
+    point_keys: (f32, f32),
     /// How far the trigger is pulled, from 0 to 1.
     shoot: f32,
+    shoot_key: bool,
     climb: f32,
 }
 
@@ -224,20 +231,33 @@ impl HostInput {
         down.extend(self.pad.read());
         let mut pushed = Pushed::default();
         for (action, input) in self.bindings.pairs() {
+            let is_axis = matches!(input, Input::Axis(..));
             let strength = match input {
                 Input::Axis(axis, positive) => self.axis(axis, positive),
                 _ => f32::from(u8::from(down.contains(&input))),
             };
+            let pressed = if is_axis {
+                passes_threshold(strength, self.settings.trigger_threshold_percent)
+            } else {
+                strength > PRESSED
+            };
             match action {
-                Action::Button(bit) if strength > PRESSED => pushed.buttons |= bit,
-                Action::Left(x, y) => push(&mut pushed.left, x, y, strength),
+                Action::Button(bit) if pressed => pushed.buttons |= bit,
+                Action::Left(x, y) if input.device() == Device::Controller => {
+                    push(&mut pushed.left, x, y, strength);
+                }
+                Action::Left(x, y) => push(&mut pushed.left_keys, x, y, strength),
                 Action::Right(x, y) if input.device() == Device::Controller => {
                     push(&mut pushed.right, x, y, strength);
                 }
                 Action::Right(x, y) => push(&mut pushed.right_keys, x, y, strength),
-                Action::Point(x, y) => push(&mut pushed.point, x, y, strength),
+                Action::Point(x, y) if input.device() == Device::Controller => {
+                    push(&mut pushed.point, x, y, strength);
+                }
+                Action::Point(x, y) => push(&mut pushed.point_keys, x, y, strength),
                 Action::Climb(up) => pushed.climb += f32::from(up) * strength,
-                Action::Shoot => pushed.shoot = pushed.shoot.max(strength),
+                Action::Shoot if is_axis => pushed.shoot = pushed.shoot.max(strength),
+                Action::Shoot if pressed => pushed.shoot_key = true,
                 _ => {}
             }
         }
@@ -257,7 +277,8 @@ impl HostInput {
         if hold == Hold::Sideways {
             return remote_holding(turned_sideways(pushed.buttons), 0, None);
         }
-        let (x, y) = stick(pushed.point);
+        let deadzone = self.settings.stick_deadzone_percent;
+        let (x, y) = combine_stick(pushed.point, pushed.point_keys, deadzone);
         self.point_at(
             self.pointer.0 + x * POINTER_STEP,
             self.pointer.1 - y * POINTER_STEP,
@@ -266,7 +287,9 @@ impl HostInput {
         let sample =
             remote_holding(pushed.buttons, 0, Some(self.pointer)).moved(&self.motion.read());
         match hold {
-            Hold::WithNunchuk => sample.with_nunchuk(stick(pushed.left)),
+            Hold::WithNunchuk => {
+                sample.with_nunchuk(combine_stick(pushed.left, pushed.left_keys, deadzone))
+            }
             _ => sample,
         }
     }
@@ -278,15 +301,19 @@ impl HostInput {
     /// The GamePad as the next read finds it.
     pub fn sample(&mut self, view: View) -> GamepadSample {
         let pushed = self.read_pushed();
+        let deadzone = self.settings.stick_deadzone_percent;
         self.motion.look_through(view != View::Still);
-        let left = stick(pushed.left);
+        let left = combine_stick(pushed.left, pushed.left_keys, deadzone);
         let right = match view {
-            View::Still => stick(sum(pushed.right, pushed.right_keys)),
+            View::Still => combine_stick(pushed.right, pushed.right_keys, deadzone),
             View::Around => self.fly(&pushed),
             View::AlongBow => self.aim_bow(&pushed),
         };
         let mut held = pushed.buttons;
-        if view == View::Around && pushed.shoot > PRESSED {
+        if view == View::Around
+            && (pushed.shoot_key
+                || passes_threshold(pushed.shoot, self.settings.trigger_threshold_percent))
+        {
             held |= ZR;
         }
         held |= directions(left, [STICK_LEFT, STICK_RIGHT, STICK_UP, STICK_DOWN]);
@@ -324,24 +351,31 @@ impl HostInput {
     /// The right stick as a game feels it that steers with it. Without sensors
     /// in the controller the stick looks around instead.
     fn fly(&mut self, pushed: &Pushed) -> (f32, f32) {
+        let deadzone = self.settings.stick_deadzone_percent;
         let steering = sum(pushed.right_keys, (0.0, pushed.climb));
         if self.motion.has_sensors() {
-            return stick(sum(steering, pushed.right));
+            return combine_stick(pushed.right, steering, deadzone);
         }
-        self.motion.look_with_stick(stick(pushed.right));
-        stick(steering)
+        self.motion
+            .look_with_stick(apply_deadzone(pushed.right, deadzone));
+        clamp_unit(steering)
     }
 
     /// The right stick as a game feels it that draws a bow with it. Without
     /// sensors in the controller it aims, and the bow has its own control.
     fn aim_bow(&mut self, pushed: &Pushed) -> (f32, f32) {
-        let right = stick(sum(pushed.right, pushed.right_keys));
+        let right = combine_stick(
+            pushed.right,
+            pushed.right_keys,
+            self.settings.stick_deadzone_percent,
+        );
         let aims = !self.motion.has_sensors();
         if aims {
             self.motion.look_with_stick(right);
         }
-        if aims || pushed.shoot > DEAD_ZONE {
-            (0.0, 0.0 - pushed.shoot)
+        let pull = if pushed.shoot_key { 1.0 } else { pushed.shoot };
+        if aims || pushed.shoot_key || pushed.shoot > DEAD_ZONE {
+            (0.0, -pull)
         } else {
             right
         }
@@ -357,13 +391,38 @@ fn push(stick: &mut (f32, f32), x: i8, y: i8, strength: f32) {
     stick.1 += f32::from(y) * strength;
 }
 
-/// Never longer than a full push, and nothing while it only rests.
-fn stick((x, y): (f32, f32)) -> (f32, f32) {
+/// Applies a round deadzone in percent and stretches the rest to full tilt.
+pub fn apply_deadzone((x, y): (f32, f32), deadzone_percent: u32) -> (f32, f32) {
     let length = x.hypot(y);
-    if length < DEAD_ZONE {
+    let deadzone = deadzone_percent.min(100) as f32 / 100.0;
+    if length <= deadzone || deadzone >= 1.0 {
         return (0.0, 0.0);
     }
-    (x / length.max(1.0), y / length.max(1.0))
+    let scaled = ((length - deadzone) / (1.0 - deadzone)).clamp(0.0, 1.0);
+    (x / length * scaled, y / length * scaled)
+}
+
+/// Compares a normalized trigger pull against a percentage threshold.
+pub fn passes_threshold(strength: f32, threshold_percent: u32) -> bool {
+    let threshold = threshold_percent.min(100) as f32 / 100.0;
+    if threshold >= 1.0 {
+        strength >= 1.0
+    } else {
+        strength > threshold
+    }
+}
+
+fn clamp_unit((x, y): (f32, f32)) -> (f32, f32) {
+    let length = x.hypot(y);
+    if length == 0.0 {
+        (0.0, 0.0)
+    } else {
+        (x / length.max(1.0), y / length.max(1.0))
+    }
+}
+
+fn combine_stick(pad: (f32, f32), keys: (f32, f32), deadzone_percent: u32) -> (f32, f32) {
+    clamp_unit(sum(apply_deadzone(pad, deadzone_percent), keys))
 }
 
 fn directions((x, y): (f32, f32), [left, right, up, down]: [u32; 4]) -> u32 {
@@ -512,6 +571,8 @@ mod tests {
             touchpad_pointer: false,
             shake: false,
             tilt_to_steer: false,
+            stick_deadzone_percent: 15,
+            trigger_threshold_percent: 50,
         };
         input.apply_settings(settings, Bindings::gamepad());
         input.key(SPACE, true);
@@ -590,5 +651,68 @@ mod tests {
         assert_eq!(input.sample(View::Still).held(), 0);
         input.pad_axis(1, i16::MIN);
         assert_eq!(input.sample(View::Still).held() & A, A);
+    }
+
+    #[test]
+    fn deadzone_is_round_and_stretches_to_full_tilt() {
+        assert_eq!(apply_deadzone((0.0, 0.0), 0), (0.0, 0.0));
+        assert_eq!(apply_deadzone((0.05, 0.0), 0), (0.05, 0.0));
+        assert_eq!(apply_deadzone((1.0, 0.0), 0), (1.0, 0.0));
+
+        assert_eq!(apply_deadzone((0.15, 0.0), 15), (0.0, 0.0));
+        let mid = apply_deadzone((0.575, 0.0), 15);
+        assert!((mid.0 - 0.5).abs() < 1e-6 && mid.1 == 0.0, "{mid:?}");
+        assert_eq!(apply_deadzone((1.0, 0.0), 15), (1.0, 0.0));
+
+        // Round deadzone: (0.14, 0.14) has length ~0.198 <= 0.20, while
+        // (0.15, 0.15) has length ~0.212 > 0.20.
+        assert_eq!(apply_deadzone((0.14, 0.14), 20), (0.0, 0.0));
+        let diag = apply_deadzone((0.15, 0.15), 20);
+        assert!(diag.0 > 0.0 && diag.1 > 0.0);
+
+        let full_diag = apply_deadzone((1.0, 1.0), 50);
+        assert!((full_diag.0.hypot(full_diag.1) - 1.0).abs() < 1e-6);
+        assert_eq!(apply_deadzone((1.0, 0.0), 100), (0.0, 0.0));
+    }
+
+    #[test]
+    fn trigger_threshold_edges_behave_cleanly() {
+        assert!(!passes_threshold(0.0, 0));
+        assert!(passes_threshold(0.01, 0));
+        assert!(!passes_threshold(0.5, 50));
+        assert!(passes_threshold(0.51, 50));
+        assert!(!passes_threshold(0.99, 100));
+        assert!(passes_threshold(1.0, 100));
+    }
+
+    #[test]
+    fn deadzone_and_threshold_apply_only_to_controllers() {
+        let mut input = HostInput::default();
+        let settings = InputSettings {
+            stick_deadzone_percent: 90,
+            trigger_threshold_percent: 80,
+            ..InputSettings::default()
+        };
+        input.apply_settings(settings, Bindings::gamepad());
+
+        // Real controller stick below 90% and trigger below 80% stay quiet.
+        input.pad_axis(0, (0.5 * f32::from(i16::MAX)) as i16);
+        input.pad_axis(5, (0.7 * f32::from(i16::MAX)) as i16);
+        let sample = input.sample(View::Still);
+        assert_eq!(sample.left_stick(), (0.0, 0.0));
+        assert_eq!(sample.held() & ZR, 0);
+        assert_eq!(input.sample(View::Around).held() & ZR, 0);
+
+        // Full controller trigger exceeds 80%.
+        input.pad_axis(5, (0.85 * f32::from(i16::MAX)) as i16);
+        assert_eq!(input.sample(View::Still).held() & ZR, ZR);
+        assert_eq!(input.sample(View::Around).held() & ZR, ZR);
+        input.pad_axis(5, 0);
+
+        // Keyboard and mouse ignore both settings.
+        input.key(W, true);
+        input.key(Input::Mouse(1), true);
+        assert_eq!(input.sample(View::Still).left_stick(), (0.0, 1.0));
+        assert_eq!(input.sample(View::Around).held() & ZR, ZR);
     }
 }

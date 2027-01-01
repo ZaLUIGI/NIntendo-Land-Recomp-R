@@ -142,6 +142,8 @@ impl Renderer {
             touchpad_pointer: c.touchpad_pointer,
             shake: c.shake,
             tilt_to_steer: c.tilt_to_steer,
+            stick_deadzone_percent: c.stick_deadzone_percent,
+            trigger_threshold_percent: c.trigger_threshold_percent,
         };
         let keyboard = c.keyboard_player.saturating_sub(1) as usize;
         input.host().apply_settings(

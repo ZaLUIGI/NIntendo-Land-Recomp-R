@@ -290,6 +290,8 @@ pub struct ControlSettings {
     pub keyboard_player: u32,
     pub vibration: bool,
     pub vibration_strength: u32,
+    pub stick_deadzone_percent: u32,
+    pub trigger_threshold_percent: u32,
     pub pointer_speed: u32,
     pub pointer_invert_y: bool,
     pub swap_a_b: bool,
@@ -305,6 +307,8 @@ impl Default for ControlSettings {
             keyboard_player: 1,
             vibration: true,
             vibration_strength: 100,
+            stick_deadzone_percent: 15,
+            trigger_threshold_percent: 50,
             pointer_speed: 100,
             pointer_invert_y: false,
             swap_a_b: false,
@@ -395,6 +399,9 @@ impl Settings {
         self.audio.music_volume = self.audio.music_volume.clamp(0, 100);
         self.audio.effects_volume = self.audio.effects_volume.clamp(0, 100);
         self.controls.vibration_strength = self.controls.vibration_strength.clamp(0, 100);
+        self.controls.stick_deadzone_percent = self.controls.stick_deadzone_percent.clamp(0, 90);
+        self.controls.trigger_threshold_percent =
+            self.controls.trigger_threshold_percent.clamp(0, 100);
         self.controls.pointer_speed = self.controls.pointer_speed.clamp(10, 300);
     }
 
@@ -516,6 +523,16 @@ impl Settings {
                         settings.controls.vibration_strength = v;
                     }
                 }
+                ("controls", "stick_deadzone_percent") => {
+                    if let Ok(v) = value.parse() {
+                        settings.controls.stick_deadzone_percent = v;
+                    }
+                }
+                ("controls", "trigger_threshold_percent") => {
+                    if let Ok(v) = value.parse() {
+                        settings.controls.trigger_threshold_percent = v;
+                    }
+                }
                 ("controls", "pointer_speed") => {
                     if let Ok(v) = value.parse() {
                         settings.controls.pointer_speed = v;
@@ -630,6 +647,16 @@ impl Settings {
             "vibration_strength = {}",
             self.controls.vibration_strength
         );
+        let _ = writeln!(
+            out,
+            "stick_deadzone_percent = {}",
+            self.controls.stick_deadzone_percent
+        );
+        let _ = writeln!(
+            out,
+            "trigger_threshold_percent = {}",
+            self.controls.trigger_threshold_percent
+        );
         let _ = writeln!(out, "pointer_speed = {}", self.controls.pointer_speed);
         let _ = writeln!(out, "pointer_invert_y = {}", self.controls.pointer_invert_y);
         let _ = writeln!(out, "swap_a_b = {}", self.controls.swap_a_b);
@@ -730,6 +757,8 @@ effects_volume = 90
 [controls]
 vibration = false
 vibration_strength = 40
+stick_deadzone_percent = 25
+trigger_threshold_percent = 70
 pointer_speed = 150
 pointer_invert_y = true
 swap_a_b = true
@@ -760,6 +789,8 @@ language = "es"
         assert_eq!(parsed.audio.effects_volume, 90);
         assert!(!parsed.controls.vibration);
         assert_eq!(parsed.controls.vibration_strength, 40);
+        assert_eq!(parsed.controls.stick_deadzone_percent, 25);
+        assert_eq!(parsed.controls.trigger_threshold_percent, 70);
         assert_eq!(parsed.controls.pointer_speed, 150);
         assert!(parsed.controls.pointer_invert_y);
         assert!(parsed.controls.swap_a_b);
@@ -786,6 +817,8 @@ anisotropy = 0
 master_volume = 150
 music_volume = 250
 [controls]
+stick_deadzone_percent = 120
+trigger_threshold_percent = 200
 pointer_speed = 1
 "#;
         let parsed = Settings::parse(text);
@@ -797,6 +830,8 @@ pointer_speed = 1
         assert_eq!(parsed.graphics.anisotropy, 1);
         assert_eq!(parsed.audio.master_volume, 100);
         assert_eq!(parsed.audio.music_volume, 100);
+        assert_eq!(parsed.controls.stick_deadzone_percent, 90);
+        assert_eq!(parsed.controls.trigger_threshold_percent, 100);
         assert_eq!(parsed.controls.pointer_speed, 10);
     }
 
