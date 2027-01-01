@@ -43,6 +43,10 @@ pub struct NlControllers {
     pub has_remote: unsafe extern "C" fn(*mut c_void, u32) -> bool,
     /// The same for the 240 bytes of a remote's reading.
     pub read_remote: unsafe extern "C" fn(*mut c_void, u32, *mut u8) -> bool,
+    /// Starts or stops the GamePad motor with `bits` MSB-first steps at 120 Hz.
+    pub set_gamepad_motor: unsafe extern "C" fn(*mut c_void, *const u8, u8),
+    /// Starts or stops one Wii Remote's motor.
+    pub set_remote_motor: unsafe extern "C" fn(*mut c_void, u32, bool),
 }
 
 /// All of the small libraries. `mii` may be null.

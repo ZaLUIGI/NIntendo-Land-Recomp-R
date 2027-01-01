@@ -29,6 +29,14 @@ typedef struct NlControllers {
    * The same for the 240 bytes of a remote's reading.
    */
   bool (*read_remote)(void*, uint32_t, uint8_t*);
+  /**
+   * Starts or stops the GamePad motor with `bits` MSB-first steps at 120 Hz.
+   */
+  void (*set_gamepad_motor)(void*, const uint8_t*, uint8_t);
+  /**
+   * Starts or stops one Wii Remote's motor.
+   */
+  void (*set_remote_motor)(void*, uint32_t, bool);
 } NlControllers;
 
 #ifdef __cplusplus

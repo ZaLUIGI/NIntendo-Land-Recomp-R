@@ -109,6 +109,19 @@ impl Bridge {
             .is_some()
     }
 
+    pub fn set_gamepad_motor(&self, pattern: &[u8], bits: u8) {
+        self.players()
+            .set_gamepad_motor(pattern, bits, std::time::Instant::now());
+    }
+
+    pub fn stop_gamepad_motor(&self) {
+        self.players().stop_gamepad_motor();
+    }
+
+    pub fn set_remote_motor(&self, remote: usize, on: bool) {
+        self.players().set_remote_motor(remote, on);
+    }
+
     pub fn screen_size(&self, screen: usize) -> Option<(u32, u32)> {
         let size = move |display: &mut Display| display.renderer.screen_size(screen);
         self.host.worker.ask(size).flatten()

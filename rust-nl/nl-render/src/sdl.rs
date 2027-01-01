@@ -577,6 +577,12 @@ unsafe extern "C" {
     pub fn SDL_OpenGamepad(id: u32) -> Handle;
     pub fn SDL_CloseGamepad(gamepad: Handle);
     pub fn SDL_SetGamepadSensorEnabled(gamepad: Handle, sensor: i32, enabled: bool) -> bool;
+    pub fn SDL_RumbleGamepad(
+        gamepad: Handle,
+        low_frequency_rumble: u16,
+        high_frequency_rumble: u16,
+        duration_ms: u32,
+    ) -> bool;
     pub fn SDL_GetAudioPlaybackDevices(count: *mut i32) -> *mut u32;
     pub fn SDL_GetAudioDeviceName(device: u32) -> *const c_char;
     pub fn SDL_free(mem: *mut c_void);

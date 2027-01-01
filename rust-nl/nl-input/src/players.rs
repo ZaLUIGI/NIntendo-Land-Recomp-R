@@ -6,13 +6,76 @@ use crate::gamepad::GamepadSample;
 use crate::host::{HostInput, InputSettings, View};
 use crate::names::Input;
 use crate::remote::{Hold, RemoteSample};
+use std::time::{Duration, Instant};
 
 pub const MOST_PLAYERS: usize = 5;
+const MAX_PATTERN_BITS: usize = 120;
+const MAX_PATTERN_BYTES: usize = MAX_PATTERN_BITS / 8;
+
+/// Converts a `0..=100` vibration strength setting into an SDL rumble value.
+pub fn motor_intensity(enabled: bool, strength: u32) -> u16 {
+    if !enabled {
+        return 0;
+    }
+    ((strength.min(100) * u32::from(u16::MAX)) / 100) as u16
+}
+
+#[derive(Clone, Copy)]
+enum Motor {
+    Off,
+    Continuous,
+    Pattern {
+        bytes: [u8; MAX_PATTERN_BYTES],
+        bits: u8,
+        started: Instant,
+    },
+}
+
+impl Motor {
+    fn from_pattern(pattern: &[u8], bit_len: u8, now: Instant) -> Self {
+        let bits = usize::from(bit_len).min(MAX_PATTERN_BITS);
+        if bits == 0 || pattern.is_empty() {
+            return Self::Off;
+        }
+        let mut bytes = [0u8; MAX_PATTERN_BYTES];
+        let copy = bits.div_ceil(8).min(pattern.len()).min(MAX_PATTERN_BYTES);
+        bytes[..copy].copy_from_slice(&pattern[..copy]);
+        let actual_bits = bits.min(copy * 8) as u8;
+        Self::Pattern {
+            bytes,
+            bits: actual_bits,
+            started: now,
+        }
+    }
+
+    fn is_on(&mut self, now: Instant) -> bool {
+        match *self {
+            Self::Off => false,
+            Self::Continuous => true,
+            Self::Pattern {
+                bytes,
+                bits,
+                started,
+            } => {
+                // VPAD motor patterns run at 120 steps per second, MSB first.
+                let step = (now.saturating_duration_since(started).as_nanos() * 120)
+                    / Duration::from_secs(1).as_nanos();
+                if step >= u128::from(bits) {
+                    *self = Self::Off;
+                    return false;
+                }
+                let index = step as usize;
+                (bytes[index / 8] >> (7 - (index % 8))) & 1 != 0
+            }
+        }
+    }
+}
 
 pub struct Players {
     inputs: [HostInput; MOST_PLAYERS],
     /// Which players have a controller.
     seated: [bool; MOST_PLAYERS],
+    motors: [Motor; MOST_PLAYERS],
     /// The player at the keyboard.
     keyboard: usize,
     /// Where the mouse is, as fractions of the GamePad's picture, unless it
@@ -34,6 +97,7 @@ impl Default for Players {
                 _ => HostInput::remote(),
             }),
             seated: Default::default(),
+            motors: [Motor::Off; MOST_PLAYERS],
             keyboard: 0,
             mouse: None,
             view: View::default(),
@@ -71,7 +135,31 @@ impl Players {
 
     pub fn leave(&mut self, player: usize) {
         self.seated[player] = false;
+        self.motors[player] = Motor::Off;
         self.inputs[player].pad_removed();
+    }
+
+    pub fn set_gamepad_motor(&mut self, pattern: &[u8], bits: u8, now: Instant) {
+        self.motors[0] = Motor::from_pattern(pattern, bits, now);
+    }
+
+    pub fn stop_gamepad_motor(&mut self) {
+        self.motors[0] = Motor::Off;
+    }
+
+    pub fn set_remote_motor(&mut self, remote: usize, on: bool) {
+        let player = remote + 1;
+        if player < MOST_PLAYERS {
+            self.motors[player] = if on { Motor::Continuous } else { Motor::Off };
+        }
+    }
+
+    pub fn stop_all_motors(&mut self) {
+        self.motors = [Motor::Off; MOST_PLAYERS];
+    }
+
+    pub fn motor_states(&mut self, now: Instant) -> [bool; MOST_PLAYERS] {
+        std::array::from_fn(|player| self.motors[player].is_on(now))
     }
 
     pub fn player(&mut self, player: usize) -> &mut HostInput {
@@ -178,6 +266,60 @@ mod tests {
         players.leave(0);
         assert_eq!(players.sit_down(), Some(0));
         assert_eq!(players.sit_down(), Some(2));
+    }
+
+    #[test]
+    fn motor_intensity_respects_enabled_and_clamps() {
+        assert_eq!(motor_intensity(false, 100), 0);
+        assert_eq!(motor_intensity(true, 0), 0);
+        assert_eq!(motor_intensity(true, 50), 32_767);
+        assert_eq!(motor_intensity(true, 100), u16::MAX);
+        assert_eq!(motor_intensity(true, 250), u16::MAX);
+    }
+
+    #[test]
+    fn gamepad_motor_pattern_plays_msb_first_and_stops() {
+        let start = Instant::now();
+        let step = Duration::from_nanos(1_000_000_000 / 120 + 1);
+        let mut players = Players::default();
+        // 0b1010_0000 for 4 bits: on, off, on, off, then done.
+        players.set_gamepad_motor(&[0b1010_0000], 4, start);
+        assert!(players.motor_states(start)[0]);
+        assert!(!players.motor_states(start + step)[0]);
+        assert!(players.motor_states(start + 2 * step)[0]);
+        assert!(!players.motor_states(start + 3 * step)[0]);
+        assert!(!players.motor_states(start + 4 * step)[0]);
+
+        players.set_gamepad_motor(&[0xFF; 20], 200, start);
+        assert!(players.motor_states(start + 119 * step)[0]);
+        assert!(!players.motor_states(start + 120 * step)[0]);
+
+        players.set_gamepad_motor(&[0xFF], 8, start);
+        players.stop_gamepad_motor();
+        assert!(!players.motor_states(start)[0]);
+    }
+
+    #[test]
+    fn motor_routes_each_controller_to_its_player() {
+        let now = Instant::now();
+        let mut players = with_keyboard(0);
+        players.set_gamepad_motor(&[0xFF], 8, now);
+        players.set_remote_motor(0, true);
+        players.set_remote_motor(3, true);
+        players.set_remote_motor(4, true);
+        assert_eq!(players.motor_states(now), [true, true, false, false, true]);
+
+        players.set_remote_motor(0, false);
+        assert_eq!(players.motor_states(now), [true, false, false, false, true]);
+
+        players.leave(4);
+        assert_eq!(
+            players.motor_states(now),
+            [true, false, false, false, false]
+        );
+
+        players.stop_all_motors();
+        assert_eq!(players.motor_states(now), [false; MOST_PLAYERS]);
     }
 
     #[test]

@@ -3,8 +3,12 @@
 use crate::screen::{letterbox, pip_rect};
 use crate::sdl::{self, Handle};
 use nl_input::Input::{Key, Mouse};
-use nl_input::Players;
+use nl_input::{Players, motor_intensity};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+const RUMBLE_DURATION_MS: u32 = 250;
+const RUMBLE_REFRESH: Duration = Duration::from_millis(150);
 
 /// An SDL event, read through whichever struct its kind names.
 #[repr(C, align(8))]
@@ -30,6 +34,8 @@ struct Pad {
     handle: Handle,
     id: u32,
     player: usize,
+    rumbling: u16,
+    refresh_at: Option<Instant>,
 }
 
 /// A window showing one of the pictures and the picture's size.
@@ -158,14 +164,60 @@ impl Input {
         for sensor in [sdl::SENSOR_ACCELEROMETER, sdl::SENSOR_GYROSCOPE] {
             unsafe { sdl::SDL_SetGamepadSensorEnabled(handle, sensor, true) };
         }
-        self.pads.push(Pad { handle, id, player });
+        self.pads.push(Pad {
+            handle,
+            id,
+            player,
+            rumbling: 0,
+            refresh_at: None,
+        });
+    }
+
+    pub fn update_motors(&mut self, enabled: bool, strength: u32, now: Instant) {
+        let desired = self.host().motor_states(now);
+        let intensity = motor_intensity(enabled, strength);
+        for pad in &mut self.pads {
+            let target = if desired.get(pad.player).copied().unwrap_or(false) {
+                intensity
+            } else {
+                0
+            };
+            if target == 0 {
+                if pad.rumbling != 0 {
+                    stop_pad(pad);
+                }
+            } else if pad.rumbling != target || pad.refresh_at.is_none_or(|at| now >= at) {
+                unsafe { sdl::SDL_RumbleGamepad(pad.handle, target, target, RUMBLE_DURATION_MS) };
+                pad.rumbling = target;
+                pad.refresh_at = Some(now + RUMBLE_REFRESH);
+            }
+        }
+    }
+
+    pub fn stop_motors(&mut self) {
+        self.host().stop_all_motors();
+        for pad in &mut self.pads {
+            if pad.rumbling != 0 {
+                stop_pad(pad);
+            }
+        }
     }
 
     pub fn release(&mut self) {
+        self.stop_motors();
         self.pads.drain(..).for_each(|pad| close(&pad));
     }
 }
 
+fn stop_pad(pad: &mut Pad) {
+    unsafe { sdl::SDL_RumbleGamepad(pad.handle, 0, 0, 0) };
+    pad.rumbling = 0;
+    pad.refresh_at = None;
+}
+
 fn close(pad: &Pad) {
-    unsafe { sdl::SDL_CloseGamepad(pad.handle) };
+    unsafe {
+        sdl::SDL_RumbleGamepad(pad.handle, 0, 0, 0);
+        sdl::SDL_CloseGamepad(pad.handle);
+    }
 }

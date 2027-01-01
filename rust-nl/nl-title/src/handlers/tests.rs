@@ -39,6 +39,9 @@ unsafe extern "C" fn no_remote_read(_: *mut c_void, _: u32, _: *mut u8) -> bool 
     false
 }
 
+unsafe extern "C" fn no_gamepad_motor(_: *mut c_void, _: *const u8, _: u8) {}
+unsafe extern "C" fn no_remote_motor(_: *mut c_void, _: u32, _: bool) {}
+
 /// The handlers of the system libraries, as a title gets them.
 fn coreinit_handlers() -> Handlers {
     let controllers = NlControllers {
@@ -46,6 +49,8 @@ fn coreinit_handlers() -> Handlers {
         read_gamepad: nothing_read,
         has_remote: no_remote,
         read_remote: no_remote_read,
+        set_gamepad_motor: no_gamepad_motor,
+        set_remote_motor: no_remote_motor,
     };
     // SAFETY: the function may be called for ever.
     let system = unsafe { nl_system::system_libraries(None, controllers) };

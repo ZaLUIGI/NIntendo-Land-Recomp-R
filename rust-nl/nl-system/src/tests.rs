@@ -14,11 +14,16 @@ use crate::{
 };
 
 const OUTSIDE: u32 = 4;
+unsafe extern "C" fn no_gamepad_motor(_: *mut c_void, _: *const u8, _: u8) {}
+unsafe extern "C" fn no_remote_motor(_: *mut c_void, _: u32, _: bool) {}
+
 const NO_CONTROLLERS: NlControllers = NlControllers {
     context: std::ptr::null_mut(),
     read_gamepad: nothing_read,
     has_remote: no_remote,
     read_remote: no_remote_read,
+    set_gamepad_motor: no_gamepad_motor,
+    set_remote_motor: no_remote_motor,
 };
 
 unsafe extern "C" fn no_remote(_: *mut c_void, _: u32) -> bool {

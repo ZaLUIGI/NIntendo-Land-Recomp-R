@@ -67,6 +67,30 @@ unsafe extern "C" fn read_remote(core: *mut c_void, remote: u32, sample: *mut u8
     }
 }
 
+unsafe extern "C" fn set_gamepad_motor(core: *mut c_void, pattern: *const u8, bits: u8) {
+    // SAFETY: the libraries hand back the title they belong to.
+    let core = unsafe { &*core.cast::<Core>() };
+    let borrowed = core.display.borrow();
+    let Some(display) = borrowed.as_ref() else {
+        return;
+    };
+    if bits == 0 || pattern.is_null() {
+        display.stop_gamepad_motor();
+    } else {
+        let len = usize::from(bits).div_ceil(8);
+        let bytes = unsafe { std::slice::from_raw_parts(pattern, len) };
+        display.set_gamepad_motor(bytes, bits);
+    }
+}
+
+unsafe extern "C" fn set_remote_motor(core: *mut c_void, remote: u32, on: bool) {
+    // SAFETY: the libraries hand back the title they belong to.
+    let core = unsafe { &*core.cast::<Core>() };
+    if let Some(display) = core.display.borrow().as_ref() {
+        display.set_remote_motor(remote as usize, on);
+    }
+}
+
 /// The game's memory for the display's thread. The game may write to it
 /// meanwhile, as it may while the console's graphics chip reads.
 struct DisplayMemory(*const MemoryState);
@@ -158,6 +182,8 @@ impl Title {
             read_gamepad,
             has_remote,
             read_remote,
+            set_gamepad_motor,
+            set_remote_motor,
         };
         // SAFETY: the functions may be called as long as the title lives,
         // which holds the libraries.

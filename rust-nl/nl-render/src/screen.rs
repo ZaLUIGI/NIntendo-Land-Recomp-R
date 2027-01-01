@@ -347,6 +347,17 @@ impl Renderer {
             let bg = !self.screens.hidden && self.screens.focused_windows == 0;
             let mode = self.settings.game.background_mode;
             self.audio.set_muted(bg && mode == BackgroundMode::Mute);
+            let allow_motor =
+                self.settings.controls.vibration && (!bg || mode == BackgroundMode::Run);
+            if !allow_motor {
+                self.input.stop_motors();
+            } else {
+                self.input.update_motors(
+                    true,
+                    self.settings.controls.vibration_strength,
+                    Instant::now(),
+                );
+            }
             if open && bg && mode == BackgroundMode::Pause {
                 std::thread::sleep(Duration::from_millis(16));
                 continue;
@@ -433,6 +444,14 @@ impl Renderer {
             self.present_screens();
         }
         self.drain_early_textures(4, Duration::from_millis(2));
+        let bg = !self.screens.hidden && self.screens.focused_windows == 0;
+        let allow_motor = self.settings.controls.vibration
+            && (!bg || self.settings.game.background_mode == BackgroundMode::Run);
+        self.input.update_motors(
+            allow_motor,
+            self.settings.controls.vibration_strength,
+            Instant::now(),
+        );
         self.batch.submit(false);
         self.renew_kept_vertices();
         self.finish_recording(length, fills);

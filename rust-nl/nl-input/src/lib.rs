@@ -15,6 +15,6 @@ pub use gamepad::{Controls, GamepadSample, SAMPLE_SIZE};
 pub use host::{HostInput, InputSettings, View};
 pub use motion::MotionReading;
 pub use names::{Device, Input};
-pub use players::Players;
+pub use players::{MOST_PLAYERS, Players, motor_intensity};
 pub use recording::{ParseError, Playback, Recorder};
 pub use remote::{Hold, REMOTE_SAMPLE_SIZE, RemoteSample, remote_from_gamepad};

@@ -188,7 +188,7 @@ static REMOTE_CALLS: &[Call<Remotes>] = &[
     },
     Call {
         symbol: "WPADControlMotor",
-        run: IGNORE_REMOTE,
+        run: control_remote_motor,
     },
     Call {
         symbol: "WPADProbe",
@@ -335,11 +335,11 @@ static GAMEPAD_CALLS: &[Call<Gamepads>] = &[
     },
     Call {
         symbol: "VPADControlMotor",
-        run: |_, guest| guest.answer(0),
+        run: control_gamepad_motor,
     },
     Call {
         symbol: "VPADStopMotor",
-        run: |_, guest| guest.answer(0),
+        run: stop_gamepad_motor,
     },
     Call {
         symbol: "VPADSetGyroDirection",
@@ -507,6 +507,51 @@ impl Gamepads {
         self.held = tell_changes(status, self.held);
         true
     }
+}
+
+fn control_remote_motor(remotes: &mut Remotes, guest: &mut Guest) -> Result<(), Fault> {
+    let chan = guest.gpr[3];
+    if (chan as usize) < REMOTES {
+        let on = guest.gpr[4] != 0;
+        // SAFETY: the caller of `nl_system_new` vouches for the source.
+        unsafe { (remotes.source.set_remote_motor)(remotes.source.context, chan, on) };
+    }
+    guest.answer(0)
+}
+
+fn control_gamepad_motor(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
+    let [chan, pattern, length] = [guest.gpr[3], guest.gpr[4], guest.gpr[5]];
+    if chan == 0 {
+        let bits = length.min(120) as u8;
+        if bits == 0 || pattern == 0 {
+            unsafe {
+                (gamepads.source.set_gamepad_motor)(gamepads.source.context, std::ptr::null(), 0)
+            };
+        } else {
+            let mut bytes = [0u8; 15];
+            let len = usize::from(bits).div_ceil(8);
+            if guest.memory.read(pattern, &mut bytes[..len]).is_ok() {
+                unsafe {
+                    (gamepads.source.set_gamepad_motor)(
+                        gamepads.source.context,
+                        bytes.as_ptr(),
+                        bits,
+                    );
+                }
+            }
+        }
+    }
+    guest.answer(0)
+}
+
+fn stop_gamepad_motor(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
+    if guest.gpr[3] == 0 {
+        // SAFETY: the caller of `nl_system_new` vouches for the source.
+        unsafe {
+            (gamepads.source.set_gamepad_motor)(gamepads.source.context, std::ptr::null(), 0)
+        };
+    }
+    guest.answer(0)
 }
 
 fn read_gamepad(gamepads: &mut Gamepads, guest: &mut Guest) -> Result<(), Fault> {
