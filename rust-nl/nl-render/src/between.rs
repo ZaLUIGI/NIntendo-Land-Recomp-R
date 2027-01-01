@@ -43,8 +43,9 @@ pub struct Between {
     partners: Vec<Option<usize>>,
     /// One for each step of the newer frame.
     moves: Vec<Moves>,
-    /// Where the pictures are drawn in place of the game's textures.
-    stand_ins: FastMap<TextureId, TextureId>,
+    /// Where the pictures are drawn in place of the game's textures, with the
+    /// frame each was last written in.
+    stand_ins: FastMap<TextureId, (TextureId, u64)>,
     batch: Batch,
     playable: bool,
     /// The newer frame went to the GPU in one part.
@@ -218,15 +219,15 @@ impl Renderer {
             let stand_in = self
                 .between
                 .as_mut()
-                .and_then(|between| between.stand_ins.remove(&texture));
+                .and_then(|between| between.stand_ins.remove(&texture))
+                .map(|(stand_in, _)| stand_in);
             self.free_texture(texture);
             if let Some(stand_in) = stand_in {
                 self.free_texture(stand_in);
             }
         }
-        if shown {
-            self.make_stand_ins();
-        }
+        self.touch_stand_ins(shown);
+        self.drop_old_stand_ins();
         if let Some(between) = self.between.as_mut().filter(|between| between.playable) {
             between.prepare();
         }
@@ -239,14 +240,19 @@ impl Renderer {
         }
     }
 
-    fn make_stand_ins(&mut self) {
-        let Some(between) = &self.between else {
+    fn touch_stand_ins(&mut self, create: bool) {
+        let frame = self.frame;
+        let Some(between) = &mut self.between else {
             return;
         };
-        let written = between.newer.written.keys().copied();
-        let missing: Vec<_> = written
-            .filter(|id| !between.stand_ins.contains_key(id))
-            .collect();
+        let mut missing = Vec::new();
+        for &id in between.newer.written.keys() {
+            match between.stand_ins.get_mut(&id) {
+                Some((_, last)) => *last = frame,
+                None if create => missing.push(id),
+                None => {}
+            }
+        }
         for id in missing {
             let made = self.make_stand_in(id);
             let Some(between) = self.between.as_mut() else {
@@ -254,10 +260,33 @@ impl Renderer {
             };
             match made {
                 Some(stand_in) => {
-                    between.stand_ins.insert(id, stand_in);
+                    between.stand_ins.insert(id, (stand_in, frame));
                 }
                 None => between.playable = false,
             }
+        }
+    }
+
+    /// Frees stand-ins whose targets have not been written recently.
+    fn drop_old_stand_ins(&mut self) {
+        const IDLE_FRAMES: u64 = 600;
+        let frame = self.frame;
+        if !frame.is_multiple_of(60) {
+            return;
+        }
+        let Some(between) = self.between.as_mut() else {
+            return;
+        };
+        let mut stale = Vec::new();
+        between.stand_ins.retain(|_, &mut (stand_in, last)| {
+            let keep = frame.saturating_sub(last) <= IDLE_FRAMES;
+            if !keep {
+                stale.push(stand_in);
+            }
+            keep
+        });
+        for stand_in in stale {
+            self.free_texture(stand_in);
         }
     }
 
@@ -515,7 +544,9 @@ impl Between {
     /// The texture itself if the frame only reads it.
     fn stand_in(&self, id: TextureId) -> TextureId {
         if self.newer.written.contains_key(&id) {
-            self.stand_ins.get(&id).copied().unwrap_or(id)
+            self.stand_ins
+                .get(&id)
+                .map_or(id, |&(stand_in, _)| stand_in)
         } else {
             id
         }
