@@ -10,7 +10,7 @@ use crate::memory::{read_be32, refuse};
 use nl_guest::{Fault, Memory, NlAccess};
 
 const REPLAY_SCRATCH_BASE: u32 = 0x5000_0000;
-const REPLAY_SCRATCH_SIZE: u32 = 0x1000_0000;
+const REPLAY_SCRATCH_SIZE: u32 = 0x0400_0000;
 /// The graphics state points into the arena after a call, so lists in use
 /// leave one half for the other well before it is written again.
 const REPLAY_HALF: u32 = REPLAY_SCRATCH_SIZE / 2;
