@@ -51,6 +51,8 @@ pub struct Screens {
     fps_started: Instant,
     fps_frames: u32,
     next_frame_at: Option<Instant>,
+    download: Handle,
+    download_size: usize,
 }
 
 fn open_window(
@@ -121,6 +123,8 @@ impl Screens {
             fps_started: Instant::now(),
             fps_frames: 0,
             next_frame_at: None,
+            download: null_mut(),
+            download_size: 0,
         })
     }
 
@@ -219,6 +223,11 @@ impl Screens {
     }
 
     pub fn release(&mut self, gpu: Gpu) {
+        if !self.download.is_null() {
+            unsafe { sdl::SDL_ReleaseGPUTransferBuffer(gpu.device, self.download) };
+            self.download = null_mut();
+            self.download_size = 0;
+        }
         for screen in &self.screens {
             if !screen.window.is_null() {
                 unsafe {
@@ -757,9 +766,22 @@ impl Renderer {
         if out.len() < size {
             return Err("the buffer is too small".to_owned());
         }
-        let download = self
-            .gpu
-            .transfer_buffer(sdl::TRANSFER_DOWNLOAD, size as u32)?;
+        // Reusing avoids a download buffer leak in the Vulkan backend.
+        let download = if self.screens.download_size >= size && !self.screens.download.is_null() {
+            self.screens.download
+        } else {
+            let next = self
+                .gpu
+                .transfer_buffer(sdl::TRANSFER_DOWNLOAD, size as u32)?;
+            if !self.screens.download.is_null() {
+                unsafe {
+                    sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, self.screens.download)
+                };
+            }
+            self.screens.download = next;
+            self.screens.download_size = size;
+            next
+        };
         self.batch.end_pass();
         let commands = self.batch.commands();
         let source = sdl::TextureRegion {
@@ -791,7 +813,6 @@ impl Renderer {
                 std::ptr::copy_nonoverlapping(mapped.cast(), out.as_mut_ptr(), size);
                 sdl::SDL_UnmapGPUTransferBuffer(self.gpu.device, download);
             }
-            sdl::SDL_ReleaseGPUTransferBuffer(self.gpu.device, download);
             if mapped.is_null() {
                 return Err(last_error());
             }
@@ -830,6 +851,8 @@ mod tests {
                 fps_started: start,
                 fps_frames: 0,
                 next_frame_at: None,
+                download: null_mut(),
+                download_size: 0,
             };
             let frames = (0..60).map(|frame| start + Duration::from_secs(1) * frame / 60);
             frames.filter(|&now| screens.is_due(now, cap)).count()
