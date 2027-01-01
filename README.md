@@ -54,7 +54,8 @@ These are the open jobs. Pick one, or bring your own.
 | Shaders | About 32 shaders do not translate yet, so what they draw is missing (`nl-shader`) |
 | Online play | Keeping several PCs in step, then lobbies and reconnecting |
 | Other regions | The European and Japanese versions need profiles of their own in `configs/`, and should be able to play with the US version |
-| Controllers | Gyro aiming on real hardware, and full rounds with three to five players |
+| Controllers | Gyro aiming, vibration and five players on real hardware |
+| Memory | The program grows by several MB a second while an attraction is played; finding what keeps it (`nl-render`, `nl-draw`) |
 | Settings | A menu inside the game for what `settings.toml` does today, plus window size and monitor choice |
 | Platforms | Linux first, then macOS and Android |
 | Renderer | Direct Vulkan and Direct3D 12 backends, after the SDL_GPU one is finished |
