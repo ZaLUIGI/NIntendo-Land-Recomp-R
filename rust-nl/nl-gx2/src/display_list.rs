@@ -20,6 +20,9 @@ const REPLAY_START_CURSOR: u32 = 0x1000;
 const DATA_ALIGNMENT: usize = 16;
 const COMMAND_TOKEN_SIZE: u32 = 4;
 const STACK_ARGUMENT_OFFSET: u32 = 8;
+const NO_EXTRA: u32 = u32::MAX;
+const NO_DATA: u8 = u8::MAX;
+const ZERO_FPR: [u64; 8] = [0; 8];
 // No GPU packet starts with this word.
 const FIRST_LIST_ID: u32 = 0x7D00_0000;
 
@@ -37,6 +40,7 @@ pub struct CommandShape {
     pub payload: PayloadKind,
     pub struct_bytes: u32,
     pub traced_uniforms: bool,
+    pub uses_fpr: bool,
 }
 
 impl CommandShape {
@@ -55,6 +59,20 @@ impl CommandShape {
             payload,
             struct_bytes: gx2_command_struct_size(symbol),
             traced_uniforms: symbol == "GX2SetVertexUniformReg",
+            uses_fpr: matches!(
+                symbol,
+                "GX2SetPolygonOffset"
+                    | "GX2SetBlendConstantColor"
+                    | "GX2SetViewport"
+                    | "GX2SetTVGamma"
+                    | "GX2SetDRCGamma"
+                    | "GX2SetAlphaTest"
+                    | "GX2ClearColor"
+                    | "GX2ClearBuffersEx"
+                    | "GX2ClearDepthStencilEx"
+                    | "GX2InitSamplerLOD"
+                    | "GX2SetClearDepthStencil"
+            ),
         }
     }
 }
@@ -63,14 +81,14 @@ impl CommandShape {
 struct RecordedCommand {
     command: u32,
     gpr: [u32; 8],
-    fpr: [u64; 8],
-    stack: [u32; 5],
-    stack_words: u8,
-    /// Where the command's data is in its list, and whether it has any.
     data_offset: u32,
-    has_data: bool,
-    /// The argument register that points at the data when replayed.
-    data_register: usize,
+    /// Index into `Contents::extra_fpr`, or `NO_EXTRA`.
+    fpr_index: u32,
+    /// Index into `Contents::extra_stack`, or `NO_EXTRA`.
+    stack_index: u32,
+    stack_words: u8,
+    /// Argument register pointing at the data when replayed, or `NO_DATA`.
+    data_register: u8,
 }
 
 /// Commands and the data they point at, laid out as in the replay arena.
@@ -78,6 +96,8 @@ struct RecordedCommand {
 struct Contents {
     commands: Vec<RecordedCommand>,
     data: Vec<u8>,
+    extra_fpr: Vec<[u64; 8]>,
+    extra_stack: Vec<[u32; 5]>,
 }
 
 impl Clone for Contents {
@@ -85,6 +105,8 @@ impl Clone for Contents {
         Self {
             commands: self.commands.clone(),
             data: self.data.clone(),
+            extra_fpr: self.extra_fpr.clone(),
+            extra_stack: self.extra_stack.clone(),
         }
     }
 
@@ -92,6 +114,8 @@ impl Clone for Contents {
     fn clone_from(&mut self, from: &Self) {
         self.commands.clone_from(&from.commands);
         self.data.clone_from(&from.data);
+        self.extra_fpr.clone_from(&from.extra_fpr);
+        self.extra_stack.clone_from(&from.extra_stack);
     }
 }
 
@@ -99,21 +123,30 @@ impl Contents {
     fn clear(&mut self) {
         self.commands.clear();
         self.data.clear();
+        self.extra_fpr.clear();
+        self.extra_stack.clear();
     }
 
     fn shrink(&mut self) {
         self.commands.shrink_to_fit();
         self.data.shrink_to_fit();
+        self.extra_fpr.shrink_to_fit();
+        self.extra_stack.shrink_to_fit();
     }
 
     fn replace_from(&mut self, from: &Self) {
-        self.commands.clone_from(&from.commands);
-        self.data.clone_from(&from.data);
+        self.clone_from(from);
         if self.commands.capacity() > self.commands.len().max(16) * 4 {
             self.commands.shrink_to(self.commands.len().max(16));
         }
         if self.data.capacity() > self.data.len().max(64) * 4 {
             self.data.shrink_to(self.data.len().max(64));
+        }
+        if self.extra_fpr.capacity() > self.extra_fpr.len().max(4) * 4 {
+            self.extra_fpr.shrink_to(self.extra_fpr.len().max(4));
+        }
+        if self.extra_stack.capacity() > self.extra_stack.len().max(4) * 4 {
+            self.extra_stack.shrink_to(self.extra_stack.len().max(4));
         }
     }
 }
@@ -263,7 +296,12 @@ impl DisplayLists {
             PayloadKind::Struct => (0, 0),
         };
 
-        let Contents { commands, data } = &mut self.recording[core];
+        let Contents {
+            commands,
+            data,
+            extra_fpr,
+            extra_stack,
+        } = &mut self.recording[core];
         let start = data.len();
         if data_size != 0 {
             memory.check(gpr[data_register], data_size, NlAccess::Read)?;
@@ -272,15 +310,32 @@ impl DisplayLists {
             memory.read(gpr[data_register], &mut data[start..end])?;
         }
 
+        let fpr_index = if shape.uses_fpr && fpr != ZERO_FPR {
+            let index = extra_fpr.len() as u32;
+            extra_fpr.push(fpr);
+            index
+        } else {
+            NO_EXTRA
+        };
+        let stack_index = if shape.stack_words != 0 {
+            let index = extra_stack.len() as u32;
+            extra_stack.push(stack);
+            index
+        } else {
+            NO_EXTRA
+        };
         commands.push(RecordedCommand {
             command,
             gpr,
-            fpr,
-            stack,
-            stack_words: shape.stack_words,
             data_offset: start as u32,
-            has_data: data_size != 0,
-            data_register,
+            fpr_index,
+            stack_index,
+            stack_words: shape.stack_words,
+            data_register: if data_size != 0 {
+                data_register as u8
+            } else {
+                NO_DATA
+            },
         });
         Ok(())
     }
@@ -473,7 +528,12 @@ impl Part {
         run: &mut dyn FnMut(Replayed) -> bool,
     ) -> Result<(), Fault> {
         let mut size = self.len;
-        let Contents { commands, data } = &*self.contents;
+        let Contents {
+            commands,
+            data,
+            extra_fpr,
+            extra_stack,
+        } = &*self.contents;
         if !self.skip_data_write && !data.is_empty() {
             memory.write(self.replay_address, data)?;
         }
@@ -491,7 +551,9 @@ impl Part {
             }
             let mut stack_pointer = 0u32;
             if recorded.stack_words != 0 {
-                let words = recorded.stack.iter().take(recorded.stack_words.into());
+                let words = extra_stack[recorded.stack_index as usize]
+                    .iter()
+                    .take(recorded.stack_words.into());
                 for (index, &word) in words.enumerate() {
                     memory.write(
                         REPLAY_SCRATCH_BASE.wrapping_add(index as u32 * 4),
@@ -501,13 +563,19 @@ impl Part {
                 stack_pointer = REPLAY_SCRATCH_BASE.wrapping_sub(STACK_ARGUMENT_OFFSET);
             }
             let mut gpr = recorded.gpr;
-            if recorded.has_data {
-                gpr[recorded.data_register] = self.replay_address + recorded.data_offset;
+            if recorded.data_register != NO_DATA {
+                gpr[usize::from(recorded.data_register)] =
+                    self.replay_address + recorded.data_offset;
             }
+            let fpr = if recorded.fpr_index != NO_EXTRA {
+                &extra_fpr[recorded.fpr_index as usize]
+            } else {
+                &ZERO_FPR
+            };
             let command = Replayed {
                 command: recorded.command,
                 gpr: &gpr,
-                fpr: &recorded.fpr,
+                fpr,
                 stack_pointer,
             };
             if !run(command) {
@@ -530,11 +598,10 @@ mod tests {
         let recorded = RecordedCommand {
             command,
             gpr: [1, 2, 3, 4, 5, 6, 7, 8],
-            fpr: [0; 8],
-            stack: [0; 5],
-            stack_words: 0,
             data_offset: 0,
-            has_data: true,
+            fpr_index: NO_EXTRA,
+            stack_index: NO_EXTRA,
+            stack_words: 0,
             data_register: 0,
         };
         let mut data = payload.to_vec();
@@ -542,6 +609,8 @@ mod tests {
         Contents {
             commands: vec![recorded],
             data,
+            extra_fpr: Vec::new(),
+            extra_stack: Vec::new(),
         }
     }
 
@@ -663,7 +732,10 @@ mod tests {
         let big = Contents {
             commands: vec![sample(1, &[0]).commands[0].clone(); 200],
             data: vec![7; 4096],
+            extra_fpr: Vec::new(),
+            extra_stack: Vec::new(),
         };
+        assert!(size_of::<RecordedCommand>() <= 56);
         let id = store.store(BASE, 800, &big);
         assert!(store.mark_called(id, BASE).is_some());
 
