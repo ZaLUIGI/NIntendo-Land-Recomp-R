@@ -7,6 +7,8 @@ use crate::between::Between;
 use crate::early::EarlyTextures;
 use crate::gpu::{Gpu, TextureShape, View};
 use crate::input::Input;
+use crate::menu::{Menu, ToggleChord};
+use crate::menu_assets::MenuAssetPaths;
 use crate::pipelines::Pipelines;
 use crate::screen::Screens;
 use crate::sdl::{self, Handle};
@@ -77,6 +79,10 @@ pub struct Renderer {
     pub audio: Audio,
     pub input: Input,
     pub settings: Settings,
+    pub(crate) title_root: std::path::PathBuf,
+    pub(crate) menu_assets: MenuAssetPaths,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) menu_chord: ToggleChord,
     pub frame: u64,
     pub has_d24: bool,
     /// The attachments of the open render pass.
@@ -110,9 +116,10 @@ impl Renderer {
     /// Every pointer in `config` must be valid for its length.
     pub unsafe fn new(config: &NlRenderConfig) -> Result<Self, String> {
         let gpu = Gpu::new(config.debug)?;
+        let title_root_str = unsafe { text(config.title_root, config.title_root_length) };
         let title = unsafe {
             window_title(
-                &text(config.title_root, config.title_root_length),
+                &title_root_str,
                 &text(config.program_name, config.program_name_length),
             )
         };
@@ -166,6 +173,10 @@ impl Renderer {
             audio: Audio::silent(),
             input,
             settings,
+            title_root: std::path::PathBuf::from(title_root_str),
+            menu_assets: MenuAssetPaths::default(),
+            menu: None,
+            menu_chord: ToggleChord::default(),
             frame: 1,
             has_d24,
             pass_key: Vec::new(),
@@ -199,6 +210,29 @@ impl Renderer {
         unsafe { sdl::SDL_InitSubSystem(sdl::INIT_GAMEPAD) };
         self.audio = Audio::open_device(&self.settings.audio.output_device);
         self.audio.set_volume(self.settings.audio.master_volume);
+    }
+
+    pub fn set_menu_assets(&mut self, paths: MenuAssetPaths) {
+        self.menu_assets = paths;
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.as_ref().is_some_and(|m| m.open)
+    }
+
+    pub fn open_menu(&mut self) {
+        self.input.host().release_all();
+        self.menu_chord.reset();
+        let current = self.settings.graphics.clone();
+        let menu = self.menu.get_or_insert_with(|| {
+            Menu::load(self.gpu, &self.title_root, &self.menu_assets, &current)
+        });
+        menu.open_with(&current);
+        self.audio.set_muted(true);
+    }
+
+    pub(crate) fn save_settings(&self) {
+        let _ = self.settings.save(&settings_path());
     }
 
     pub fn create_texture(&mut self, shape: &TextureShape) -> Result<TextureId, String> {
@@ -237,6 +271,9 @@ impl Drop for Renderer {
         if let Some(between) = &mut self.between {
             between.release();
         }
+        if let Some(menu) = &mut self.menu {
+            menu.release(self.gpu);
+        }
         self.kept_vertices.release(self.gpu);
         self.screens.release(self.gpu);
         self.pipelines.release(self.gpu);
@@ -253,9 +290,13 @@ impl Store {
     }
 }
 
-fn load_settings() -> Settings {
+fn settings_path() -> std::path::PathBuf {
     if let Some(path) = std::env::var_os("NL_SETTINGS_PATH") {
-        return Settings::load(Path::new(&path)).unwrap_or_default();
+        return std::path::PathBuf::from(path);
     }
-    Settings::load(Path::new("settings.toml")).unwrap_or_default()
+    std::path::PathBuf::from("settings.toml")
+}
+
+fn load_settings() -> Settings {
+    Settings::load(&settings_path()).unwrap_or_default()
 }

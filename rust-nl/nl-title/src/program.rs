@@ -172,6 +172,11 @@ fn run_in_windows(title: &mut Title, options: &Options) -> Result<(ExecutionStop
     let mut executed = 0;
     let mut closed = false;
     while executed < options.max_instructions && !closed {
+        if title.menu_open() {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            closed = !title.pump_events()?;
+            continue;
+        }
         let budget = WINDOW_SLICE.min(options.max_instructions - executed);
         stop = title.run(budget, SCHEDULER_QUANTUM)?;
         executed += stop.instruction_count;

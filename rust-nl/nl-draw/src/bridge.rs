@@ -88,7 +88,20 @@ impl Bridge {
     /// Plays the sound that is due and takes the windows' events. False once a
     /// window was closed.
     pub fn pump_events(&self) -> bool {
+        if self.host.menu_open() {
+            return self.host.pump_events();
+        }
         self.host.play_sound().is_err() || self.host.pump_events()
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.host.menu_open()
+    }
+
+    pub fn set_menu_assets(&self, paths: nl_render::menu_assets::MenuAssetPaths) {
+        self.host
+            .worker
+            .run(move |display, _| display.renderer.set_menu_assets(paths));
     }
 
     fn players(&self) -> MutexGuard<'_, Players> {

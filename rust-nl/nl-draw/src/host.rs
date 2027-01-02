@@ -83,6 +83,7 @@ impl PendingInits {
 #[derive(Default)]
 struct Windows {
     closed: AtomicBool,
+    menu_open: AtomicBool,
     /// Set while the thread has yet to take the last events asked for.
     asked: AtomicBool,
 }
@@ -122,12 +123,18 @@ impl Host {
                 if !display.take_events() {
                     told.closed.store(true, Ordering::Relaxed);
                 }
+                told.menu_open
+                    .store(display.renderer.menu_open(), Ordering::Relaxed);
             });
             if !running {
                 return false;
             }
         }
         !windows.closed.load(Ordering::Relaxed)
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.windows.menu_open.load(Ordering::Relaxed)
     }
 
     /// Makes the frames due by now and plays all that are ready. A failure

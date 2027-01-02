@@ -4,6 +4,8 @@
 use crate::api::NlSampler;
 use crate::gpu::{Gpu, TextureShape, View, last_error};
 use crate::input::{Event, PictureWindow};
+use crate::menu::MenuAction;
+use crate::menu_draw::{MENU_H, MENU_W};
 use crate::renderer::{Renderer, TextureId};
 use crate::sdl::{self, Handle};
 use crate::state::is_srgb;
@@ -18,6 +20,7 @@ use std::time::{Duration, Instant};
 const TV_SIZE: (i32, i32) = (1280, 720);
 const GAMEPAD_SIZE: (i32, i32) = (854, 480);
 const SDL_WINDOW_HIDDEN: u64 = 0x8;
+const SDL_WINDOW_RESIZABLE: u64 = 0x20;
 const LINEAR_CLAMP: NlSampler = NlSampler {
     clamp: [2; 3],
     min_linear: true,
@@ -62,7 +65,11 @@ fn open_window(
     hidden: bool,
 ) -> Result<Handle, String> {
     let title = CString::new(title.replace('\0', "")).map_err(|error| error.to_string())?;
-    let flags = if hidden { SDL_WINDOW_HIDDEN } else { 0 };
+    let flags = if hidden {
+        SDL_WINDOW_HIDDEN
+    } else {
+        SDL_WINDOW_RESIZABLE
+    };
     unsafe {
         let window = sdl::SDL_CreateWindow(title.as_ptr(), width, height, flags);
         if window.is_null() || !sdl::SDL_ClaimWindowForGPUDevice(gpu.device, window) {
@@ -256,6 +263,25 @@ pub(crate) fn letterbox(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u
     )
 }
 
+fn point_in_menu(window: Handle, event_window: u32, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (mut width, mut height) = (0, 0);
+    unsafe {
+        if window.is_null()
+            || sdl::SDL_GetWindowID(window) != event_window
+            || !sdl::SDL_GetWindowSize(window, &mut width, &mut height)
+        {
+            return None;
+        }
+    }
+    let (left, top, w, h) = letterbox(
+        (MENU_W, MENU_H),
+        (width.max(1) as u32, height.max(1) as u32),
+    );
+    let u = (x - left as f32) / w.max(1) as f32;
+    let v = (y - top as f32) / h.max(1) as f32;
+    ((0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v)).then_some((u, v))
+}
+
 /// Bottom-right inset rectangle for the GamePad screen inside the TV window.
 pub(crate) fn pip_rect(picture: (u32, u32), window: (u32, u32)) -> (u32, u32, u32, u32) {
     let (pw, ph) = (u64::from(picture.0.max(1)), u64::from(picture.1.max(1)));
@@ -344,6 +370,10 @@ impl Renderer {
                     let key: sdl::KeyboardEvent = event.read();
                     if key.down && !key.repeat {
                         match key.scancode {
+                            sdl::SCANCODE_F1 if !self.menu_open() => {
+                                self.open_menu();
+                                continue;
+                            }
                             sdl::SCANCODE_F3 => {
                                 let next = self.settings.display.fps_counter.next();
                                 self.settings.display.fps_counter = next;
@@ -362,8 +392,95 @@ impl Renderer {
                         }
                     }
                 }
+                if !self.menu_open()
+                    && (head.kind == sdl::EVENT_GAMEPAD_BUTTON_DOWN
+                        || head.kind == sdl::EVENT_GAMEPAD_BUTTON_UP)
+                {
+                    let btn: sdl::GamepadButtonEvent = event.read();
+                    if self.menu_chord.button(btn.button, btn.down, Instant::now()) {
+                        self.open_menu();
+                        continue;
+                    }
+                }
+                if self.menu_open() {
+                    if head.kind == sdl::EVENT_QUIT
+                        || head.kind == sdl::EVENT_WINDOW_CLOSE_REQUESTED
+                    {
+                        open = false;
+                        continue;
+                    }
+                    let point = match head.kind {
+                        sdl::EVENT_MOUSE_BUTTON_DOWN | sdl::EVENT_MOUSE_BUTTON_UP => {
+                            let click: sdl::MouseButtonEvent = event.read();
+                            point_in_menu(self.screens.screens[0].window, head.id, click.x, click.y)
+                                .or_else(|| {
+                                    point_in_menu(
+                                        self.screens.screens[1].window,
+                                        head.id,
+                                        click.x,
+                                        click.y,
+                                    )
+                                })
+                        }
+                        sdl::EVENT_MOUSE_MOTION => {
+                            let motion: sdl::MouseMotionEvent = event.read();
+                            point_in_menu(
+                                self.screens.screens[0].window,
+                                head.id,
+                                motion.x,
+                                motion.y,
+                            )
+                            .or_else(|| {
+                                point_in_menu(
+                                    self.screens.screens[1].window,
+                                    head.id,
+                                    motion.x,
+                                    motion.y,
+                                )
+                            })
+                        }
+                        _ => None,
+                    };
+                    let action = if let Some(menu) = &mut self.menu {
+                        menu.handle_event(&event, point)
+                    } else {
+                        MenuAction::None
+                    };
+                    match action {
+                        MenuAction::Apply(next) => {
+                            let res_changed = next.render_scale_percent
+                                != self.settings.graphics.render_scale_percent
+                                || next.gamepad_render_scale_percent
+                                    != self.settings.graphics.gamepad_render_scale_percent;
+                            self.settings.graphics = next;
+                            if res_changed {
+                                self.targets.paired_scales.clear();
+                            }
+                            self.save_settings();
+                            self.input.host().release_all();
+                        }
+                        MenuAction::Cancel => {
+                            self.input.host().release_all();
+                        }
+                        MenuAction::None => {}
+                    }
+                    continue;
+                }
                 let shown = shown_in(self.settings.display.gamepad_layout);
                 open &= self.input.handle(&event, shown);
+            }
+            if !self.menu_open() && self.menu_chord.poll(Instant::now()) {
+                self.open_menu();
+            }
+            if let Some(menu) = &mut self.menu
+                && menu.open
+            {
+                menu.repeat_stick(Instant::now());
+                self.audio.set_muted(true);
+                self.input.stop_motors();
+                self.present_menu();
+                self.lend_mouse();
+                return open;
             }
             let bg = !self.screens.hidden && self.screens.focused_windows == 0;
             let mode = self.settings.game.background_mode;
@@ -395,7 +512,10 @@ impl Renderer {
         let windows = self.screens.screens.map(|screen| screen.window);
         let focused = unsafe { sdl::SDL_GetKeyboardFocus() };
         let mut players = self.input.host();
-        let looks = !focused.is_null() && windows.contains(&focused) && players.wants_mouse();
+        let looks = !self.menu_open()
+            && !focused.is_null()
+            && windows.contains(&focused)
+            && players.wants_mouse();
         for window in windows.into_iter().filter(|window| !window.is_null()) {
             let lent = looks && window == focused;
             unsafe {
@@ -485,6 +605,73 @@ impl Renderer {
     pub(crate) fn fastest_window(&self) -> (usize, f32) {
         let layout = self.settings.display.gamepad_layout;
         fastest(self.screens.refresh_rates(), layout)
+    }
+
+    pub(crate) fn present_menu(&mut self) {
+        if self.screens.hidden {
+            return;
+        }
+        self.batch.end_pass();
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        let commands = self.batch.commands();
+        menu.sync_gpu(self.gpu, commands);
+        let tex = menu.gpu_texture();
+        if tex.is_null() {
+            return;
+        }
+        for screen in &self.screens.screens {
+            let window = screen.window;
+            if window.is_null() {
+                continue;
+            }
+            let mut target = null_mut();
+            let (mut width, mut height) = (0, 0);
+            let acquired = unsafe {
+                sdl::SDL_AcquireGPUSwapchainTexture(
+                    commands,
+                    window,
+                    &mut target,
+                    &mut width,
+                    &mut height,
+                )
+            };
+            if !acquired || target.is_null() {
+                continue;
+            }
+            let (x, y, w, h) = letterbox((MENU_W, MENU_H), (width, height));
+            let info = sdl::BlitInfo {
+                source: sdl::BlitRegion {
+                    texture: tex,
+                    mip_level: 0,
+                    layer_or_depth_plane: 0,
+                    x: 0,
+                    y: 0,
+                    w: MENU_W,
+                    h: MENU_H,
+                },
+                destination: sdl::BlitRegion {
+                    texture: target,
+                    mip_level: 0,
+                    layer_or_depth_plane: 0,
+                    x,
+                    y,
+                    w,
+                    h,
+                },
+                load_op: sdl::CLEAR,
+                clear_color: sdl::Color::default(),
+                flip_mode: 0,
+                filter: sdl::FILTER_LINEAR,
+                cycle: false,
+                padding1: 0,
+                padding2: 0,
+                padding3: 0,
+            };
+            unsafe { sdl::SDL_BlitGPUTexture(commands, &info) };
+        }
+        self.batch.submit(false);
     }
 
     pub(crate) fn present_screens(&mut self) {

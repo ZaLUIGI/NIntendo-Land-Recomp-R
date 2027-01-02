@@ -31,4 +31,5 @@ pub use bridge::{Bridge, DisplayOptions};
 pub use display::Display;
 pub use helper_shaders::{HELPER_SHADERS, HelperShaders};
 pub use host::SoundSource;
+pub use nl_render::menu_assets::MenuAssetPaths;
 pub use worker::SharedMemory;

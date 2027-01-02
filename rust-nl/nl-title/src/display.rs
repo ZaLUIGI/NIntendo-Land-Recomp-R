@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::path::Path;
 
-use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, SoundSource};
+use nl_draw::{Bridge, DisplayOptions, HELPER_SHADERS, MenuAssetPaths, SoundSource};
 use nl_guest::{Fault, Library, Memory, NlAccess};
 use nl_machine::MemoryState;
 use nl_sound::{NL_SOUND_FRAME_SAMPLES, SOUND_RATE};
@@ -210,6 +210,9 @@ impl Title {
         let memory = Box::new(DisplayMemory(core.memory()));
         let display = Bridge::new(&core.gx2, options, &HELPER_SHADERS, memory, Some(sound))
             .map_err(Failure::Error)?;
+        if let Some(paths) = load_menu_assets(title_root, program_name) {
+            display.set_menu_assets(paths);
+        }
         *core.display.borrow_mut() = Some(display);
         Ok(())
     }
@@ -243,9 +246,56 @@ impl Title {
         display.as_ref().map_or(0, Bridge::frame_count)
     }
 
+    pub fn menu_open(&self) -> bool {
+        let display = self.core().display.borrow();
+        display.as_ref().is_some_and(Bridge::menu_open)
+    }
+
     /// What the display drew and had to leave out.
     pub fn summary(&self) -> String {
         let display = self.core().display.borrow();
         display.as_ref().map_or_else(String::new, Bridge::summary)
     }
+}
+
+fn load_menu_assets(title_root: &Path, program_name: &[u8]) -> Option<MenuAssetPaths> {
+    let stem = std::str::from_utf8(program_name).ok()?.to_ascii_lowercase();
+    let mut dirs = vec![
+        std::path::PathBuf::from("configs"),
+        std::path::PathBuf::from("nWiiURecomp").join("configs"),
+    ];
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.join("configs"));
+    }
+    let meta = std::fs::read_to_string(title_root.join("meta").join("meta.xml")).ok();
+    for dir in dirs {
+        let exact = dir.join(format!("{stem}.toml"));
+        if let Ok(cfg) = nl_analyzer::load_game_config(&exact)
+            && !cfg.menu_assets.is_empty()
+        {
+            return Some(MenuAssetPaths::from_map(&cfg.menu_assets));
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("toml") {
+                continue;
+            }
+            let Ok(cfg) = nl_analyzer::load_game_config(&path) else {
+                continue;
+            };
+            if cfg.menu_assets.is_empty() {
+                continue;
+            }
+            let code = std::str::from_utf8(&cfg.target.product_code).unwrap_or("");
+            if !code.is_empty() && meta.as_deref().is_some_and(|m| m.contains(code)) {
+                return Some(MenuAssetPaths::from_map(&cfg.menu_assets));
+            }
+        }
+    }
+    None
 }

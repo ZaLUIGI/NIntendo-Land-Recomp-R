@@ -123,7 +123,7 @@ pub struct Targets {
     /// Cubes, arrays and volumes put together from their slices.
     pub composed: FastMap<NlTextureKey, (TextureId, u64)>,
     /// Scale factor remembered for targets paired or constrained in a draw.
-    paired_scales: FastMap<(u32, u32, u32, u32, u32), u32>,
+    pub(crate) paired_scales: FastMap<(u32, u32, u32, u32, u32), u32>,
     clock: u64,
 }
 
