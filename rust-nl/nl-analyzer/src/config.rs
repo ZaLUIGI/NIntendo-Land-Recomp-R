@@ -97,6 +97,8 @@ pub struct GameConfig {
     /// The mutex that the calls returning to `values` lock before and unlock
     /// after their own. The last of `path` is its offset, which is not read.
     pub lock_first: WordRule,
+    /// Optional archive and texture names for the overlay settings menu.
+    pub menu_assets: BTreeMap<String, String>,
     /// Links the Rust core into the runtime, which answers the `nl_*` hooks.
     pub rust_core: bool,
     pub port: PortSettings,
@@ -125,6 +127,7 @@ impl Default for GameConfig {
             look_around: WordRule::default(),
             bow: WordRule::default(),
             lock_first: WordRule::default(),
+            menu_assets: BTreeMap::new(),
             rust_core: false,
             port: PortSettings::default(),
             blocks_per_shard: 0,
@@ -171,6 +174,7 @@ enum Table {
     LookAround,
     Bow,
     LockFirst,
+    MenuAssets,
     System,
     Port,
 }
@@ -302,6 +306,7 @@ impl Line {
             b"look_around" => Ok(Table::LookAround),
             b"bow" => Ok(Table::Bow),
             b"lock_first" => Ok(Table::LockFirst),
+            b"menu_assets" => Ok(Table::MenuAssets),
             b"system" => Ok(Table::System),
             b"port" => Ok(Table::Port),
             _ => Err(self.unknown("table", &name)),
@@ -419,6 +424,11 @@ fn assign(
         Table::LookAround => assign_rule(&mut config.look_around, key, value, line)?,
         Table::Bow => assign_rule(&mut config.bow, key, value, line)?,
         Table::LockFirst => assign_rule(&mut config.lock_first, key, value, line)?,
+        Table::MenuAssets => {
+            let name = String::from_utf8_lossy(key).into_owned();
+            let path = String::from_utf8_lossy(&line.string(value)?).into_owned();
+            config.menu_assets.insert(name, path);
+        }
         Table::System => {
             if key != b"platform" {
                 return Err(line.unknown("[system] key", key));
